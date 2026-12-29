@@ -110,7 +110,7 @@ impl BookDb {
             .receivable_account
             .ok_or(DocumentError::MissingSetting("חשבון לקוחות"))?;
         let entry = receipt_entry(self.connection(), number, &receipt.content, receivable)?;
-        self.post_entry(&entry)
+        self.post_generated(&entry)
     }
 
     /// Stores a receipt under the next number and closes the given documents with it. The

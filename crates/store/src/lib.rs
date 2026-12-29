@@ -273,6 +273,10 @@ pub enum StoreError {
     EmptyImage,
     #[error("כבר נקלטה פקודה אחרת עם אסמכתא {reference} ומספר {number}")]
     EntryConflict { reference: String, number: u32 },
+    #[error(
+        "האסמכתא {0} שמורה למסמכים שהמערכת ממספרת. יש להפיק את המסמך עם doc add (קבלה: receipt add)"
+    )]
+    ReservedReference(String),
 }
 
 /// The open, fully migrated businesses registry.

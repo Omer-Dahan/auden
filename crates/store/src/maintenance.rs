@@ -21,7 +21,7 @@ use chrono::NaiveDate;
 
 use crate::document::Pricing;
 use crate::private_file::create_private;
-use crate::{BookDb, BusinessDb, PostOutcome, StoreError, restore_backup};
+use crate::{BookDb, BusinessDb, PostOutcome, StoreError, journal, restore_backup};
 
 const ACCOUNTS: &str = "accounts.csv";
 const CARDS: &str = "cards.csv";
@@ -721,7 +721,7 @@ impl BookDb {
             let posted = entry
                 .validate()
                 .map_err(StoreError::from)
-                .and_then(|()| self.post_in(self.connection(), &entry))
+                .and_then(|()| journal::import_entry(self.connection(), &entry))
                 .map_err(|err| StoreError::ImportRow(line, Box::new(err)))?;
             done.count(posted.outcome != PostOutcome::Unchanged);
         }

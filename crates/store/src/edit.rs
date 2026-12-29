@@ -300,7 +300,7 @@ fn require_signed(by: Signature<'_>) -> Result<(), EditError> {
 }
 
 /// Whether entries under the reference are written by the system from a source record.
-fn is_generated(reference: &str) -> bool {
+pub(crate) fn is_generated(reference: &str) -> bool {
     reference.starts_with("ביטול ")
         || reference.starts_with("הפקדת ")
         || reference.parse::<DocumentKind>().is_ok()
