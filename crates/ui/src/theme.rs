@@ -159,6 +159,11 @@ pub const S_16: f32 = 16.;
 pub const S_20: f32 = 20.;
 pub const S_24: f32 = 24.;
 pub const S_36: f32 = 36.;
+/// Table rows and the heading over them.
+pub const ROW_H: f32 = 48.;
+pub const TABLE_HEAD_H: f32 = 36.;
+/// Rows of a form dialog: dense enough that the longest form fits a 600 px high window.
+pub const DIALOG_ROW_H: f32 = 42.;
 /// Buttons, text boxes, rows, cards.
 pub const R_CTL: f32 = 5.;
 /// Menus, dialogs, toasts, the page's corner.

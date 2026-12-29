@@ -497,12 +497,11 @@ impl NewDocument {
                 .and_then(|l| l.total().ok())
                 .map(|total| ltr(ils(total)))
                 .unwrap_or_default();
-            let remove = kit::button(("new-line-remove", id), t("הסרה"), Variant::Subtle).on_click(
-                cx.listener(move |this, _, _, cx| {
+            let remove = kit::button(("new-line-remove", id), t("הסרה"), Variant::SubtleDanger)
+                .on_click(cx.listener(move |this, _, _, cx| {
                     this.lines.retain(|l| l.id != id);
                     cx.notify();
-                }),
-            );
+                }));
             let row = line_row(
                 line.description.clone(),
                 line.quantity.clone(),

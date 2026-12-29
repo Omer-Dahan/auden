@@ -343,14 +343,16 @@ impl Customers {
             kit::button("customers-back", t("חזרה לרשימה"), Variant::Standard)
                 .on_click(cx.listener(|this, _, _, cx| this.visit(cx)))
         });
-        let add = kit::button("add-customer-open", t("הוספת לקוח"), Variant::Primary)
-            .on_click(cx.listener(|this, _, window, cx| this.open_form(window, cx)));
+        let add = self.shown.is_none().then(|| {
+            kit::button("add-customer-open", t("הוספת לקוח"), Variant::Primary)
+                .on_click(cx.listener(|this, _, window, cx| this.open_form(window, cx)))
+        });
         Some(
             kit::row()
                 .items_center()
                 .gap(px(th::S_8))
                 .children(back)
-                .child(add)
+                .children(add)
                 .into_any_element(),
         )
     }
@@ -400,7 +402,7 @@ impl Customers {
             None if cards.is_empty() => kit::empty_state(
                 Icon::People,
                 t("עדיין אין לקוחות"),
-                t("כאן יופיעו כרטיסי הלקוחות והספקים, עם מספר הכרטיס ופרטי הקשר"),
+                t("הכפתור 'הוספת לקוח' פותח כרטיס ראשון, ללקוח או לספק"),
             ),
             None => self.list(cards, cx),
         };
@@ -412,10 +414,12 @@ impl Customers {
         let search = kit::setting(t("חיפוש"))
             .sub(t("לפי שם, מספר כרטיס או ת\"ז"))
             .card(div().w(px(260.)).child(self.search.clone()));
-        let rows: Vec<Div> = cards
-            .iter()
-            .filter(|card| matches(card, &text))
-            .map(|card| {
+        let shown: Vec<&CustomerCard> = cards.iter().filter(|c| matches(c, &text)).collect();
+        let last = shown.len().saturating_sub(1);
+        let rows: Vec<Div> = shown
+            .into_iter()
+            .enumerate()
+            .map(|(n, card)| {
                 let (id, customer) = (card.id, &card.customer);
                 let mut about =
                     format!("כרטיס {} · {}", ltr(id.to_string()), customer.kind.label());
@@ -435,13 +439,16 @@ impl Customers {
                 // The menu sits beside the clickable part, so opening it does not open the card.
                 kit::row()
                     .items_center()
+                    // Only the card's own corners, so the separators stay straight.
+                    .when(n == 0, |d| d.rounded_t(px(th::R_CTL)))
+                    .when(n == last, |d| d.rounded_b(px(th::R_CTL)))
+                    .hover(|s| s.bg(th::surface_hover()))
                     .child(
                         kit::tabbable(kit::ring_border(div().id(("card", id as u64))))
                             .flex_1()
                             .min_w(px(0.))
                             .rounded(px(th::R_CTL))
                             .cursor_pointer()
-                            .hover(|s| s.bg(th::surface_hover()))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.shown = Some(id);
                                 this.refused = None;
@@ -456,7 +463,7 @@ impl Customers {
             kit::empty_state(
                 Icon::People,
                 t("לא נמצאו כרטיסים"),
-                t("כאן יופיעו הכרטיסים שהשם או המספר שלהם מכילים את מה שהוקלד"),
+                t("אפשר לקצר את החיפוש או לנסות שם, מספר כרטיס או ת\"ז אחרים"),
             )
         } else {
             kit::stack(rows)
@@ -630,11 +637,11 @@ impl Customers {
         ];
 
         // The page's own add button is under the veil, so this is the one filled button in reach.
-        let save = kit::button("customer-save", t("שמירה"), Variant::Primary);
         let save = if dirty {
-            save.on_click(cx.listener(|this, _, _, cx| this.save(cx)))
+            kit::button("customer-save", t("שמירה"), Variant::Primary)
+                .on_click(cx.listener(|this, _, _, cx| this.save(cx)))
         } else {
-            kit::disabled(save)
+            kit::disabled_button("customer-save", t("שמירה"))
         };
         let cancel = kit::button("customer-cancel", t("ביטול"), Variant::Standard)
             .on_click(cx.listener(|this, _, _, cx| this.close(cx)));

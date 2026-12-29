@@ -389,11 +389,11 @@ impl Launcher {
             text_row("דוא\"ל", "", None, &form.email),
             text_row("שנת התחלה", "", errors.year, &form.year),
         ];
-        let save = kit::button("add-save", t("שמירה"), Variant::Primary);
         let save = if dirty {
-            save.on_click(cx.listener(|this, _, _, cx| this.save(cx)))
+            kit::button("add-save", t("שמירה"), Variant::Primary)
+                .on_click(cx.listener(|this, _, _, cx| this.save(cx)))
         } else {
-            kit::disabled(save)
+            kit::disabled_button("add-save", t("שמירה"))
         };
         let cancel = kit::button("add-cancel", t("ביטול"), Variant::Standard)
             .on_click(cx.listener(|this, _, _, cx| this.close(cx)));

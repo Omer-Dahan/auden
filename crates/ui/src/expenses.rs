@@ -551,7 +551,7 @@ impl Expenses {
             Ok((invoices, _)) if invoices.is_empty() => groups.child(kit::empty_state(
                 Icon::Tag,
                 t("אין חשבוניות הוצאה להצגה"),
-                t("לפי הספק והתאריכים שנבחרו"),
+                t("אפשר לשנות ספק או תאריכים, או לקלוט 'חשבונית הוצאה חדשה'"),
             )),
             Ok((invoices, totals)) => groups.child(
                 // Not `kit::col`: the table takes the whole width.
@@ -680,13 +680,17 @@ impl Expenses {
                 .and_then(|l| l.amount.checked_add(l.vat))
                 .map(|total| ltr(ils(total)))
                 .unwrap_or_default();
-            let remove = kit::button(("expense-line-remove", id), t("הסרה"), Variant::Subtle)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(form) = &mut this.form {
-                        form.lines.retain(|l| l.id != id);
-                    }
-                    cx.notify();
-                }));
+            let remove = kit::button(
+                ("expense-line-remove", id),
+                t("הסרה"),
+                Variant::SubtleDanger,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(form) = &mut this.form {
+                    form.lines.retain(|l| l.id != id);
+                }
+                cx.notify();
+            }));
             let row = line_row(
                 account,
                 line.description.clone(),

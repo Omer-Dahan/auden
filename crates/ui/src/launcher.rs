@@ -142,7 +142,7 @@ impl Launcher {
             let empty = kit::empty_state(
                 Icon::Server,
                 t("עדיין אין עוסקים רשומים"),
-                t("כאן יופיעו העסקים, עם מספר המסמכים הפתוחים והיתרה הפתוחה"),
+                t("הכפתור 'עוסק חדש' מוסיף את העסק הראשון"),
             );
             let add = div().flex().justify_center().child(self.add_button(cx));
             return page.child(div().child(empty).child(add));
@@ -230,11 +230,14 @@ fn card(
                 .flex_1()
                 .min_w(px(0.))
                 .gap(px(th::S_4))
-                .child(kit::fill(
-                    kit::strong(t(&business.name))
-                        .text_size(px(th::FS_20))
-                        .font_weight(FontWeight::SEMIBOLD),
-                ))
+                .child(
+                    kit::fill(
+                        kit::strong(t(&business.name))
+                            .text_size(px(th::FS_20))
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .truncate(),
+                )
                 .child(kit::fill(kit::small(t(&about)))),
         )
         .children(state)

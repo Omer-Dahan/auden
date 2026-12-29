@@ -262,11 +262,11 @@ impl Settings {
     /// Save, beside the page title.
     pub fn actions(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.stored.as_ref().ok()?;
-        let save = kit::button("settings-save", t("שמירה"), Variant::Primary);
         let save = if self.dirty(cx) {
-            save.on_click(cx.listener(|this, _, _, cx| this.save(cx)))
+            kit::button("settings-save", t("שמירה"), Variant::Primary)
+                .on_click(cx.listener(|this, _, _, cx| this.save(cx)))
         } else {
-            kit::disabled(save)
+            kit::disabled_button("settings-save", t("שמירה"))
         };
         Some(save.into_any_element())
     }

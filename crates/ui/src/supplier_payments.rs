@@ -355,7 +355,7 @@ impl SupplierPayments {
             Ok(invoices) if invoices.is_empty() => kit::empty_state(
                 Icon::Tag,
                 t("אין חשבוניות פתוחות"),
-                t("לספק אין חשבוניות לתשלום עד תאריך התשלום"),
+                t("אפשר לבחור ספק אחר או לשנות את תאריך התשלום"),
             ),
             Ok(invoices) => div()
                 .flex()

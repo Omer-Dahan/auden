@@ -256,7 +256,7 @@ impl Documents {
             None if loaded.documents.is_empty() => kit::empty_state(
                 Icon::Page,
                 t("עדיין לא הופקו מסמכים"),
-                t("כאן יופיעו המסמכים שהופקו, עם הלקוח והסכום של כל אחד"),
+                t("הכפתור 'חשבונית חדשה' מפיק את המסמך הראשון"),
             ),
             None => self.list(loaded, cx),
         }

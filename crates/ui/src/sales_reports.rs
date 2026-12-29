@@ -31,15 +31,6 @@ fn slug(by: SalesBy) -> &'static str {
     }
 }
 
-/// What the view will list, said when there is nothing to list yet.
-fn promise(by: SalesBy) -> &'static str {
-    match by {
-        SalesBy::Month => "כאן יופיעו לכל חודש מספר המסמכים, הסכום לפני מע\"מ, המע\"מ והסה\"כ",
-        SalesBy::Customer => "כאן יופיעו הלקוחות, סכום המכירות לכל אחד וחלקו מסך המכירות",
-        SalesBy::Item => "כאן יופיעו הפריטים שנמכרו, הכמות והסכום של כל אחד",
-    }
-}
-
 fn widths(by: SalesBy) -> &'static [f32] {
     match by {
         SalesBy::Month => &[1., 1., 1.2, 1., 1.2],
@@ -217,7 +208,11 @@ impl SalesReports {
             Ok(table) => {
                 let title = format!("מכירות {} {}", name(self.by), period_text(table.period));
                 let content = if table.empty {
-                    kit::empty_state(Icon::Tag, t("אין מכירות בתקופה הזו"), t(promise(self.by)))
+                    kit::empty_state(
+                        Icon::Tag,
+                        t("אין מכירות בתקופה הזו"),
+                        t("אפשר להרחיב את טווח התאריכים"),
+                    )
                 } else {
                     grid(self.by, table)
                 };

@@ -76,16 +76,6 @@ impl Kind {
         }
     }
 
-    /// What the report lists, said when there is nothing to list yet.
-    fn promise(self) -> &'static str {
-        match self {
-            Self::TrialBalance => "כאן יופיעו החשבונות עם סכומי החובה, הזכות והיתרה בתקופה",
-            Self::ProfitAndLoss => "כאן יופיעו ההכנסות וההוצאות לפי סעיפים והרווח או ההפסד",
-            Self::Vat => "כאן יופיעו העסקאות, התשומות והמע\"מ לתשלום או להחזר",
-            Self::Aging => "כאן יופיעו הלקוחות שחייבים כסף, לפי ותק הפיגור",
-        }
-    }
-
     fn widths(self) -> &'static [f32] {
         match self {
             Self::TrialBalance => &[0.7, 1.8, 1.2, 1.2, 1.2, 0.8],
@@ -324,7 +314,7 @@ impl Reports {
                     kit::empty_state(
                         Icon::Pulse,
                         t("אין נתונים בתקופה הזו"),
-                        t(self.kind.promise()),
+                        t("אפשר להרחיב את טווח התאריכים או לבחור תקופה אחרת"),
                     )
                 } else {
                     grid(self.kind, table)

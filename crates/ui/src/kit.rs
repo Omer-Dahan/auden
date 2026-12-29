@@ -7,10 +7,11 @@
 
 use crate::theme::{self as th, is_rtl};
 use gpui::{
-    Anchor, Animation, AnimationElement, AnimationExt, AnyElement, App, BoxShadow, Div, ElementId,
-    FocusHandle, FontWeight, Hsla, KeyBinding, MouseButton, SharedString, Stateful,
-    StyleRefinement, Svg, Window, actions, anchored, deferred, div, ease_out_quint, point,
-    prelude::*, pulsating_between, px, svg,
+    Anchor, Animation, AnimationElement, AnimationExt, AnyElement, App, Bounds, BoxShadow, Div,
+    Element, ElementId, FocusHandle, FontWeight, GlobalElementId, Hsla, InspectorElementId,
+    KeyBinding, LayoutId, MouseButton, Pixels, SharedString, Stateful, StyleRefinement, Svg,
+    Window, actions, anchored, deferred, div, ease_out_quint, point, prelude::*, pulsating_between,
+    px, svg,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -274,7 +275,7 @@ pub fn heading(text: impl Into<SharedString>) -> Div {
 
 /// A fact on the end side of a settings row. Only a grand total is `strong`.
 pub fn value(text: impl Into<SharedString>) -> Div {
-    para(text).text_color(th::ink())
+    para(text).text_color(th::ink()).truncate()
 }
 
 /// A field under its caption.
@@ -490,7 +491,7 @@ impl Setting {
                 col()
                     .flex_1()
                     .min_w(px(120.))
-                    .child(fill(para(self.title).text_color(th::ink())))
+                    .child(fill(para(self.title).text_color(th::ink())).truncate())
                     .children(sub.map(fill)),
             )
             .child(div().flex_none().max_w(gpui::relative(0.66)).child(control))
@@ -520,13 +521,13 @@ impl Setting {
     }
 }
 
-/// A number box and its unit after it, in a slot of one width so stacked boxes line up.
+/// A number box and its unit after it; the unit ends where the other controls of the card do.
 pub fn number(input: impl IntoElement, unit: SharedString) -> Div {
     row()
         .items_center()
         .gap(px(th::S_8))
         .child(div().w(px(96.)).child(input))
-        .child(row().w(px(64.)).child(small(unit)))
+        .child(small(unit))
 }
 
 // ---------------------------------------------------------------- controls
@@ -543,10 +544,13 @@ pub enum Variant {
     Danger,
     /// Accent text without a frame: small actions inside rows and lists.
     Subtle,
+    /// The same with danger text: removing something from a row.
+    SubtleDanger,
 }
 
-pub fn button(id: impl Into<ElementId>, label: SharedString, variant: Variant) -> Stateful<Div> {
-    let base = tabbable(ring_border(div().id(id)))
+/// The box every button shares.
+fn frame_button(id: impl Into<ElementId>, label: SharedString) -> Stateful<Div> {
+    tabbable(ring_border(div().id(id)))
         .h(px(32.))
         .px(px(th::S_16))
         .flex()
@@ -556,8 +560,11 @@ pub fn button(id: impl Into<ElementId>, label: SharedString, variant: Variant) -
         .gap(px(th::S_8))
         .rounded(px(th::R_CTL))
         .text_size(px(th::FS_14))
-        .cursor_pointer()
-        .child(label);
+        .child(label)
+}
+
+pub fn button(id: impl Into<ElementId>, label: SharedString, variant: Variant) -> Stateful<Div> {
+    let base = frame_button(id, label).cursor_pointer();
     let fill = |b: Stateful<Div>, bg: Hsla, fg: Hsla| {
         b.focus_visible(ring_on_fill)
             .bg(bg)
@@ -579,17 +586,26 @@ pub fn button(id: impl Into<ElementId>, label: SharedString, variant: Variant) -
             })
             .hover(|s| s.bg(th::surface_hover()))
             .active(|s| s.bg(th::ground())),
-        Variant::Subtle => base
+        Variant::Subtle | Variant::SubtleDanger => base
             .px(px(th::S_8))
-            .text_color(th::signal())
+            .text_color(if variant == Variant::Subtle {
+                th::signal()
+            } else {
+                th::danger()
+            })
             .hover(|s| s.bg(th::wash()))
             .active(|s| s.bg(th::wash_strong())),
     }
 }
 
-/// Look and cursor of a control that does nothing right now (the caller drops the action).
-pub fn disabled<E: Styled>(el: E) -> E {
-    el.opacity(0.45).cursor_default()
+/// A button with nothing to do right now: same box as `button`, but neutral and flat, so it does
+/// not read as a faded active one, and with no hover.
+pub fn disabled_button(id: impl Into<ElementId>, label: SharedString) -> Stateful<Div> {
+    frame_button(id, label)
+        .bg(th::wash())
+        .border_color(th::line())
+        .text_color(th::subtle())
+        .cursor_default()
 }
 
 /// Switch with its state in words beside it. The caller adds `.on_click(...)` to flip the value.
@@ -777,9 +793,16 @@ fn menu(
         });
     let any_checked = items.iter().any(|i| i.checked);
     let list = open.map(|hot| {
-        let rows = items.into_iter().enumerate().map(|(i, item)| {
+        let rows = items.into_iter().enumerate().flat_map(|(i, item)| {
             let pick = pick.clone();
-            row()
+            let apart = (item.danger && i > 0).then(|| {
+                div()
+                    .h(px(1.))
+                    .my(px(th::S_4))
+                    .bg(th::line())
+                    .into_any_element()
+            });
+            let entry = row()
                 .id((id.clone(), i))
                 .items_center()
                 .gap(px(th::S_12))
@@ -809,7 +832,8 @@ fn menu(
                                 .text_color(if item.danger { th::danger() } else { th::ink() }),
                         )
                         .children(item.sub.map(|s| small(s).whitespace_nowrap())),
-                )
+                );
+            apart.into_iter().chain([entry.into_any_element()])
         });
         let list = div()
             .id("menu")
@@ -976,7 +1000,7 @@ pub fn hero(i: Icon, tone: Tone, title: SharedString, sub: SharedString) -> Div 
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(title),
                 ))
-                .child(fill(para(sub))),
+                .child(fill(para(sub)).truncate()),
         )
 }
 
@@ -1085,27 +1109,108 @@ pub fn table(headers: Vec<SharedString>, widths: &[f32], rows: Vec<Vec<AnyElemen
         }
     };
     let line = || row().px(px(th::S_16)).gap(px(th::S_12));
-    let header = line().h(px(36.)).items_center().children(
-        headers
-            .into_iter()
-            .enumerate()
-            .map(|(i, h)| cell(i).child(small(h))),
-    );
-    let body = rows.into_iter().map(|cells| {
+    let header = line()
+        .h(px(th::TABLE_HEAD_H))
+        .items_center()
+        .rounded_t(px(th::R_CTL))
+        .bg(th::surface())
+        .border_b_1()
+        .border_color(th::line())
+        // The rows that pass under it take no clicks.
+        .occlude()
+        .children(
+            headers
+                .into_iter()
+                .enumerate()
+                .map(|(i, h)| cell(i).child(small(h))),
+        );
+    let body = rows.into_iter().enumerate().map(|(n, cells)| {
         line()
-            .min_h(px(48.))
+            .min_h(px(th::ROW_H))
             .py(px(6.))
             .items_center()
-            .border_t_1()
-            .border_color(th::line())
-            .children(cells.into_iter().enumerate().map(|(i, c)| cell(i).child(c)))
+            .when(n > 0, |d| d.border_t_1().border_color(th::line()))
+            .children(cells.into_iter().enumerate().map(|(i, c)| {
+                // A long name ends in "…" inside its column; the actions are never cut.
+                if Some(i) == actions {
+                    cell(i).child(c)
+                } else {
+                    cell(i).child(div().min_w(px(0.)).truncate().child(c))
+                }
+            }))
     });
+    // The heading is painted after the rows, over a gap of its height, so it can stay on top.
+    let pinned = Pinned {
+        child: div().size_full().child(header).into_any_element(),
+    };
     card()
+        .relative()
         .p(px(0.))
         .gap(px(0.))
         .text_size(px(th::FS_14))
-        .child(header)
+        .child(div().h(px(th::TABLE_HEAD_H)))
         .children(body)
+        .child(div().absolute().inset_0().child(pinned))
+}
+
+/// A table's heading: it follows the top of the scrolled view for as long as its table is in it.
+/// The child is as large as the table, with the heading at its top.
+struct Pinned {
+    child: AnyElement,
+}
+
+impl Element for Pinned {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let above = window.content_mask().bounds.top() - bounds.top();
+        // It leaves together with the last row.
+        let room = bounds.size.height - px(th::TABLE_HEAD_H + th::ROW_H);
+        let down = above.min(room).max(px(0.));
+        window.with_element_offset(point(px(0.), down), |window| {
+            self.child.prepaint(window, cx);
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
 }
 
 // ---------------------------------------------------------------- toasts and dialog
@@ -1293,10 +1398,11 @@ pub fn form_dialog(
     rows: Vec<Div>,
     on_escape: impl Fn(&mut App) + 'static,
 ) -> Div {
-    let rows = rows
-        .into_iter()
-        .enumerate()
-        .map(|(i, r)| r.when(i > 0, |d| d.border_t_1().border_color(th::line())));
+    let rows = rows.into_iter().enumerate().map(|(i, r)| {
+        r.min_h(px(th::DIALOG_ROW_H))
+            .py(px(th::S_4))
+            .when(i > 0, |d| d.border_t_1().border_color(th::line()))
+    });
     let title = row()
         .items_center()
         .gap(px(th::S_8))

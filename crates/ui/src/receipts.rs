@@ -398,7 +398,7 @@ impl Receipts {
         if let Some(form) = &mut self.form {
             form.customer = customer;
             form.rate = customer
-                .and_then(|id| self.data.as_ref().ok()?.rates.get(&id).copied())
+                .and_then(|id| self.loaded.as_ref().ok()?.rates.get(&id).copied())
                 .unwrap_or_default();
             form.open = open;
             form.failed = failed;
@@ -567,7 +567,7 @@ impl Receipts {
             kit::empty_state(
                 Icon::Page,
                 t("עדיין אין קבלות"),
-                t("קבלה חדשה רושמת תשלום מלקוח וסוגרת את המסמכים שלו"),
+                t("הכפתור 'קבלה חדשה' רושם תשלום מלקוח וסוגר את המסמכים שלו"),
             )
         } else {
             let headers = ["מספר", "תאריך", "לקוח", "סכום", "הוקצה", "לא הוקצה"].map(t);
@@ -781,14 +781,17 @@ impl Receipts {
                 },
             );
             let remove = (form.payments.len() > 1).then(|| {
-                kit::button(("receipt-line-remove", id), t("הסרה"), Variant::Subtle).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        if let Some(form) = &mut this.form {
-                            form.payments.retain(|p| p.id != id);
-                        }
-                        cx.notify();
-                    }),
+                kit::button(
+                    ("receipt-line-remove", id),
+                    t("הסרה"),
+                    Variant::SubtleDanger,
                 )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(form) = &mut this.form {
+                        form.payments.retain(|p| p.id != id);
+                    }
+                    cx.notify();
+                }))
             });
             let main = kit::row()
                 .items_end()

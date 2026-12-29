@@ -98,20 +98,18 @@ fn amount(agorot: i64) -> String {
 
 /// The business's situation in one sentence, and the tone it is said in.
 fn sentence(data: &Data) -> (Tone, String) {
-    let name = &data.business.name;
     let (count, balance) = match data.open {
         Ok(open) => open,
         Err(_) => {
-            let text = format!("{name}: לא ניתן לחשב את המסמכים הפתוחים");
-            return (Tone::Bad, text);
+            return (Tone::Bad, "לא ניתן לחשב את המסמכים הפתוחים".to_owned());
         }
     };
     let documents = match count {
-        0 => return (Tone::Ok, format!("{name}: אין מסמכים שמחכים לתשלום")),
+        0 => return (Tone::Ok, "אין מסמכים שמחכים לתשלום".to_owned()),
         1 => "מסמך פתוח אחד".to_owned(),
         n => format!("{n} מסמכים פתוחים"),
     };
-    let text = format!("{name}: {documents} בסך {}", amount(balance));
+    let text = format!("{documents} בסך {}", amount(balance));
     match data.overdue {
         Ok(late) if late > 0 => (Tone::Warn, format!("{text}, מתוכם {} בפיגור", amount(late))),
         _ => (Tone::Accent, text),
@@ -197,7 +195,9 @@ fn detail_rows(data: &Data) -> Vec<Div> {
         // An LTR wrapper around nothing is still nothing to read.
         let blank = value.chars().all(|c| matches!(c, '\u{202A}' | '\u{202C}'));
         let value: SharedString = t(if blank { "לא הוזן" } else { &value });
-        let value = kit::para(value).when(!blank, |d| d.text_color(th::ink()));
+        let value = kit::para(value)
+            .truncate()
+            .when(!blank, |d| d.text_color(th::ink()));
         kit::setting(t(label)).end(value)
     })
     .collect()
@@ -228,7 +228,11 @@ pub fn body(data: &Figure<Data>) -> Div {
             Icon::Page,
             tone,
             t(&title),
-            t(&format!("נכון לתאריך {}", ltr(day(data.today)))),
+            t(&format!(
+                "נכון לתאריך {} · {}",
+                ltr(day(data.today)),
+                data.business.name
+            )),
         ))
         .child(
             kit::row()
@@ -264,7 +268,7 @@ mod tests {
         assert_eq!(data.overdue, Ok(991_200));
         let (tone, text) = sentence(&data);
         assert!(tone == Tone::Warn);
-        assert!(text.starts_with("נגרות אלון: 3 מסמכים פתוחים בסך "));
+        assert!(text.starts_with("3 מסמכים פתוחים בסך "));
     }
 
     #[test]
