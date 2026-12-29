@@ -255,6 +255,13 @@ enum Command {
         override_usage = "auden backup <פקודה>"
     )]
     Backup(backup::BackupCommand),
+    /// תחזוקה: יצוא, יבוא, העברת נתונים, העברת שנה ושרות
+    #[command(
+        subcommand,
+        help_template = HELP_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> maintenance <פקודה>"
+    )]
+    Maintenance(backup::MaintenanceCommand),
     /// יצוא דוחות לקובץ CSV
     #[command(
         subcommand,
@@ -369,6 +376,10 @@ fn main() -> ExitCode {
         },
         Command::Backup(command) => match backup::run(command, &cli.db, cli.book.as_deref()) {
             Some(result) => result.map_err(CliError::from),
+            None => return report_usage(clap::Error::new(ErrorKind::MissingRequiredArgument)),
+        },
+        Command::Maintenance(command) => match cli.book.as_deref() {
+            Some(number) => backup::maintain(command, &cli.db, number),
             None => return report_usage(clap::Error::new(ErrorKind::MissingRequiredArgument)),
         },
         Command::Export(command) => match cli.book.as_deref() {

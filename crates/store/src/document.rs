@@ -678,7 +678,7 @@ impl BookDb {
     }
 
     /// `pad_number` is the number of a pad invoice, which the book does not choose.
-    fn issue_numbered(
+    pub(crate) fn issue_numbered(
         &self,
         conn: &Connection,
         id: i64,

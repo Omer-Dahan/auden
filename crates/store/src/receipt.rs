@@ -133,8 +133,23 @@ impl BookDb {
         allocations: &[Allocation],
         receipt_type: Option<u32>,
     ) -> Result<Receipt, StoreError> {
-        let net = content.total()?;
         let tx = self.write()?;
+        let receipt = self.insert_receipt(&tx, content, allocations, receipt_type, None)?;
+        tx.commit()?;
+        Ok(receipt)
+    }
+
+    /// Stores a receipt inside a transaction of the caller. `number` is given to a receipt
+    /// that already has one from another program, and moves the counter past it.
+    pub(crate) fn insert_receipt(
+        &self,
+        tx: &Connection,
+        content: &ReceiptContent,
+        allocations: &[Allocation],
+        receipt_type: Option<u32>,
+        number: Option<u32>,
+    ) -> Result<Receipt, StoreError> {
+        let net = content.total()?;
         let card = self.find_customer(content.customer)?;
         if card.customer.kind == CardKind::Supplier {
             return Err(DocumentError::NotACustomer(card.id).into());
@@ -147,12 +162,22 @@ impl BookDb {
             .withholding
             .gross_of(net, expected)
             .ok_or(ReceiptError::FullWithholding)?;
-        let number: u32 = tx.query_row(
-            "INSERT INTO document_counter (kind, last) VALUES (?1, 1) \
-             ON CONFLICT (kind) DO UPDATE SET last = last + 1 RETURNING last",
-            [COUNTER],
-            |row| row.get(0),
-        )?;
+        let number: u32 = match number {
+            Some(number) => {
+                tx.execute(
+                    "INSERT INTO document_counter (kind, last) VALUES (?1, ?2) \
+                     ON CONFLICT (kind) DO UPDATE SET last = MAX(last, ?2)",
+                    params![COUNTER, number],
+                )?;
+                number
+            }
+            None => tx.query_row(
+                "INSERT INTO document_counter (kind, last) VALUES (?1, 1) \
+                 ON CONFLICT (kind) DO UPDATE SET last = last + 1 RETURNING last",
+                [COUNTER],
+                |row| row.get(0),
+            )?,
+        };
         tx.execute(
             "INSERT INTO receipt (number, date, customer, notes, total) \
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -164,7 +189,7 @@ impl BookDb {
                 total,
             ],
         )?;
-        insert_payments(&tx, number, &content.payments)?;
+        insert_payments(tx, number, &content.payments)?;
         if total > net {
             tx.execute(
                 "INSERT INTO receipt_withholding (receipt_number, amount) VALUES (?1, ?2)",
@@ -172,20 +197,19 @@ impl BookDb {
             )?;
         }
         if let Some(code) = receipt_type {
-            register::set_receipt_type(&tx, number, code)?;
+            register::set_receipt_type(tx, number, code)?;
         }
         for allocation in allocations {
-            self.allocate(&tx, number, allocation)?;
+            self.allocate(tx, number, allocation)?;
         }
         // Without a receivable account the book has no journal side for its customers.
-        if let Some(receivable) = document::read_settings(&tx)?.receivable_account {
-            let entry = receipt_entry(&tx, number, content, receivable)?;
+        if let Some(receivable) = document::read_settings(tx)?.receivable_account {
+            let entry = receipt_entry(tx, number, content, receivable)?;
             entry.validate()?;
-            document::require_free(&tx, &entry)?;
-            journal::insert(&tx, &entry)?;
+            document::require_free(tx, &entry)?;
+            journal::insert(tx, &entry)?;
         }
-        let receipt = read_receipt(&tx, number)?;
-        tx.commit()?;
+        let receipt = read_receipt(tx, number)?;
         Ok(receipt)
     }
 

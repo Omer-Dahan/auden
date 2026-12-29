@@ -104,7 +104,10 @@ impl BookDb {
     }
 
     /// The balances brought into the period, with the history they were computed from.
-    fn brought_forward(&self, period: Period) -> Result<(Balances, Vec<JournalEntry>), StoreError> {
+    pub(crate) fn brought_forward(
+        &self,
+        period: Period,
+    ) -> Result<(Balances, Vec<JournalEntry>), StoreError> {
         let entries = self.list_entries(NaiveDate::MIN, period.to())?;
         let opening = opening_balances(
             &self.list_accounts()?,

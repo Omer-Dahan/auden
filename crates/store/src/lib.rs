@@ -25,6 +25,7 @@ mod export;
 mod item;
 mod journal;
 mod legacy;
+mod maintenance;
 mod management;
 mod opening;
 mod pdf;
@@ -84,6 +85,7 @@ pub use edit::{CellEdit, EditAuditRow, EditError, EntryEdit, ExpenseEdit, Signat
 pub use expense::{ExpenseAccounts, ExpenseInvoice, SupplierBalance};
 pub use export::{Cell, ReportPeriod, ReportRow, ReportTable};
 pub use journal::{PostOutcome, Posted};
+pub use maintenance::{ForeignImport, Imported};
 pub use management::NumberSeries;
 pub use print::{PrintFiles, PrintSource};
 pub use purchase::{ImportDeclaration, Purchase, PurchaseKind, SelfInvoice};
@@ -106,6 +108,22 @@ const MIGRATIONS: Migrations = &[
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
+    #[error(transparent)]
+    TextFile(#[from] auden_core::text_file::TextError),
+    #[error("שורה {0}: {1}")]
+    ImportRow(usize, Box<StoreError>),
+    #[error("ערך לא תקין: {0}")]
+    ImportValue(String),
+    #[error(transparent)]
+    Amount(#[from] auden_core::money::AmountError),
+    #[error("הקובץ אינו בקידוד UTF-8: {}", .0.display())]
+    NotUtf8Text(PathBuf),
+    #[error("לא נמצא כרטיס לקוח יחיד בשם או במספר: {0}")]
+    CustomerByName(String),
+    #[error("{0} מספר {1} כבר קיים בספר עם תוכן אחר")]
+    NumberTaken(&'static str, u32),
+    #[error("סה\"כ המסמך בקובץ {file} שונה מהחישוב בספר {book}")]
+    TotalMismatch { file: String, book: String },
     #[error("שגיאת קובץ: {0}")]
     Io(#[from] std::io::Error),
     #[error("שגיאת מסד נתונים: {0}")]

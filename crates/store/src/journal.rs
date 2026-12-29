@@ -30,32 +30,41 @@ impl BookDb {
     /// of a stored entry is not stored again, and a different one under the same pair is refused.
     pub fn post_entry(&self, entry: &JournalEntry) -> Result<Posted, StoreError> {
         entry.validate()?;
+        // Immediate, so that two processes cannot both find the pair free.
+        let tx = Transaction::new_unchecked(self.connection(), TransactionBehavior::Immediate)?;
+        let posted = self.post_in(&tx, entry)?;
+        tx.commit()?;
+        Ok(posted)
+    }
+
+    /// [`Self::post_entry`] for a validated entry, inside a transaction of the caller.
+    pub(crate) fn post_in(
+        &self,
+        conn: &Connection,
+        entry: &JournalEntry,
+    ) -> Result<Posted, StoreError> {
         let entry = JournalEntry {
             reference: entry.reference.trim().to_owned(),
             description: entry.description.trim().to_owned(),
             ..entry.clone()
         };
-        // Immediate, so that two processes cannot both find the pair free.
-        let tx = Transaction::new_unchecked(self.connection(), TransactionBehavior::Immediate)?;
-        let stored = tx
+        let stored = conn
             .query_row(
                 &format!("{SELECT} WHERE reference = ?1 AND number = ?2"),
                 params![entry.reference, entry.number],
                 header_from_row,
             )
             .optional()?;
-        let posted = match stored {
+        Ok(match stored {
             Some((id, mut stored)) => {
-                stored.lines = read_lines(&tx, id)?;
-                repost(&tx, id, stored, entry)?
+                stored.lines = read_lines(conn, id)?;
+                repost(conn, id, stored, entry)?
             }
             None => Posted {
-                id: insert(&tx, &entry)?,
+                id: insert(conn, &entry)?,
                 outcome: PostOutcome::Created,
             },
-        };
-        tx.commit()?;
-        Ok(posted)
+        })
     }
 
     /// Entries of both statuses dated within the period, both ends included, oldest first.

@@ -64,6 +64,7 @@ pub enum OptionScreen {
     Print,
     Mail,
     IsraelInvoices,
+    Layout,
 }
 
 impl OptionScreen {
@@ -72,6 +73,7 @@ impl OptionScreen {
             Self::Print => "print",
             Self::Mail => "mail",
             Self::IsraelInvoices => "israel_invoices",
+            Self::Layout => "layout",
         }
     }
 
@@ -82,6 +84,7 @@ impl OptionScreen {
                 ("paper", "גודל נייר (A4 או A5)"),
                 ("copies", "מספר עותקים (1 עד 9)"),
                 ("scan-folder", "תיקיית סריקה"),
+                ("printer", "מדפסת"),
             ],
             Self::Mail => &[
                 ("sender", "כתובת השולח"),
@@ -91,6 +94,11 @@ impl OptionScreen {
                 ("certificate", "קובץ תעודה לחתימה דיגיטלית"),
             ],
             Self::IsraelInvoices => &[("client-id", "מזהה לקוח"), ("user-id", "מזהה משתמש")],
+            Self::Layout => &[
+                ("theme", "ערכת צבעים (light או dark)"),
+                ("font-size", "גודל גופן (12 עד 24)"),
+                ("density", "צפיפות (comfortable או compact)"),
+            ],
         }
     }
 
@@ -100,6 +108,9 @@ impl OptionScreen {
             (Self::Print, "copies") => value.parse().is_ok_and(|n: u8| (1..=9).contains(&n)),
             (Self::Mail, "smtp-port") => value.parse().is_ok_and(|port: u16| port > 0),
             (Self::Mail, "sender") => value.contains('@'),
+            (Self::Layout, "theme") => matches!(value, "light" | "dark"),
+            (Self::Layout, "font-size") => value.parse().is_ok_and(|n: u8| (12..=24).contains(&n)),
+            (Self::Layout, "density") => matches!(value, "comfortable" | "compact"),
             _ => !value.is_empty(),
         }
     }
