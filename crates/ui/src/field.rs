@@ -177,7 +177,7 @@ impl Render for Field {
             .h(px(32.))
             .px(px(th::S_8))
             .rounded(px(th::R_CTL))
-            .bg(th::ground())
+            .bg(th::surface())
             .border_1()
             .border_color(th::line_strong())
             .cursor_text()

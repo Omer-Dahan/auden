@@ -234,7 +234,7 @@ fn card(
                     kit::fill(
                         kit::strong(t(&business.name))
                             .text_size(px(th::FS_20))
-                            .font_weight(FontWeight::SEMIBOLD),
+                            .font_weight(FontWeight::BOLD),
                     )
                     .truncate(),
                 )

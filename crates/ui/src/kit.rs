@@ -91,12 +91,12 @@ pub fn ring(s: StyleRefinement) -> StyleRefinement {
         .shadow(vec![halo(th::signal(), 1., true)])
 }
 
-/// Ring for accent/danger-filled buttons: a 2 px accent halo outside, a 1 px page-colored gap inside.
+/// Ring for boxed buttons: a 2 px ink outline, 2 px away from the button.
 /// (An outer halo only works under an opaque fill: under a transparent one it shows as a fill.)
 pub fn ring_on_fill(s: StyleRefinement) -> StyleRefinement {
     s.shadow(vec![
-        halo(th::signal(), 2., false),
-        halo(th::ground(), 1., true),
+        halo(th::ink(), 4., false),
+        halo(th::ground(), 2., false),
     ])
 }
 
@@ -151,6 +151,14 @@ pub enum Icon {
     Warning,
     Error,
     Success,
+    Book,
+    Document,
+    Wallet,
+    Chart,
+    Wrench,
+    Minimize,
+    Maximize,
+    Close,
 }
 
 impl Icon {
@@ -199,6 +207,18 @@ impl Icon {
             Icon::Warning => "M12 4l9 16H3zM12 10v4.500M12 17.200h.01",
             Icon::Error => "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM9 9l6 6M15 9l-6 6",
             Icon::Success => "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM8 12.500l2.800 2.800L16 9.500",
+            Icon::Book => {
+                "M6 3.6h13.2v16.8H6a1.8 1.8 0 0 1 0-3.6h13.2M6 3.6a1.8 1.8 0 0 0-1.8 1.8v13.2"
+            }
+            Icon::Document => "M6 3h8.4l4.2 4.2V21H6zM14.4 3v4.2h4.2M9 12h6M9 15.6h6",
+            Icon::Wallet => "M3 6h18v13.2H3zM3 10.2h18M15 15h2.4",
+            Icon::Chart => "M3.6 20.4h16.8M6.6 16.8v-6M12 16.8v-12M17.4 16.8V8.4",
+            Icon::Wrench => {
+                "M15 3.6a4.8 4.8 0 0 0-4.6 6.4L3.6 16.8l3.6 3.6 6.8-6.8A4.8 4.8 0 0 0 20.4 9l-3 2.4-3.6-1.2-1.2-3.6z"
+            }
+            Icon::Minimize => "M5 12h14",
+            Icon::Maximize => "M5 5h14v14H5z",
+            Icon::Close => "M5 5l14 14M19 5L5 19",
         }
     }
 }
@@ -263,7 +283,7 @@ pub fn small(text: impl Into<SharedString>) -> Div {
 pub fn strong(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(th::FS_14))
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(FontWeight::BOLD)
         .text_color(th::ink())
         .child(text.into())
 }
@@ -315,20 +335,24 @@ pub fn ltr(s: impl AsRef<str>) -> String {
     format!("\u{202A}{}\u{202C}", s.as_ref())
 }
 
-/// Page title row: title + optional actions on the end side.
-pub fn page_title(title: SharedString, actions: Option<AnyElement>) -> Div {
+/// Page header row: the title over one line about the page, and its actions on the end side.
+pub fn page_title(title: SharedString, subtitle: SharedString, actions: Option<AnyElement>) -> Div {
+    let words = col()
+        .flex_1()
+        .min_w(px(0.))
+        .child(
+            fill(div())
+                .text_size(px(th::FS_24))
+                .line_height(px(30.))
+                .font_weight(FontWeight::BOLD)
+                .child(title),
+        )
+        .child(fill(para(subtitle)).truncate());
     row()
         .items_center()
         .justify_between()
         .gap(px(th::S_16))
-        .min_h(px(36.))
-        .child(
-            div()
-                .text_size(px(th::FS_28))
-                .line_height(px(36.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title),
-        )
+        .child(words)
         .children(actions)
 }
 
@@ -339,29 +363,30 @@ fn scroll_area(id: &'static str) -> Stateful<Div> {
         .size_full()
         .overflow_y_scroll()
         .track_scroll(&scroll)
-        .px(px(th::S_36))
+        .px(px(th::S_24))
 }
 
 /// A scrollable page: title row and a body column, no wider than `PAGE_W`.
 pub fn page(
     id: &'static str,
     title: SharedString,
+    subtitle: SharedString,
     actions: Option<AnyElement>,
     body: impl IntoElement,
 ) -> Stateful<Div> {
-    page_with_header(id, page_title(title, actions), body)
+    page_with_header(id, page_title(title, subtitle, actions), body)
 }
 
 /// `page` under a title row of the caller's own.
 pub fn page_with_header(id: &'static str, header: Div, body: impl IntoElement) -> Stateful<Div> {
-    scroll_area(id).py(px(th::S_24)).child(
+    scroll_area(id).py(px(th::S_20)).child(
         div()
             .w_full()
             .max_w(px(th::PAGE_W))
             .mx_auto()
             .flex()
             .flex_col()
-            .gap(px(th::S_20))
+            .gap(px(th::S_16))
             .child(header)
             .child(body),
     )
@@ -371,6 +396,7 @@ pub fn page_with_header(id: &'static str, header: Div, body: impl IntoElement) -
 pub fn page_with_pinned_title(
     id: &'static str,
     title: SharedString,
+    subtitle: SharedString,
     actions: Option<AnyElement>,
     body: impl IntoElement,
 ) -> Div {
@@ -380,15 +406,15 @@ pub fn page_with_pinned_title(
         .flex_col()
         .child(
             div()
-                .px(px(th::S_36))
-                .pt(px(th::S_24))
-                .pb(px(th::S_20))
+                .px(px(th::S_24))
+                .pt(px(th::S_20))
+                .pb(px(th::S_16))
                 .child(
                     div()
                         .w_full()
                         .max_w(px(th::PAGE_W))
                         .mx_auto()
-                        .child(page_title(title, actions)),
+                        .child(page_title(title, subtitle, actions)),
                 ),
         )
         .child(
@@ -423,7 +449,7 @@ pub fn note(text: SharedString) -> Div {
 pub fn card() -> Div {
     div()
         .p(px(th::S_16))
-        .rounded(px(th::R_CTL))
+        .rounded(px(th::R_POP))
         .bg(th::surface())
         .border_1()
         .border_color(th::line())
@@ -551,8 +577,8 @@ pub enum Variant {
 /// The box every button shares.
 fn frame_button(id: impl Into<ElementId>, label: SharedString) -> Stateful<Div> {
     tabbable(ring_border(div().id(id)))
-        .h(px(32.))
-        .px(px(th::S_16))
+        .h(px(36.))
+        .px(px(18.))
         .flex()
         .flex_none()
         .items_center()
@@ -565,27 +591,40 @@ fn frame_button(id: impl Into<ElementId>, label: SharedString) -> Stateful<Div> 
 
 pub fn button(id: impl Into<ElementId>, label: SharedString, variant: Variant) -> Stateful<Div> {
     let base = frame_button(id, label).cursor_pointer();
-    let fill = |b: Stateful<Div>, bg: Hsla, fg: Hsla| {
+    // Held down, a boxed button sinks by a pixel.
+    let sink = |s: StyleRefinement| s.relative().top(px(1.)).shadow(th::pressed());
+    let fill = |b: Stateful<Div>, bg: Hsla, over: Option<Hsla>, fg: Hsla| {
         b.focus_visible(ring_on_fill)
             .bg(bg)
             .text_color(fg)
-            .font_weight(FontWeight::SEMIBOLD)
-            .hover(move |s| s.bg(th::step(bg, 0.05)))
-            .active(move |s| s.bg(th::step(bg, -0.05)))
+            .font_weight(FontWeight::BOLD)
+            .active(sink)
+            .map(move |b| match over {
+                Some(over) => b.hover(move |s| s.bg(over)),
+                None => b,
+            })
     };
     match variant {
-        Variant::Primary => fill(base, th::signal(), th::on_signal()),
-        Variant::Danger => fill(base, th::danger(), th::on_danger()),
+        Variant::Primary => fill(base, th::signal(), None, th::on_signal())
+            .shadow(th::glow(false))
+            .hover(|s| s.bg(th::signal_hover()).shadow(th::glow(true))),
+        Variant::Danger => {
+            let over = th::step(th::danger(), 0.05);
+            fill(base, th::danger(), Some(over), th::on_danger())
+        }
         Variant::Standard | Variant::DangerQuiet => base
+            .focus_visible(ring_on_fill)
             .bg(th::surface())
             .border_color(th::line_strong())
+            .shadow(th::lift())
+            .font_weight(FontWeight::BOLD)
             .text_color(if variant == Variant::Standard {
                 th::ink()
             } else {
                 th::danger()
             })
-            .hover(|s| s.bg(th::surface_hover()))
-            .active(|s| s.bg(th::ground())),
+            .hover(|s| s.bg(th::surface_hover()).border_color(th::signal()))
+            .active(sink),
         Variant::Subtle | Variant::SubtleDanger => base
             .px(px(th::S_8))
             .text_color(if variant == Variant::Subtle {
@@ -670,7 +709,7 @@ pub fn tabs(
                 .text_size(px(th::FS_14))
                 .cursor_pointer()
                 .text_color(if active { th::ink() } else { th::muted() })
-                .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
+                .when(active, |d| d.font_weight(FontWeight::BOLD))
                 .hover(|s| s.bg(th::wash()))
                 .on_click(move |_, w, cx| f(i, w, cx))
                 .child(div().pt(px(5.)).child(label))
@@ -997,7 +1036,7 @@ pub fn hero(i: Icon, tone: Tone, title: SharedString, sub: SharedString) -> Div 
                     div()
                         .text_size(px(th::FS_20))
                         .line_height(px(28.))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight::BOLD)
                         .child(title),
                 ))
                 .child(fill(para(sub)).truncate()),
@@ -1112,7 +1151,7 @@ pub fn table(headers: Vec<SharedString>, widths: &[f32], rows: Vec<Vec<AnyElemen
     let header = line()
         .h(px(th::TABLE_HEAD_H))
         .items_center()
-        .rounded_t(px(th::R_CTL))
+        .rounded_t(px(th::R_POP))
         .bg(th::surface())
         .border_b_1()
         .border_color(th::line())
@@ -1354,7 +1393,7 @@ pub fn dialog(d: &Dialog, ok: &FocusHandle, cancel: &FocusHandle) -> Div {
                             div()
                                 .text_size(px(th::FS_20))
                                 .line_height(px(28.))
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(FontWeight::BOLD)
                                 .child(d.title.clone()),
                         ))
                         .child(para(d.body.clone()).text_color(th::ink())),
@@ -1414,7 +1453,7 @@ pub fn form_dialog(
             fill(div().flex_1())
                 .text_size(px(th::FS_20))
                 .line_height(px(28.))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::BOLD)
                 .child(title),
         )
         .children(buttons);

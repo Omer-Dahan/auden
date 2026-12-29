@@ -49,7 +49,7 @@ pub fn header(actions: Option<AnyElement>) -> Div {
             div()
                 .text_size(px(th::FS_28))
                 .line_height(px(36.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .font_weight(gpui::FontWeight::BOLD)
                 .child(t("אודן")),
         );
     kit::row()
@@ -59,6 +59,13 @@ pub fn header(actions: Option<AnyElement>) -> Div {
         .min_h(px(36.))
         .child(name)
         .children(actions)
+}
+
+/// The small mark of the window's title strip.
+pub fn mark() -> Arc<Image> {
+    static MARK: std::sync::LazyLock<Arc<Image>> =
+        std::sync::LazyLock::new(|| Arc::new(Image::from_bytes(ImageFormat::Png, ICON.to_vec())));
+    MARK.clone()
 }
 
 /// Shown by X11. Windows takes the icon embedded by the build script.

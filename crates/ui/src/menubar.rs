@@ -1,5 +1,5 @@
-//! The bar across the top of a business's workspace: the breadcrumb on the start side and the
-//! command categories in one centered row, each opening a drop-down of its commands. Commands
+//! The bar across the top of a business's workspace: the business name on the start side, a divider
+//! and the command categories beside it, each opening a drop-down of its commands. Commands
 //! without a screen yet are listed dimmed.
 //!
 //! Keyboard, on a category: Left / Right move between categories, Down / Up move in the list,
@@ -190,6 +190,15 @@ const MENUS: [(&str, &[&str]); 6] = [
     ),
 ];
 
+const ICONS: [Icon; 6] = [
+    Icon::Book,
+    Icon::Document,
+    Icon::Wallet,
+    Icon::Chart,
+    Icon::Sliders,
+    Icon::Wrench,
+];
+
 /// The screen a command opens, if it is built.
 fn target(category: &str, command: &str) -> Option<Target> {
     Some(match (category, command) {
@@ -318,6 +327,7 @@ impl Menubar {
     fn category(
         &self,
         c: usize,
+        current: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -325,25 +335,43 @@ impl Menubar {
         let open = self.open.is_some_and(|(o, _)| o == c);
         let dimmed = built(c).is_empty();
         let handle = self.handles[c].clone();
+        // The card with the underline marks the open menu, or else the page's category.
+        let active = match self.open {
+            Some(_) => open,
+            None => current == Some(c),
+        };
         // A narrow window trades padding for keeping the row on one line.
         let pad = if f32::from(window.viewport_size().width) < 960. {
-            px(3.5)
+            px(6.)
         } else {
-            px(5.)
+            px(10.)
         };
-        let button = kit::ring_border(div().id(("category", c)))
+        let color = if dimmed { th::subtle() } else { th::ink() };
+        let underline = div()
+            .absolute()
+            .bottom(px(1.))
+            .left(gpui::relative(0.35))
+            .right(gpui::relative(0.35))
+            .h(px(3.))
+            .rounded(px(2.))
+            .bg(th::signal());
+        let button = kit::ring_border(kit::row().id(("category", c)))
             .track_focus(&handle)
             .focus_visible(kit::ring)
-            .h(px(32.))
+            .relative()
+            .h(px(34.))
             .px(pad)
-            .flex()
+            .gap(px(7.))
             .items_center()
             .rounded(px(th::R_CTL))
             .whitespace_nowrap()
             .cursor_pointer()
-            .text_color(if dimmed { th::subtle() } else { th::ink() })
-            .when(open, |d| d.bg(th::wash_strong()))
-            .hover(|s| s.bg(th::wash_strong()))
+            .text_color(color)
+            .when(active, |d| {
+                d.bg(th::surface()).shadow(th::lift()).child(underline)
+            })
+            .when(!active, |d| d.hover(|s| s.bg(th::wash())))
+            .active(|s| s.bg(th::wash_strong()))
             .on_click(
                 cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                     window.focus(&this.handles[c], cx);
@@ -364,13 +392,14 @@ impl Menubar {
                 this.close(cx);
                 cx.propagate();
             }))
+            .child(kit::icon(ICONS[c], 18., color))
             .child(t(name));
         let list = open.then(|| {
             let (corner, hang) = match is_rtl() {
                 true => (Anchor::TopRight, div().right(px(0.))),
                 false => (Anchor::TopLeft, div().left(px(0.))),
             };
-            hang.absolute().top(px(36.)).child(
+            hang.absolute().top(px(38.)).child(
                 deferred(
                     anchored()
                         .anchor(corner)
@@ -406,8 +435,8 @@ impl Menubar {
             let row = match target(name, command) {
                 Some(to) => base
                     .cursor_pointer()
-                    .when(hot == Some(i), |d| d.bg(th::wash_strong()))
-                    .hover(|s| s.bg(th::wash_strong()))
+                    .when(hot == Some(i), |d| d.bg(th::menu_hover()))
+                    .hover(|s| s.bg(th::menu_hover()))
                     .on_click(cx.listener(move |this, _, _, cx| this.pick(to, cx)))
                     .child(label),
                 None => base
@@ -438,41 +467,43 @@ impl Menubar {
             .rounded(px(th::R_POP))
             .bg(th::overlay())
             .border_1()
-            .border_color(th::line_strong())
-            .shadow_lg()
+            .border_color(th::line())
+            .shadow(th::float())
             .text_color(th::ink())
             .child(columns)
             .children(version)
     }
 
-    /// The bar for the business called `business`.
-    pub fn view(&mut self, business: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let crumb = |id: &'static str| {
-            kit::tabbable(kit::ring_border(div().id(id)))
-                .h(px(32.))
-                .px(px(5.))
-                .flex()
-                .items_center()
-                .rounded(px(th::R_CTL))
-                .whitespace_nowrap()
-                .cursor_pointer()
-                .hover(|s| s.bg(th::wash_strong()))
-        };
-        let all = crumb("all-businesses")
-            .text_color(th::muted())
-            .on_click(cx.listener(|this, _, _, cx| this.pick(Target::Launcher, cx)))
-            .child(t("כל העוסקים"));
-        let home = crumb("home")
-            .font_weight(FontWeight::SEMIBOLD)
-            .on_click(cx.listener(|this, _, _, cx| this.pick(Target::Home, cx)))
-            .child(div().max_w(px(140.)).truncate().child(t(business)));
-        let breadcrumb = kit::row()
+    /// The bar for the business called `business`; `current` is the category of the open page.
+    pub fn view(
+        &mut self,
+        business: &str,
+        current: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        // The business name leads home.
+        let home = kit::tabbable(kit::ring_border(div().id("home")))
             .flex_none()
-            .h(px(32.))
+            .h(px(34.))
+            .px(px(th::S_4))
+            .flex()
             .items_center()
-            .child(all)
-            .child(kit::icon(Icon::Chevron, 12., th::subtle()))
-            .child(home);
+            .rounded(px(th::R_CTL))
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .text_size(px(th::FS_16))
+            .font_weight(FontWeight::BOLD)
+            .hover(|s| s.bg(th::wash()))
+            .active(|s| s.bg(th::wash_strong()))
+            .on_click(cx.listener(|this, _, _, cx| this.pick(Target::Home, cx)))
+            .child(div().max_w(px(180.)).truncate().child(t(business)));
+        let divider = div()
+            .flex_none()
+            .w(px(1.))
+            .h(px(22.))
+            .mx(px(th::S_8))
+            .bg(th::divider());
         // Behind the categories and over everything else in the bar: a press that closes a menu
         // does nothing more.
         let veil = self.open.is_some().then(|| {
@@ -486,23 +517,25 @@ impl Menubar {
                     cx.listener(|this, _, _, cx| this.close(cx)),
                 )
         });
-        let categories = (0..MENUS.len()).map(|c| self.category(c, window, cx));
+        let categories = (0..MENUS.len()).map(|c| self.category(c, current, window, cx));
         let categories = kit::row()
             .flex_1()
             .min_w(px(0.))
             .flex_wrap()
-            .justify_center()
-            .gap_y(px(th::S_4))
+            .items_center()
+            .gap(px(2.))
             .children(categories);
         kit::row()
             .relative()
             .w_full()
             .flex_none()
-            .items_start()
-            .gap(px(th::S_8))
-            .px(px(th::S_8))
-            .py(px(6.))
-            .child(breadcrumb)
+            .min_h(px(th::BAR_H))
+            .items_center()
+            .px(px(th::S_16))
+            .border_b_1()
+            .border_color(th::line())
+            .child(home)
+            .child(divider)
             .children(veil)
             .child(categories)
     }

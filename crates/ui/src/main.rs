@@ -67,6 +67,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or((1024, 700));
     gpui_platform::application().run(move |cx: &mut App| {
         kit::bind_keys(cx);
+        if let Err(error) = cx.text_system().add_fonts(theme::fonts()) {
+            eprintln!("the built-in font was not loaded: {error}");
+        }
         // GPUI's X11 backend opens a window 2 px right of its origin; without this the window's
         // edge is cut off on a screen exactly as wide as the window.
         let x = if cfg!(target_os = "linux") { -2. } else { 0. };
@@ -78,6 +81,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
                 title: Some("אודן".into()),
+                // Windows: the app draws the title strip, with native caption-button hit areas.
+                appears_transparent: cfg!(windows),
                 ..Default::default()
             }),
             app_id: Some("auden".into()),

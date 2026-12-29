@@ -16,7 +16,11 @@ use crate::sales_reports::SalesReports;
 use crate::settings::Settings;
 use crate::supplier_payments::SupplierPayments;
 use crate::theme as th;
-use gpui::{AnyElement, Context, Div, Entity, FocusHandle, Window, div, prelude::*, px};
+use chrono::Datelike;
+use gpui::{
+    AnyElement, Context, Div, Entity, FocusHandle, Window, WindowControlArea, div, img, prelude::*,
+    px,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -55,6 +59,33 @@ impl Page {
             Page::Reports => "דוחות",
             Page::Sales => "דוחות מכירות",
             Page::Settings => "הגדרות",
+        }
+    }
+
+    /// The line under the title.
+    fn subtitle(self) -> String {
+        match self {
+            Page::Home => today_line(chrono::Local::now().date_naive()),
+            Page::Customers => "כרטיסי הלקוחות, פרטי קשר ויתרות".to_owned(),
+            Page::Documents => "חשבוניות ושאר המסמכים שהופקו".to_owned(),
+            Page::Receipts => "תקבולים מלקוחות וסגירת מסמכים".to_owned(),
+            Page::Expenses => "חשבוניות שהתקבלו מספקים".to_owned(),
+            Page::SupplierPayment => "רישום תשלום לספק".to_owned(),
+            Page::Reports => "מאזן בוחן, רווח והפסד, מע\"מ וגיול חובות".to_owned(),
+            Page::Sales => "מכירות לפי חודש, לקוח ופריט".to_owned(),
+            Page::Settings => "מע\"מ, שנת מס ופרטים להדפסה".to_owned(),
+        }
+    }
+
+    /// The category of the bar this page belongs to.
+    fn category(self) -> Option<usize> {
+        match self {
+            Page::Home => None,
+            Page::Customers | Page::Expenses | Page::SupplierPayment => Some(0),
+            Page::Documents | Page::Sales => Some(1),
+            Page::Receipts => Some(2),
+            Page::Reports => Some(3),
+            Page::Settings => Some(4),
         }
     }
 
@@ -316,6 +347,70 @@ impl Shell {
     }
 }
 
+fn today_line(today: chrono::NaiveDate) -> String {
+    const DAYS: [&str; 7] = ["ראשון", "שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת"];
+    let day = DAYS[today.weekday().num_days_from_sunday() as usize];
+    let date = kit::ltr(crate::documents::day(today));
+    match day {
+        "שבת" => format!("יום שבת, {date}"),
+        _ => format!("יום {day}, {date}"),
+    }
+}
+
+/// The window's title strip: the mark and the product's name. On Windows it replaces the system's
+/// title bar, so it also carries the drag area and the caption buttons.
+fn title_strip() -> Div {
+    let name = kit::row()
+        .flex_1()
+        .h_full()
+        .items_center()
+        .gap(px(th::S_8))
+        .px(px(th::S_16))
+        .child(img(brand::mark()).size(px(16.)))
+        .child(kit::small("Auden"));
+    let caption = |id: &'static str, icon: kit::Icon, area: WindowControlArea| {
+        div()
+            .id(id)
+            .w(px(44.))
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .occlude()
+            .window_control_area(area)
+            .hover(|s| s.bg(th::wash_strong()))
+            .child(kit::icon(icon, 12., th::muted()))
+    };
+    let strip = kit::row()
+        .h(px(th::STRIP_H))
+        .flex_none()
+        .w_full()
+        .bg(th::frame());
+    if !cfg!(windows) {
+        return strip.child(name);
+    }
+    strip
+        .child(
+            div()
+                .id("title-drag")
+                .flex_1()
+                .h_full()
+                .window_control_area(WindowControlArea::Drag)
+                .child(name),
+        )
+        .child(caption(
+            "minimize",
+            kit::Icon::Minimize,
+            WindowControlArea::Min,
+        ))
+        .child(caption(
+            "maximize",
+            kit::Icon::Maximize,
+            WindowControlArea::Max,
+        ))
+        .child(caption("close", kit::Icon::Close, WindowControlArea::Close))
+}
+
 fn load_dashboard(source: &home::Source) -> Result<dashboard::Data, String> {
     let today = chrono::Local::now().date_naive();
     dashboard::load(&source.db, source.book.as_deref(), today)
@@ -332,10 +427,23 @@ impl Shell {
             .track_focus(&self.focus)
             .on_action(|_: &kit::FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &kit::FocusPrev, window, cx| window.focus_prev(cx))
-            .bg(th::frame())
+            .bg(th::ground())
             .text_color(th::ink())
             .text_size(px(th::FS_14))
             .font_family(th::UI_FONT)
+            .font_features(th::tabular())
+            .child(title_strip())
+    }
+
+    /// What is under the title strip; dialogs cover it and leave the strip usable.
+    fn content() -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .relative()
+            .flex_1()
+            .min_h(px(0.))
+            .w_full()
     }
 
     fn launcher_screen(&self, cx: &mut Context<Self>) -> Div {
@@ -347,9 +455,9 @@ impl Shell {
             .flex_1()
             .min_h(px(0.))
             .w_full()
-            .bg(th::ground())
             .child(kit::page_with_header("launcher", brand::header(add), body));
-        self.root().child(page).children(dialog)
+        self.root()
+            .child(Self::content().child(page).children(dialog))
     }
 }
 
@@ -427,12 +535,13 @@ impl Render for Shell {
             }
         };
         let title = t(self.page.name());
+        let subtitle = t(&self.page.subtitle());
         let number = self.source.book.as_deref().unwrap_or_default();
         let business = self.launcher.read(cx).find(number);
         let business = business.map_or_else(|| number.to_owned(), |b| b.name.clone());
-        let bar = self
-            .menubar
-            .update(cx, |bar, cx| bar.view(&business, window, cx));
+        let bar = self.menubar.update(cx, |bar, cx| {
+            bar.view(&business, self.page.category(), window, cx)
+        });
         // While a menu is open, a press on the page only closes it.
         let veil = self.menubar.read(cx).is_open().then(|| {
             let menubar = self.menubar.clone();
@@ -450,21 +559,19 @@ impl Render for Shell {
             .flex_1()
             .min_h(px(0.))
             .w_full()
-            .bg(th::ground())
-            .border_t_1()
-            .border_color(th::line())
             .map(|d| match self.page {
                 // A long form: Save stays in view while it scrolls.
-                Page::Settings => {
-                    d.child(kit::page_with_pinned_title(scroll_id, title, actions, body))
-                }
-                _ => d.child(kit::page(scroll_id, title, actions, body)),
+                Page::Settings => d.child(kit::page_with_pinned_title(
+                    scroll_id, title, subtitle, actions, body,
+                )),
+                _ => d.child(kit::page(scroll_id, title, subtitle, actions, body)),
             })
             .children(veil);
         let dialog = match self.page {
             Page::Customers => self.customers.update(cx, |view, cx| view.dialog(cx)),
             _ => None,
         };
-        self.root().child(bar).child(card).children(dialog)
+        self.root()
+            .child(Self::content().child(bar).child(card).children(dialog))
     }
 }
