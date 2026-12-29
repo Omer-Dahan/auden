@@ -531,8 +531,13 @@ fn print_supplier_balance(book: &BookDb, as_of: NaiveDate) -> Result<(), CliErro
     for supplier in balances {
         println!("{} | יתרה {}", supplier.name, ils(supplier.balance));
         for invoice in supplier.invoices {
+            let paid = supplier
+                .paid
+                .get(&invoice.number)
+                .map(|&paid| format!(" | שולם {}", ils(paid)))
+                .unwrap_or_default();
             println!(
-                "    {} מספר {} | {} | {}",
+                "    {} מספר {} | {} | {}{paid}",
                 auden_core::expense::LABEL,
                 invoice.number,
                 invoice.content.date,

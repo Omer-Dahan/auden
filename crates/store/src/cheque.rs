@@ -1,14 +1,19 @@
-//! Repository for cheques: due date corrections, issued cheques and the report by due month.
+//! Repository for cheques: due date corrections, issued cheques, the report by due month, and
+//! paying suppliers by cheque.
 
+use auden_core::account::Side;
 use auden_core::cheque::{
     ChequeDirection, ChequeError, ChequeRecord, ChequeReport, ChequeStatus, cheque_report,
 };
-use auden_core::journal::{JournalError, parse_date};
+use auden_core::customer::CardKind;
+use auden_core::document::DocumentError;
+use auden_core::expense::ExpenseError;
+use auden_core::journal::{EntryStatus, JournalEntry, JournalError, JournalLine, parse_date};
 use chrono::NaiveDate;
 use rusqlite::{Connection, Row, params};
 
 use crate::receipt::conversion;
-use crate::{BookDb, StoreError};
+use crate::{BookDb, StoreError, document, journal};
 
 /// Which cheque a correction is about. The fields left as `None` match any cheque.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -31,6 +36,43 @@ pub struct ChequeAuditRow {
     pub number: u64,
     pub old_due: NaiveDate,
     pub new_due: NaiveDate,
+}
+
+/// Name of a supplier payment, also the journal reference of its entries.
+pub(crate) const PAYMENT: &str = "תשלום לספק";
+
+/// A cheque written to a supplier.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SupplierPayment {
+    /// Card number of the supplier.
+    pub supplier: i64,
+    pub date: NaiveDate,
+    /// In agorot.
+    pub amount: i64,
+    pub bank: u32,
+    pub branch: u32,
+    pub cheque_number: u64,
+    pub due: NaiveDate,
+}
+
+/// What a stored payment closed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedPayment {
+    pub number: u32,
+    /// Expense invoice numbers with the amount paid on each.
+    pub closed: Vec<(u32, i64)>,
+}
+
+/// An expense invoice that was not paid in full.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenInvoice {
+    pub number: u32,
+    pub supplier_number: String,
+    pub date: NaiveDate,
+    pub due: NaiveDate,
+    pub total: i64,
+    /// What is still owed.
+    pub open: i64,
 }
 
 /// Where a cheque is stored.
@@ -76,6 +118,124 @@ impl BookDb {
             ],
         )?;
         Ok(())
+    }
+
+    /// The expense invoices of a supplier dated up to `as_of` that payments did not cover, the
+    /// earliest due first.
+    pub fn open_invoices(
+        &self,
+        supplier: i64,
+        as_of: NaiveDate,
+    ) -> Result<Vec<OpenInvoice>, StoreError> {
+        open_invoices(self.connection(), supplier, as_of)
+    }
+
+    /// Records a cheque to a supplier, closes their open expense invoices with it, the earliest
+    /// due first, and posts it from the bank account. Any failure stores nothing.
+    pub fn pay_supplier(&self, payment: &SupplierPayment) -> Result<RecordedPayment, StoreError> {
+        if payment.amount <= 0 {
+            return Err(ChequeError::NonPositivePayment.into());
+        }
+        let cheque_number =
+            i64::try_from(payment.cheque_number).map_err(|_| ChequeError::Details)?;
+        if payment.bank == 0 || payment.branch == 0 || cheque_number == 0 {
+            return Err(ChequeError::Details.into());
+        }
+        let tx = self.write()?;
+        let card = self.find_customer(payment.supplier)?;
+        if card.customer.kind == CardKind::Customer {
+            return Err(ExpenseError::NotASupplier(card.id).into());
+        }
+        let used: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM issued_cheque \
+             WHERE bank = ?1 AND branch = ?2 AND number = ?3)",
+            params![payment.bank, payment.branch, cheque_number],
+            |row| row.get(0),
+        )?;
+        if used {
+            return Err(ChequeError::DuplicateIssued(payment.cheque_number).into());
+        }
+
+        let mut left = payment.amount;
+        let mut closed = Vec::new();
+        for invoice in open_invoices(&tx, payment.supplier, payment.date)? {
+            if left == 0 {
+                break;
+            }
+            let paid = left.min(invoice.open);
+            left -= paid;
+            closed.push((invoice.number, paid));
+        }
+        if closed.is_empty() {
+            return Err(ChequeError::NothingOpen.into());
+        }
+        if left > 0 {
+            return Err(ChequeError::OverPayment {
+                amount: payment.amount,
+                open: payment.amount - left,
+            }
+            .into());
+        }
+        let payable = self
+            .expense_accounts()?
+            .payable
+            .ok_or(DocumentError::MissingSetting("חשבון ספקים"))?;
+        let bank = self
+            .payment_accounts()?
+            .bank
+            .ok_or(DocumentError::MissingSetting("חשבון בנק"))?;
+
+        tx.execute(
+            "INSERT INTO issued_cheque (bank, branch, number, payee, amount, due_date) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                payment.bank,
+                payment.branch,
+                cheque_number,
+                card.customer.name,
+                payment.amount,
+                payment.due.to_string(),
+            ],
+        )?;
+        let number: u32 = tx.query_row(
+            "INSERT INTO supplier_payment (supplier, date, amount, cheque) \
+             VALUES (?1, ?2, ?3, ?4) RETURNING number",
+            params![
+                payment.supplier,
+                payment.date.to_string(),
+                payment.amount,
+                tx.last_insert_rowid(),
+            ],
+            |row| row.get(0),
+        )?;
+        for &(invoice, amount) in &closed {
+            tx.execute(
+                "INSERT INTO expense_closing (invoice, amount, payment) VALUES (?1, ?2, ?3)",
+                params![invoice, amount, number],
+            )?;
+        }
+        let line = |account, side| JournalLine {
+            project: None,
+            account,
+            side,
+            amount: payment.amount,
+        };
+        let entry = JournalEntry {
+            date: payment.date,
+            reference: PAYMENT.to_owned(),
+            number,
+            description: format!(
+                "{PAYMENT} {}, צ'ק {}",
+                card.customer.name, payment.cheque_number
+            ),
+            status: EntryStatus::Open,
+            lines: vec![line(payable, Side::Debit), line(bank, Side::Credit)],
+        };
+        entry.validate()?;
+        document::require_free(&tx, &entry)?;
+        journal::insert(&tx, &entry)?;
+        tx.commit()?;
+        Ok(RecordedPayment { number, closed })
     }
 
     /// Marks a cheque as active, bounced or cancelled. Its journal entry is not touched.
@@ -184,6 +344,31 @@ impl BookDb {
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
+}
+
+fn open_invoices(
+    conn: &Connection,
+    supplier: i64,
+    as_of: NaiveDate,
+) -> Result<Vec<OpenInvoice>, StoreError> {
+    // A closing counts whatever its date: what was paid once cannot be paid again.
+    let mut statement = conn.prepare(
+        "SELECT number, supplier_number, date, due_date, total, total - COALESCE( \
+         (SELECT SUM(amount) FROM expense_closing WHERE invoice = number), 0) AS open \
+         FROM expense_invoice WHERE supplier = ?1 AND date <= ?2 AND open > 0 \
+         ORDER BY due_date, number",
+    )?;
+    let rows = statement.query_map(params![supplier, as_of.to_string()], |row| {
+        Ok(OpenInvoice {
+            number: row.get(0)?,
+            supplier_number: row.get(1)?,
+            date: date_at(row, 2)?,
+            due: date_at(row, 3)?,
+            total: row.get(4)?,
+            open: row.get(5)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 /// The single cheque the selector points at.

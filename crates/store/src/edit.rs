@@ -10,7 +10,7 @@ use auden_core::money::format_agorot;
 use chrono::NaiveDate;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::{BookDb, ExpenseInvoice, PurchaseKind, StoreError, expense, journal, receipt};
+use crate::{BookDb, ExpenseInvoice, PurchaseKind, StoreError, cheque, expense, journal, receipt};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EditError {
@@ -306,6 +306,7 @@ fn is_generated(reference: &str) -> bool {
         || reference.parse::<DocumentKind>().is_ok()
         || [
             receipt::REFERENCE,
+            cheque::PAYMENT,
             LABEL,
             auden_core::credit_note::LABEL,
             PurchaseKind::SelfInvoice.label(),

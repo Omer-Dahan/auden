@@ -1,6 +1,8 @@
 //! Repository for supplier expense invoices. Saving one gives it the next number of its type and
 //! records it in the journal.
 
+use std::collections::BTreeMap;
+
 use auden_core::customer::CardKind;
 use auden_core::document::DocumentError;
 use auden_core::expense::{
@@ -42,7 +44,10 @@ pub struct ExpenseInvoice {
 pub struct SupplierBalance {
     pub supplier: i64,
     pub name: String,
+    /// Invoices not paid in full.
     pub invoices: Vec<ExpenseInvoice>,
+    /// What was already paid on those of them that were paid in part, by invoice number.
+    pub paid: BTreeMap<u32, i64>,
     /// Self invoices and import declarations.
     pub purchases: Vec<Purchase>,
     pub balance: i64,
@@ -192,13 +197,26 @@ impl BookDb {
             .collect()
     }
 
-    /// Suppliers with open invoices or purchase documents dated up to `as_of`, by name. Payments to suppliers are not
-    /// recorded against invoices, so every recorded invoice is open.
+    /// Suppliers with open invoices or purchase documents dated up to `as_of`, by name, counting
+    /// the payments dated up to then. Payments do not close purchase documents.
     pub fn supplier_balances(&self, as_of: NaiveDate) -> Result<Vec<SupplierBalance>, StoreError> {
         let mut balances = Vec::<SupplierBalance>::new();
         for invoice in self.list_expense_invoices(NaiveDate::MIN, as_of)? {
+            let paid: i64 = self.connection().query_row(
+                "SELECT COALESCE(SUM(c.amount), 0) FROM expense_closing c \
+                 LEFT JOIN supplier_payment p ON p.number = c.payment \
+                 WHERE c.invoice = ?1 AND (p.date IS NULL OR p.date <= ?2)",
+                params![invoice.number, as_of.to_string()],
+                |row| row.get(0),
+            )?;
+            if paid >= invoice.totals.total {
+                continue;
+            }
             let entry = self.supplier_entry(&mut balances, invoice.content.supplier)?;
-            entry.add(invoice.totals.total)?;
+            entry.add(invoice.totals.total - paid)?;
+            if paid > 0 {
+                entry.paid.insert(invoice.number, paid);
+            }
             entry.invoices.push(invoice);
         }
         for purchase in self.purchases(as_of)? {
@@ -222,6 +240,7 @@ impl BookDb {
                     supplier,
                     name: self.find_customer(supplier)?.customer.name,
                     invoices: Vec::new(),
+                    paid: BTreeMap::new(),
                     purchases: Vec::new(),
                     balance: 0,
                 });

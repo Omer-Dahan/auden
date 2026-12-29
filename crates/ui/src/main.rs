@@ -33,6 +33,7 @@ mod reports;
 mod sales_reports;
 mod settings;
 mod shell;
+mod supplier_payments;
 mod theme;
 
 use gpui::{

@@ -24,6 +24,7 @@ pub enum Target {
     NewDocument(usize),
     Receipts,
     Expenses,
+    SupplierPayment,
     /// The reports page on this report.
     Report(&'static str),
     /// The sales page on this view.
@@ -198,6 +199,7 @@ fn target(category: &str, command: &str) -> Option<Target> {
         ("הנהלת חשבונות", "קליטת חשבוניות הוצאה/הכנסה") => {
             Target::Expenses
         }
+        ("הנהלת חשבונות", "קליטת תשלום לספק") => Target::SupplierPayment,
         ("הנהלת חשבונות", "רשימת עסקים") => Target::Launcher,
         ("מסמכים", "חשבונית מס") => Target::NewDocument(0),
         ("מסמכים", "חשבונית מס קבלה") => Target::NewDocument(1),
@@ -524,6 +526,7 @@ mod tests {
             Target::NewDocument(1),
             Target::Receipts,
             Target::Expenses,
+            Target::SupplierPayment,
             Target::Report("trial-balance"),
             Target::Report("vat"),
             Target::Report("aging"),

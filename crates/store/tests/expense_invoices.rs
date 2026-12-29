@@ -1,15 +1,19 @@
 use auden_core::account::{Account, AccountType, Side};
 use auden_core::business::{Business, BusinessNumber, BusinessType, VatStatus};
+use auden_core::cheque::ChequeError;
 use auden_core::customer::{CardKind, Customer, WithholdingRate};
 use auden_core::expense::{ExpenseContent, ExpenseError, ExpenseLine, ExpenseTarget};
 use auden_core::journal::{JournalEntry, JournalLine};
 use auden_core::vat::{SortCode, VatClass};
-use auden_store::{BookDb, BusinessDb, ExpenseAccounts, StoreError};
+use auden_store::{
+    BookDb, BusinessDb, ExpenseAccounts, PaymentAccounts, StoreError, SupplierPayment,
+};
 use chrono::NaiveDate;
 use tempfile::TempDir;
 
 const PAYABLE: u32 = 200;
 const INPUT_VAT: u32 = 210;
+const BANK: u32 = 100;
 const OFFICE: u32 = 600;
 const FUEL: u32 = 610;
 const FUEL_SORT: u32 = 30;
@@ -252,4 +256,119 @@ fn an_exempt_dealer_charges_the_vat_to_the_expense() {
             line(PAYABLE, Side::Credit, 35_400),
         ]
     );
+}
+
+fn cheque(supplier: i64, number: u64, amount: i64, day: u32) -> SupplierPayment {
+    SupplierPayment {
+        supplier,
+        date: date(day),
+        amount,
+        bank: 12,
+        branch: 600,
+        cheque_number: number,
+        due: date(day),
+    }
+}
+
+fn add_bank_account(book: &BookDb) {
+    book.add_account(&Account {
+        code: BANK,
+        name: "בנק".to_owned(),
+        side: AccountType::Asset.normal_side(),
+        kind: AccountType::Asset,
+        sort_code: None,
+        vat_code: None,
+        report_section: String::new(),
+    })
+    .unwrap();
+    book.save_payment_accounts(&PaymentAccounts {
+        bank: Some(BANK),
+        ..PaymentAccounts::default()
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_supplier_payment_closes_the_invoice_and_posts_the_entry() {
+    let (_dir, book, supplier) = new_book(VatStatus::Liable);
+    add_bank_account(&book);
+    let first = book
+        .add_expense_invoice(&invoice(supplier, "1", 1))
+        .unwrap();
+    let second = book
+        .add_expense_invoice(&invoice(supplier, "2", 2))
+        .unwrap();
+
+    let paid = book
+        .pay_supplier(&cheque(supplier, 501, 40_000, 5))
+        .unwrap();
+    assert_eq!(
+        paid.closed,
+        [(first.number, 35_400), (second.number, 4_600)]
+    );
+
+    let entry = book.list_entries(date(5), date(5)).unwrap().pop().unwrap();
+    assert_eq!(
+        (entry.reference.as_str(), entry.number),
+        ("תשלום לספק", paid.number)
+    );
+    let lines: Vec<_> = entry
+        .lines
+        .iter()
+        .map(|l| (l.account, l.side, l.amount))
+        .collect();
+    assert_eq!(
+        lines,
+        [(PAYABLE, Side::Debit, 40_000), (BANK, Side::Credit, 40_000)]
+    );
+
+    let open = book.open_invoices(supplier, date(5)).unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!((open[0].number, open[0].open), (second.number, 30_800));
+    let balances = book.supplier_balances(date(31)).unwrap();
+    assert_eq!(balances[0].balance, 30_800);
+    assert_eq!(balances[0].paid[&second.number], 4_600);
+    assert_eq!(book.supplier_balances(date(4)).unwrap()[0].balance, 70_800);
+    let report = book.cheque_report(date(1), date(31)).unwrap();
+    assert_eq!(report.issued_total, 40_000);
+
+    book.pay_supplier(&cheque(supplier, 502, 30_800, 6))
+        .unwrap();
+    assert!(book.supplier_balances(date(31)).unwrap().is_empty());
+}
+
+#[test]
+fn a_refused_supplier_payment_stores_nothing() {
+    let (_dir, book, supplier) = new_book(VatStatus::Liable);
+    book.add_expense_invoice(&invoice(supplier, "1", 3))
+        .unwrap();
+    let refused = |payment: SupplierPayment| book.pay_supplier(&payment).unwrap_err();
+    // No bank account yet.
+    assert!(matches!(
+        refused(cheque(supplier, 1, 100, 5)),
+        StoreError::Document(_)
+    ));
+    add_bank_account(&book);
+    for (payment, expected) in [
+        (cheque(supplier, 1, 0, 5), ChequeError::NonPositivePayment),
+        (cheque(supplier, 1, 100, 2), ChequeError::NothingOpen),
+        (
+            cheque(supplier, 1, 35_401, 5),
+            ChequeError::OverPayment {
+                amount: 35_401,
+                open: 35_400,
+            },
+        ),
+    ] {
+        assert!(matches!(refused(payment), StoreError::Cheque(e) if e == expected));
+    }
+    assert_eq!(
+        book.cheque_report(date(1), date(31)).unwrap().issued_total,
+        0
+    );
+    book.pay_supplier(&cheque(supplier, 1, 100, 5)).unwrap();
+    assert!(matches!(
+        refused(cheque(supplier, 1, 100, 5)),
+        StoreError::Cheque(ChequeError::DuplicateIssued(1))
+    ));
 }

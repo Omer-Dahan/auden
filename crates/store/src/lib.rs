@@ -65,7 +65,7 @@ pub use bank::{BankAccountCard, ImportReport, RejectedLine, StatementRow};
 pub use bank_recon::{BankMatch, MatchAuditRow};
 pub use book::BookDb;
 pub use cash_register::{CashAuditRow, CashEdit};
-pub use cheque::{ChequeAuditRow, ChequeSelector};
+pub use cheque::{ChequeAuditRow, ChequeSelector, OpenInvoice, RecordedPayment, SupplierPayment};
 pub use credit_note::{CreditNote, CreditScope};
 pub use customer::CustomerCard;
 pub use deposit::{BankAccount, Deposit, DepositLine, ReceiptLineRef};

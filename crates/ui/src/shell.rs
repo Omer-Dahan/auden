@@ -14,6 +14,7 @@ use crate::receipts::Receipts;
 use crate::reports::Reports;
 use crate::sales_reports::SalesReports;
 use crate::settings::Settings;
+use crate::supplier_payments::SupplierPayments;
 use crate::theme as th;
 use gpui::{AnyElement, Context, Div, Entity, FocusHandle, Window, div, prelude::*, px};
 
@@ -24,18 +25,20 @@ enum Page {
     Documents,
     Receipts,
     Expenses,
+    SupplierPayment,
     Reports,
     Sales,
     Settings,
 }
 
 impl Page {
-    const ALL: [Page; 8] = [
+    const ALL: [Page; 9] = [
         Page::Home,
         Page::Customers,
         Page::Documents,
         Page::Receipts,
         Page::Expenses,
+        Page::SupplierPayment,
         Page::Sales,
         Page::Reports,
         Page::Settings,
@@ -48,6 +51,7 @@ impl Page {
             Page::Documents => "מסמכים",
             Page::Receipts => "קבלות",
             Page::Expenses => "חשבוניות הוצאה",
+            Page::SupplierPayment => "תשלום לספק",
             Page::Reports => "דוחות",
             Page::Sales => "דוחות מכירות",
             Page::Settings => "הגדרות",
@@ -62,6 +66,7 @@ impl Page {
             Page::Documents => "documents",
             Page::Receipts => "receipts",
             Page::Expenses => "expenses",
+            Page::SupplierPayment => "supplier-payment",
             Page::Reports => "reports",
             Page::Sales => "sales",
             Page::Settings => "settings",
@@ -80,6 +85,7 @@ pub struct Shell {
     documents: Entity<Documents>,
     receipts: Entity<Receipts>,
     expenses: Entity<Expenses>,
+    payments: Entity<SupplierPayments>,
     reports: Entity<Reports>,
     sales: Entity<SalesReports>,
     settings: Entity<Settings>,
@@ -111,6 +117,9 @@ impl Shell {
         cx.observe(&receipts, |_, _, cx| cx.notify()).detach();
         let expenses = cx.new(|cx| Expenses::new(source.db.clone(), source.book.clone(), cx));
         cx.observe(&expenses, |_, _, cx| cx.notify()).detach();
+        let payments =
+            cx.new(|cx| SupplierPayments::new(source.db.clone(), source.book.clone(), cx));
+        cx.observe(&payments, |_, _, cx| cx.notify()).detach();
         let reports = cx.new(|cx| Reports::new(source.db.clone(), source.book.clone(), cx));
         cx.observe(&reports, |_, _, cx| cx.notify()).detach();
         let sales = cx.new(|cx| SalesReports::new(source.db.clone(), source.book.clone(), cx));
@@ -138,6 +147,8 @@ impl Shell {
                 this.receipts
                     .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
                 this.expenses
+                    .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
+                this.payments
                     .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
                 this.reports
                     .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
@@ -218,6 +229,7 @@ impl Shell {
             documents,
             receipts,
             expenses,
+            payments,
             reports,
             sales,
             settings,
@@ -236,6 +248,7 @@ impl Shell {
             Page::Documents => self.documents.update(cx, |view, cx| view.visit(cx)),
             Page::Receipts => self.receipts.update(cx, |view, cx| view.visit(cx)),
             Page::Expenses => self.expenses.update(cx, |view, cx| view.visit(cx)),
+            Page::SupplierPayment => self.payments.update(cx, |view, cx| view.visit(cx)),
             Page::Reports => self.reports.update(cx, |view, cx| view.visit(cx)),
             Page::Sales => self.sales.update(cx, |view, cx| view.visit(cx)),
             Page::Settings => self.settings.update(cx, |view, cx| view.visit(cx)),
@@ -262,6 +275,7 @@ impl Shell {
             }
             Target::Receipts => self.show(Page::Receipts, cx),
             Target::Expenses => self.show(Page::Expenses, cx),
+            Target::SupplierPayment => self.show(Page::SupplierPayment, cx),
             Target::Report(slug) => {
                 self.show(Page::Reports, cx);
                 self.reports.update(cx, |view, cx| view.script(slug, cx));
@@ -380,6 +394,13 @@ impl Render for Shell {
                     scroll_id = view.scroll_id();
                     (view.actions(cx), view.body(cx))
                 });
+                actions = buttons;
+                body
+            }
+            Page::SupplierPayment => {
+                let (buttons, body) = self
+                    .payments
+                    .update(cx, |view, cx| (view.actions(cx), view.body(cx)));
                 actions = buttons;
                 body
             }

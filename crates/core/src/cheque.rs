@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 
 use chrono::{Datelike, NaiveDate};
 
+use crate::money::format_agorot;
+
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ChequeError {
     #[error("לא נמצא צ'ק מספר {0}")]
@@ -19,6 +21,18 @@ pub enum ChequeError {
     EmptyPayee,
     #[error("בצ'ק חובה לציין בנק, סניף, מספר וסכום גדולים מאפס")]
     Details,
+    #[error("סכום התשלום חייב להיות גדול מאפס")]
+    NonPositivePayment,
+    #[error("אין לספק חשבוניות פתוחות עד תאריך התשלום")]
+    NothingOpen,
+    #[error(
+        "סכום התשלום {} גדול מיתרת החשבוניות הפתוחות {}",
+        format_agorot(*amount),
+        format_agorot(*open)
+    )]
+    OverPayment { amount: i64, open: i64 },
+    #[error("צ'ק מספר {0} כבר נרשם באותו בנק וסניף")]
+    DuplicateIssued(u64),
     #[error("סיכום הצ'קים גדול מדי")]
     Overflow,
 }
