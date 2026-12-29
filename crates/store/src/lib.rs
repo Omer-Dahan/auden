@@ -70,7 +70,7 @@ pub use credit_note::{CreditNote, CreditScope};
 pub use customer::CustomerCard;
 pub use deposit::{BankAccount, Deposit, DepositLine, ReceiptLineRef};
 pub use doc_admin::{AdminError, AuditAction, AuditRow, CloseSource};
-pub use document::{BookSettings, Document};
+pub use document::{BookSettings, Document, ImportedDocument, ImportedEntry};
 pub use document_type::DocumentType;
 pub use edit::{CellEdit, EditAuditRow, EditError, EntryEdit, ExpenseEdit, Signature};
 pub use expense::{ExpenseAccounts, ExpenseInvoice, SupplierBalance};
@@ -204,6 +204,14 @@ pub enum StoreError {
     DocumentNotFound(i64),
     #[error("לא נמצא מסמך {0} מספר {1}")]
     DocumentNumberNotFound(&'static str, u32),
+    #[error("לא נמצאה פקודה עם אסמכתא {reference} ומספר {number}")]
+    EntryNotFound { reference: String, number: u32 },
+    #[error("חשבון {0} אינו מופיע בפקודה")]
+    AccountNotInEntry(u32),
+    #[error("לפקודה כבר משויך מסמך")]
+    ImageAlreadyAttached,
+    #[error("הפניה לתמונת המסמך היא שדה חובה")]
+    EmptyImage,
     #[error("כבר נקלטה פקודה אחרת עם אסמכתא {reference} ומספר {number}")]
     EntryConflict { reference: String, number: u32 },
 }

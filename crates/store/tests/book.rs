@@ -51,7 +51,7 @@ fn creates_a_book_under_books_and_reopens_it() {
     assert!(path.exists());
 
     let book = db.open_book(&number(REGISTERED)).unwrap();
-    assert_eq!(book.schema_version().unwrap(), 30);
+    assert_eq!(book.schema_version().unwrap(), 31);
     let mode: String = book
         .connection()
         .query_row("PRAGMA journal_mode", [], |row| row.get(0))

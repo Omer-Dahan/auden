@@ -1,6 +1,7 @@
 //! Repository for the sales documents of a book. A draft has no number and may be changed.
 //! Issuing gives the next number of its type and records the document in the journal.
 
+use auden_core::account::Side;
 use auden_core::customer::CardKind;
 use auden_core::document::{
     DocumentContent, DocumentError, DocumentKind, DocumentLine, DocumentTotals, check_return,
@@ -10,6 +11,7 @@ use auden_core::journal::{EntryStatus, JournalEntry, JournalError, parse_date};
 use chrono::NaiveDate;
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
+use std::ops::RangeInclusive;
 
 use crate::{AdminError, BookDb, StoreError, document_type, journal, project};
 
@@ -73,7 +75,171 @@ impl Document {
     }
 }
 
+/// A row of the imported documents report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedDocument {
+    pub date: NaiveDate,
+    pub reference: String,
+    pub number: u32,
+    pub description: String,
+    pub status: EntryStatus,
+    /// The account the document was received for.
+    pub account: u32,
+    /// The other accounts of the entry, ascending.
+    pub contra: Vec<u32>,
+    /// What the entry moves on `account`, in agorot.
+    pub amount: i64,
+    pub image: String,
+}
+
+/// A journal entry of an imported document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedEntry {
+    pub image: String,
+    pub entry: JournalEntry,
+}
+
 impl BookDb {
+    /// Records that a posted entry came from a document of another program, whose image is at
+    /// `image`. `account` is the one the document was received for.
+    pub fn attach_imported_document(
+        &self,
+        reference: &str,
+        number: u32,
+        account: u32,
+        image: &str,
+    ) -> Result<(), StoreError> {
+        let image = image.trim();
+        if image.is_empty() {
+            return Err(StoreError::EmptyImage);
+        }
+        let tx = self.write()?;
+        let id: i64 = tx
+            .query_row(
+                "SELECT id FROM journal_entry WHERE reference = ?1 AND number = ?2",
+                params![reference.trim(), number],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::EntryNotFound {
+                reference: reference.trim().to_owned(),
+                number,
+            })?;
+        if !journal::read_lines(&tx, id)?
+            .iter()
+            .any(|line| line.account == account)
+        {
+            return Err(StoreError::AccountNotInEntry(account));
+        }
+        let added = tx.execute(
+            "INSERT INTO imported_document (entry_id, account, image) VALUES (?1, ?2, ?3) \
+             ON CONFLICT (entry_id) DO NOTHING",
+            params![id, account, image],
+        )?;
+        if added == 0 {
+            return Err(StoreError::ImageAlreadyAttached);
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The imported documents report: documents of the accounts in the range, dated within the
+    /// period, both ends included, oldest first.
+    pub fn imported_documents(
+        &self,
+        from: NaiveDate,
+        to: NaiveDate,
+        accounts: RangeInclusive<u32>,
+    ) -> Result<Vec<ImportedDocument>, StoreError> {
+        if from > to {
+            return Err(JournalError::InvalidPeriod { from, to }.into());
+        }
+        let rows = self.imported_entries_where(
+            "date BETWEEN ?1 AND ?2 AND account BETWEEN ?3 AND ?4 ORDER BY date, id",
+            params![
+                from.to_string(),
+                to.to_string(),
+                accounts.start(),
+                accounts.end()
+            ],
+        )?;
+        rows.into_iter()
+            .map(|(account, ImportedEntry { image, entry })| {
+                let mut amount = 0_i64;
+                let mut contra = Vec::new();
+                for line in &entry.lines {
+                    if line.account == account {
+                        // Net of both sides, so that a correcting line is not counted twice.
+                        let signed = match line.side {
+                            Side::Debit => line.amount,
+                            Side::Credit => -line.amount,
+                        };
+                        amount = amount.checked_add(signed).ok_or(JournalError::Overflow)?;
+                    } else {
+                        contra.push(line.account);
+                    }
+                }
+                contra.sort_unstable();
+                contra.dedup();
+                Ok(ImportedDocument {
+                    date: entry.date,
+                    reference: entry.reference,
+                    number: entry.number,
+                    description: entry.description,
+                    status: entry.status,
+                    account,
+                    contra,
+                    amount: amount.abs(),
+                    image,
+                })
+            })
+            .collect()
+    }
+
+    /// The journal entries report of imported documents: entries of one month whose number is
+    /// within the range, by number.
+    pub fn imported_document_entries(
+        &self,
+        year: i32,
+        month: u32,
+        numbers: RangeInclusive<u32>,
+    ) -> Result<Vec<ImportedEntry>, StoreError> {
+        let first = NaiveDate::from_ymd_opt(year, month, 1)
+            .ok_or_else(|| JournalError::InvalidDate(format!("{year}-{month}")))?;
+        let rows = self.imported_entries_where(
+            "substr(date, 1, 7) = ?1 AND number BETWEEN ?2 AND ?3 ORDER BY number, reference",
+            params![
+                first.format("%Y-%m").to_string(),
+                numbers.start(),
+                numbers.end()
+            ],
+        )?;
+        Ok(rows.into_iter().map(|(_, row)| row).collect())
+    }
+
+    /// Imported entries with the account of each, filtered and ordered by `clause`.
+    fn imported_entries_where(
+        &self,
+        clause: &str,
+        values: impl rusqlite::Params,
+    ) -> Result<Vec<(u32, ImportedEntry)>, StoreError> {
+        let mut statement = self.connection().prepare(&format!(
+            "SELECT id, date, reference, number, description, status, account, image \
+             FROM journal_entry JOIN imported_document ON entry_id = id WHERE {clause}"
+        ))?;
+        let rows = statement
+            .query_map(values, |row| {
+                Ok((journal::header_from_row(row)?, row.get(6)?, row.get(7)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(|((id, mut entry), account, image)| {
+                entry.lines = journal::read_lines(self.connection(), id)?;
+                Ok((account, ImportedEntry { image, entry }))
+            })
+            .collect()
+    }
+
     pub fn settings(&self) -> Result<BookSettings, StoreError> {
         read_settings(self.connection())
     }
