@@ -1,13 +1,42 @@
 //! Backup and restore of the database files. A copy is always taken with `VACUUM INTO`, which
 //! reads one consistent snapshot, including what is still only in the WAL.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use auden_core::business::BusinessNumber;
 use rusqlite::{Connection, OpenFlags};
 
 use crate::private_file::create_private;
-use crate::{BusinessDb, MIGRATIONS, StoreError, book, legacy, read_version};
+use crate::{BusinessDb, MIGRATIONS, Migrations, StoreError, book, legacy, migrate, read_version};
+
+/// The two kinds of database file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FileKind {
+    Registry,
+    Book,
+}
+
+impl FileKind {
+    /// What a file restored under this name will be opened as, if its name says.
+    fn of_target(target: &Path) -> Option<Self> {
+        let name = target.file_name()?.to_str()?;
+        if name == "auden.db" {
+            Some(Self::Registry)
+        } else if name.ends_with(".auden.db") {
+            Some(Self::Book)
+        } else {
+            None
+        }
+    }
+
+    fn migrations(self) -> Migrations {
+        match self {
+            Self::Registry => MIGRATIONS,
+            Self::Book => book::MIGRATIONS,
+        }
+    }
+}
 
 /// The files written by one backup.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,8 +80,17 @@ pub fn create_backup(
 }
 
 /// Restores a registry or book backup to `target`, which must not exist yet. The backup is
-/// refused if it is damaged or was written by a newer schema.
+/// refused if it is damaged, was written by a newer schema, does not have exactly the schema of
+/// its version, or is not the kind of file the name of `target` calls for.
 pub fn restore_backup(file: &Path, target: &Path) -> Result<(), StoreError> {
+    restore(file, target, FileKind::of_target(target))
+}
+
+pub(crate) fn restore(
+    file: &Path,
+    target: &Path,
+    expected: Option<FileKind>,
+) -> Result<(), StoreError> {
     require_file(file)?;
     // A leftover journal next to the target would be replayed into the restored database.
     for suffix in ["", "-wal", "-shm", "-journal"] {
@@ -62,12 +100,22 @@ pub fn restore_backup(file: &Path, target: &Path) -> Result<(), StoreError> {
             return Err(StoreError::TargetExists(path.into()));
         }
     }
-    let source = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    check(&source, file)?;
+    let source = open_checked(file, expected)?;
     snapshot(&source, target)
 }
 
-fn check(conn: &Connection, file: &Path) -> Result<(), StoreError> {
+/// Opens `file` for reading once it has passed every check of an incoming database.
+pub(crate) fn open_checked(
+    file: &Path,
+    expected: Option<FileKind>,
+) -> Result<Connection, StoreError> {
+    require_file(file)?;
+    let conn = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    check(&conn, file, expected)?;
+    Ok(conn)
+}
+
+fn check(conn: &Connection, file: &Path, expected: Option<FileKind>) -> Result<(), StoreError> {
     let corrupt = || StoreError::BackupCorrupt(file.to_owned());
     let verdict: String = conn
         .query_row("PRAGMA integrity_check", [], |row| row.get(0))
@@ -82,11 +130,18 @@ fn check(conn: &Connection, file: &Path) -> Result<(), StoreError> {
         [],
         |row| row.get(0),
     )?;
-    let migrations = if is_registry {
-        MIGRATIONS
+    let kind = if is_registry {
+        FileKind::Registry
     } else {
-        book::MIGRATIONS
+        FileKind::Book
     };
+    if expected.is_some_and(|expected| expected != kind) {
+        return Err(match kind {
+            FileKind::Registry => StoreError::RegistryAsBook(file.to_owned()),
+            FileKind::Book => StoreError::BookAsRegistry(file.to_owned()),
+        });
+    }
+    let migrations = kind.migrations();
     let supported = migrations.last().map_or(0, |&(version, _)| version);
     if found == 0 {
         return Err(StoreError::NotABackup(file.to_owned()));
@@ -94,7 +149,59 @@ fn check(conn: &Connection, file: &Path) -> Result<(), StoreError> {
     if found > supported {
         return Err(StoreError::SchemaTooNew { found, supported });
     }
-    Ok(())
+    check_schema(conn, file, migrations, found)
+}
+
+/// Compares the tables, triggers and views of `conn` with what the migrations up to `version`
+/// produce, so that a file cannot drop the append-only triggers or bring triggers of its own.
+fn check_schema(
+    conn: &Connection,
+    file: &Path,
+    migrations: Migrations,
+    version: u32,
+) -> Result<(), StoreError> {
+    let mut reference = Connection::open_in_memory()?;
+    let steps = migrations.partition_point(|&(step, _)| step <= version);
+    migrate(&mut reference, &migrations[..steps])?;
+    let expected = schema(&reference)?;
+    let found = schema(conn)?;
+
+    let differs = |difference: &str, (kind, name): &(String, String)| {
+        let kind = match kind.as_str() {
+            "table" => "טבלה",
+            "trigger" => "טריגר",
+            _ => "תצוגה",
+        };
+        Err(StoreError::SchemaMismatch {
+            file: file.to_owned(),
+            difference: format!("{difference}: {kind} {name}"),
+        })
+    };
+    for (object, sql) in &expected {
+        match found.get(object) {
+            None => return differs("חסר רכיב", object),
+            Some(other) if other != sql => return differs("רכיב ששונה", object),
+            Some(_) => {}
+        }
+    }
+    match found.keys().find(|object| !expected.contains_key(object)) {
+        Some(object) => differs("רכיב לא מוכר", object),
+        None => Ok(()),
+    }
+}
+
+/// The definition of every table, trigger and view, by type and name.
+fn schema(conn: &Connection) -> Result<BTreeMap<(String, String), String>, StoreError> {
+    let mut statement = conn.prepare(
+        "SELECT type, name, tbl_name || char(10) || COALESCE(sql, '') FROM sqlite_master
+         WHERE type IN ('table', 'trigger', 'view') AND name NOT LIKE 'sqlite!_%' ESCAPE '!'",
+    )?;
+    let rows = statement.query_map([], |row| {
+        let sql: String = row.get(2)?;
+        // A build from a checkout with Windows line endings stores them in the schema.
+        Ok(((row.get(0)?, row.get(1)?), sql.replace("\r\n", "\n")))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 fn snapshot(conn: &Connection, target: &Path) -> Result<(), StoreError> {

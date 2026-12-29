@@ -164,3 +164,71 @@ fn csv_starts_with_bom_and_hebrew_header() {
         Err(StoreError::AccountNotFound(1))
     ));
 }
+
+#[test]
+fn tampered_schema_is_refused() {
+    let (dir, _db, _book) = live();
+    let backup = backup(&dir);
+    let target = dir.path().join("restored.db");
+
+    let cases = [
+        "DROP TRIGGER issued_document_update",
+        "CREATE TRIGGER planted AFTER INSERT ON customer BEGIN DELETE FROM customer; END",
+        "CREATE VIEW planted AS SELECT 1",
+        "ALTER TABLE customer ADD COLUMN planted TEXT",
+    ];
+    for (index, sql) in cases.iter().enumerate() {
+        let tampered = dir.path().join(format!("tampered-{index}.db"));
+        std::fs::copy(&backup.book, &tampered).unwrap();
+        Connection::open(&tampered)
+            .unwrap()
+            .execute_batch(sql)
+            .unwrap();
+        assert!(
+            matches!(
+                restore_backup(&tampered, &target),
+                Err(StoreError::SchemaMismatch { .. })
+            ),
+            "{sql}"
+        );
+    }
+    assert!(!target.exists());
+}
+
+#[test]
+fn registry_and_book_are_not_interchangeable() {
+    let (dir, db, book) = live();
+    let backup = backup(&dir);
+    let number: BusinessNumber = BUSINESS.parse().unwrap();
+    let restored_book = dir.path().join("restored-book.db");
+    restore_backup(&backup.book, &restored_book).unwrap();
+
+    assert!(matches!(
+        restore_backup(&backup.registry, &dir.path().join("1.auden.db")),
+        Err(StoreError::RegistryAsBook(_))
+    ));
+    std::fs::create_dir(dir.path().join("other")).unwrap();
+    assert!(matches!(
+        restore_backup(&backup.book, &dir.path().join("other/auden.db")),
+        Err(StoreError::BookAsRegistry(_))
+    ));
+
+    // An import directory whose book is really the registry, and then the reverse.
+    drop(book);
+    let source = backup.registry.parent().unwrap();
+    std::fs::copy(&backup.registry, &backup.book).unwrap();
+    std::fs::remove_file(db.book_path(&number).unwrap()).unwrap();
+    assert!(matches!(
+        db.import_business(source, &number),
+        Err(StoreError::RegistryAsBook(_))
+    ));
+    assert!(!db.book_path(&number).unwrap().exists());
+
+    let swapped = dir.path().join("swapped");
+    std::fs::create_dir(&swapped).unwrap();
+    std::fs::copy(&restored_book, swapped.join("auden.db")).unwrap();
+    assert!(matches!(
+        db.import_business(&swapped, &number),
+        Err(StoreError::BookAsRegistry(_))
+    ));
+}

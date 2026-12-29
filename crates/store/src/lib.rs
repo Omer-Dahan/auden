@@ -142,6 +142,12 @@ pub enum StoreError {
     BackupCorrupt(PathBuf),
     #[error("הקובץ אינו גיבוי של אודן: {}", .0.display())]
     NotABackup(PathBuf),
+    #[error("מבנה הקובץ {} אינו תואם את גרסת הסכמה שלו. {difference}", file.display())]
+    SchemaMismatch { file: PathBuf, difference: String },
+    #[error("הקובץ הוא רשימת העוסקים ולא ספר חשבונות: {}", .0.display())]
+    RegistryAsBook(PathBuf),
+    #[error("הקובץ הוא ספר חשבונות ולא רשימת העוסקים: {}", .0.display())]
+    BookAsRegistry(PathBuf),
     #[error("אפשר להדפיס רק מסמך שהופק ויש לו מספר")]
     PrintDraft,
     #[error("לא נמצא זיכוי מספר {0}")]

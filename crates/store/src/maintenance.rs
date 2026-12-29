@@ -19,9 +19,10 @@ use auden_core::report::Period;
 use auden_core::text_file::{self, Record, Table};
 use chrono::NaiveDate;
 
+use crate::backup::{FileKind, open_checked, restore};
 use crate::document::Pricing;
 use crate::private_file::create_private;
-use crate::{BookDb, BusinessDb, PostOutcome, StoreError, journal, restore_backup};
+use crate::{BookDb, BusinessDb, PostOutcome, StoreError, journal};
 
 const ACCOUNTS: &str = "accounts.csv";
 const CARDS: &str = "cards.csv";
@@ -737,6 +738,8 @@ impl BusinessDb {
         if !registry.is_file() {
             return Err(StoreError::FileNotFound(registry));
         }
+        // Checked before it is opened, which migrates it.
+        open_checked(&registry, Some(FileKind::Registry))?;
         let source = BusinessDb::open(&registry)?;
         let business = source.find_business(number)?;
         let book = source.book_path(number)?;
@@ -752,7 +755,7 @@ impl BusinessDb {
             books.join(format!("{number}.auden.db"))
         };
         std::fs::create_dir_all(&books)?;
-        restore_backup(&book, &target)?;
+        restore(&book, &target, Some(FileKind::Book))?;
         if !known {
             self.add_business(&business)?;
         }
