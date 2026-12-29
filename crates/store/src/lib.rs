@@ -46,6 +46,7 @@ mod user;
 mod withholding;
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use auden_core::account::AccountError;
 use auden_core::bank::BankError;
@@ -69,7 +70,7 @@ use auden_core::receipt::ReceiptError;
 use auden_core::retainer::RetainerError;
 use auden_core::user::UserError;
 use auden_core::vat::VatError;
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior};
 
 pub use backup::{Backup, create_backup, restore_backup};
 pub use bank::{BankAccountCard, ImportReport, RejectedLine, StatementRow};
@@ -104,6 +105,9 @@ pub use user::{NewUser, Role, SecurityAuditRow, User};
 pub use withholding::{WithholdingAccounts, WithholdingLine, WithholdingSide};
 
 type Migrations = &'static [(u32, &'static str)];
+
+/// How long a connection waits for another process to release its lock.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Numbered migrations of the registry, in ascending order. Never edit one that has shipped.
 const MIGRATIONS: Migrations = &[
@@ -331,15 +335,38 @@ impl BusinessDb {
 }
 
 fn open_migrated(path: &Path, migrations: Migrations) -> Result<Connection, StoreError> {
-    let mut conn = Connection::open(path)?;
+    let mut conn = connect(path, OpenFlags::default())?;
     conn.pragma_update(None, "foreign_keys", true)?;
-    let mode: String =
-        conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
+    let mode = enable_wal(&conn)?;
     if mode != "wal" {
         return Err(StoreError::WalUnavailable(mode));
     }
     migrate(&mut conn, migrations)?;
     Ok(conn)
+}
+
+/// Every connection to a file is opened here, so that all of them wait for locks.
+fn connect(path: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {
+    let conn = Connection::open_with_flags(path, flags)?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    Ok(conn)
+}
+
+/// Switches to WAL and returns the resulting journal mode. SQLite reports a busy database here
+/// without calling the busy handler, as when two processes convert a new file, so this retries.
+fn enable_wal(conn: &Connection) -> rusqlite::Result<String> {
+    let deadline = Instant::now() + BUSY_TIMEOUT;
+    loop {
+        match conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0)) {
+            Err(err)
+                if err.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
 }
 
 fn read_version(conn: &Connection) -> Result<u32, StoreError> {

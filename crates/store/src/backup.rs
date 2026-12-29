@@ -8,7 +8,9 @@ use auden_core::business::BusinessNumber;
 use rusqlite::{Connection, OpenFlags};
 
 use crate::private_file::create_private;
-use crate::{BusinessDb, MIGRATIONS, Migrations, StoreError, book, legacy, migrate, read_version};
+use crate::{
+    BusinessDb, MIGRATIONS, Migrations, StoreError, book, connect, legacy, migrate, read_version,
+};
 
 /// The two kinds of database file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,7 +112,7 @@ pub(crate) fn open_checked(
     expected: Option<FileKind>,
 ) -> Result<Connection, StoreError> {
     require_file(file)?;
-    let conn = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let conn = connect(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     check(&conn, file, expected)?;
     Ok(conn)
 }

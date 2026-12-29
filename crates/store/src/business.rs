@@ -2,10 +2,12 @@
 
 use auden_core::business::{Business, BusinessError, BusinessNumber};
 use rusqlite::types::Type;
-use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
+use rusqlite::{
+    Connection, ErrorCode, OpenFlags, OptionalExtension, Row, TransactionBehavior, params,
+};
 
 use crate::user::SETTINGS_ACTION;
-use crate::{BusinessDb, StoreError};
+use crate::{BusinessDb, StoreError, connect};
 
 const SELECT: &str = "SELECT name, number, type, address, phone, email, start_year, active, \
                       vat_status FROM business";
@@ -65,7 +67,7 @@ impl BusinessDb {
     /// Refuses when the business has a book that holds anything.
     pub fn check_deletable(&self, number: &BusinessNumber) -> Result<(), StoreError> {
         let path = self.book_path(number)?;
-        if path.exists() && !is_empty_book(&Connection::open(path)?)? {
+        if path.exists() && !is_empty_book(&connect(&path, OpenFlags::default())?)? {
             return Err(StoreError::BookNotEmpty);
         }
         Ok(())
@@ -75,7 +77,7 @@ impl BusinessDb {
     pub fn delete_business(&self, number: &BusinessNumber) -> Result<(), StoreError> {
         let path = self.book_path(number)?;
         let mut book = match path.exists() {
-            true => Some(Connection::open(&path)?),
+            true => Some(connect(&path, OpenFlags::default())?),
             false => None,
         };
         // The write lock keeps another program from filling the book between the check and the
