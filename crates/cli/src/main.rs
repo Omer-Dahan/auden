@@ -268,7 +268,7 @@ fn main() -> ExitCode {
             None => return report_usage(clap::Error::new(ErrorKind::MissingRequiredArgument)),
         },
         Command::Customer(command) => match cli.book.as_deref() {
-            Some(number) => customer::run(command, &cli.db, number).map_err(CliError::from),
+            Some(number) => customer::run(command, &cli.db, number),
             None => return report_usage(clap::Error::new(ErrorKind::MissingRequiredArgument)),
         },
         Command::Item(command) => match cli.book.as_deref() {

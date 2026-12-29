@@ -72,8 +72,47 @@ impl BookDb {
     ) -> Result<ExpenseInvoice, StoreError> {
         content.validate()?;
         let totals = content.totals()?;
-        let supplier_number = content.supplier_number.trim();
         let tx = self.write()?;
+        let plan = self.plan_invoice(&tx, content, totals, None)?;
+        let number: u32 = tx.query_row(
+            "INSERT INTO document_counter (kind, last) VALUES (?1, 1) \
+             ON CONFLICT (kind) DO UPDATE SET last = last + 1 RETURNING last",
+            [COUNTER],
+            |row| row.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO expense_invoice (number, supplier, supplier_number, date, due_date, \
+             scan_path, subtotal, vat, total) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                number,
+                content.supplier,
+                content.supplier_number.trim(),
+                content.date.to_string(),
+                plan.due.to_string(),
+                content.scan_path,
+                totals.subtotal,
+                totals.vat,
+                totals.total,
+            ],
+        )?;
+        insert_lines(&tx, number, &plan.charges)?;
+        let entry = plan.entry(number, content, totals)?;
+        document::require_free(&tx, &entry)?;
+        journal::insert(&tx, &entry)?;
+        let invoice = read_invoice(&tx, number)?;
+        tx.commit()?;
+        Ok(invoice)
+    }
+
+    /// The rules shared by adding and editing an invoice. `own` is the number of the edited one.
+    pub(crate) fn plan_invoice<'a>(
+        &self,
+        tx: &Connection,
+        content: &'a ExpenseContent,
+        totals: ExpenseTotals,
+        own: Option<u32>,
+    ) -> Result<Plan<'a>, StoreError> {
+        let supplier_number = content.supplier_number.trim();
         let card = self.find_customer(content.supplier)?;
         if card.customer.kind == CardKind::Customer {
             return Err(ExpenseError::NotASupplier(card.id).into());
@@ -81,8 +120,13 @@ impl BookDb {
         let existing: Option<u32> = tx
             .query_row(
                 "SELECT number FROM expense_invoice \
-                 WHERE supplier = ?1 AND supplier_number = ?2 AND date = ?3",
-                params![content.supplier, supplier_number, content.date.to_string()],
+                 WHERE supplier = ?1 AND supplier_number = ?2 AND date = ?3 AND number IS NOT ?4",
+                params![
+                    content.supplier,
+                    supplier_number,
+                    content.date.to_string(),
+                    own
+                ],
                 |row| row.get(0),
             )
             .optional()?;
@@ -97,9 +141,9 @@ impl BookDb {
         let charges = content
             .lines
             .iter()
-            .map(|line| Ok((expense_account(&tx, line.target)?, line)))
+            .map(|line| Ok((expense_account(tx, line.target)?, line)))
             .collect::<Result<Vec<_>, StoreError>>()?;
-        let accounts = read_accounts(&tx)?;
+        let accounts = read_accounts(tx)?;
         let payable = accounts
             .payable
             .ok_or(DocumentError::MissingSetting("חשבון ספקים"))?;
@@ -119,42 +163,12 @@ impl BookDb {
                 .checked_add_days(Days::new(card.customer.payment_days.into()))
                 .ok_or(ExpenseError::Overflow)?,
         };
-        let number: u32 = tx.query_row(
-            "INSERT INTO document_counter (kind, last) VALUES (?1, 1) \
-             ON CONFLICT (kind) DO UPDATE SET last = last + 1 RETURNING last",
-            [COUNTER],
-            |row| row.get(0),
-        )?;
-        tx.execute(
-            "INSERT INTO expense_invoice (number, supplier, supplier_number, date, due_date, \
-             scan_path, subtotal, vat, total) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                number,
-                content.supplier,
-                supplier_number,
-                content.date.to_string(),
-                due.to_string(),
-                content.scan_path,
-                totals.subtotal,
-                totals.vat,
-                totals.total,
-            ],
-        )?;
-        insert_lines(&tx, number, &charges)?;
-        let entry = JournalEntry {
-            date: content.date,
-            reference: LABEL.to_owned(),
-            number,
-            description: format!("{LABEL} {number}, ספק {supplier_number}"),
-            status: EntryStatus::Open,
-            lines: posting(totals, &charges, input_vat, payable)?,
-        };
-        entry.validate()?;
-        document::require_free(&tx, &entry)?;
-        journal::insert(&tx, &entry)?;
-        let invoice = read_invoice(&tx, number)?;
-        tx.commit()?;
-        Ok(invoice)
+        Ok(Plan {
+            charges,
+            input_vat,
+            payable,
+            due,
+        })
     }
 
     /// Expense invoices dated within the period, both ends included, by number.
@@ -228,6 +242,35 @@ impl SupplierBalance {
     }
 }
 
+/// What storing an invoice needs besides its content.
+pub(crate) struct Plan<'a> {
+    pub(crate) charges: Vec<(u32, &'a ExpenseLine)>,
+    input_vat: Option<u32>,
+    payable: u32,
+    pub(crate) due: NaiveDate,
+}
+
+impl Plan<'_> {
+    pub(crate) fn entry(
+        &self,
+        number: u32,
+        content: &ExpenseContent,
+        totals: ExpenseTotals,
+    ) -> Result<JournalEntry, StoreError> {
+        let supplier_number = content.supplier_number.trim();
+        let entry = JournalEntry {
+            date: content.date,
+            reference: LABEL.to_owned(),
+            number,
+            description: format!("{LABEL} {number}, ספק {supplier_number}"),
+            status: EntryStatus::Open,
+            lines: posting(totals, &self.charges, self.input_vat, self.payable)?,
+        };
+        entry.validate()?;
+        Ok(entry)
+    }
+}
+
 fn read_accounts(conn: &Connection) -> Result<ExpenseAccounts, StoreError> {
     let accounts = conn.query_row(
         "SELECT payable_account, input_vat_account FROM book_settings",
@@ -270,7 +313,7 @@ fn expense_account(conn: &Connection, target: ExpenseTarget) -> Result<u32, Stor
     }
 }
 
-fn insert_lines(
+pub(crate) fn insert_lines(
     conn: &Connection,
     number: u32,
     charges: &[(u32, &ExpenseLine)],
@@ -298,7 +341,7 @@ fn insert_lines(
     Ok(())
 }
 
-fn read_invoice(conn: &Connection, number: u32) -> Result<ExpenseInvoice, StoreError> {
+pub(crate) fn read_invoice(conn: &Connection, number: u32) -> Result<ExpenseInvoice, StoreError> {
     let mut invoice = conn.query_row(&format!("{SELECT} WHERE number = ?1"), [number], from_row)?;
     let mut statement = conn.prepare_cached(
         "SELECT description, account, sort_code, amount, vat_rate, vat \

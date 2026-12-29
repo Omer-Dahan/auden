@@ -15,6 +15,12 @@ pub enum CustomerError {
     TaxIdCheckDigit(String),
     #[error("סוג כרטיס לא מוכר: {0} (אפשרי: לקוח, ספק, שניהם)")]
     UnknownKind(String),
+    #[error(
+        "שדה לא מוכר: {0} (אפשרי: name, type, id-number, address, city, contact, phone, email, payment-days, withholding, active)"
+    )]
+    UnknownField(String),
+    #[error("ערך לא תקין בשדה {field}: {value}")]
+    FieldValue { field: &'static str, value: String },
     #[error("אחוז ניכוי במקור לא תקין: {0} (מספר בין 0 ל-100, עד שתי ספרות אחרי הנקודה)")]
     WithholdingRate(String),
 }
@@ -153,4 +159,79 @@ pub struct Customer {
     pub payment_days: u16,
     pub withholding: WithholdingRate,
     pub active: bool,
+}
+
+impl Customer {
+    /// Sets one field from its text, as typed in a table cell. Returns the stored field name
+    /// with the old and the new text.
+    pub fn set_field(
+        &mut self,
+        field: &str,
+        value: &str,
+    ) -> Result<(&'static str, String, String), CustomerError> {
+        let value = value.trim();
+        let name = [
+            "name",
+            "type",
+            "id-number",
+            "address",
+            "city",
+            "contact",
+            "phone",
+            "email",
+            "payment-days",
+            "withholding",
+            "active",
+        ]
+        .into_iter()
+        .find(|name| *name == field.trim())
+        .ok_or_else(|| CustomerError::UnknownField(field.to_owned()))?;
+        let old = self.field_text(name);
+        let invalid = || CustomerError::FieldValue {
+            field: name,
+            value: value.to_owned(),
+        };
+        match name {
+            "name" if value.is_empty() => return Err(CustomerError::EmptyName),
+            "name" => self.name = value.to_owned(),
+            "type" => self.kind = value.parse()?,
+            "id-number" => {
+                self.tax_id = (!value.is_empty()).then(|| value.parse()).transpose()?;
+            }
+            "address" => self.address = value.to_owned(),
+            "city" => self.city = value.to_owned(),
+            "contact" => self.contact = value.to_owned(),
+            "phone" => self.phone = value.to_owned(),
+            "email" => self.email = value.to_owned(),
+            "payment-days" => self.payment_days = value.parse().map_err(|_| invalid())?,
+            "withholding" => self.withholding = value.parse()?,
+            _ => {
+                self.active = match value {
+                    "yes" | "כן" => true,
+                    "no" | "לא" => false,
+                    _ => return Err(invalid()),
+                }
+            }
+        }
+        Ok((name, old, self.field_text(name)))
+    }
+
+    fn field_text(&self, name: &str) -> String {
+        match name {
+            "name" => self.name.clone(),
+            "type" => self.kind.label().to_owned(),
+            "id-number" => self
+                .tax_id
+                .as_ref()
+                .map_or_else(String::new, |id| id.as_str().to_owned()),
+            "address" => self.address.clone(),
+            "city" => self.city.clone(),
+            "contact" => self.contact.clone(),
+            "phone" => self.phone.clone(),
+            "email" => self.email.clone(),
+            "payment-days" => self.payment_days.to_string(),
+            "withholding" => self.withholding.to_string(),
+            _ => if self.active { "כן" } else { "לא" }.to_owned(),
+        }
+    }
 }

@@ -5,7 +5,7 @@ use std::path::Path;
 use auden_core::expense::{ExpenseContent, ExpenseLine, ExpenseTarget, LABEL, vat_on};
 use auden_core::journal::parse_date;
 use auden_core::money::{format_agorot, parse_agorot};
-use auden_store::{BookDb, BusinessDb, StoreError};
+use auden_store::{BookDb, BusinessDb, ExpenseEdit, Signature, StoreError};
 use clap::{Args, Subcommand};
 
 use crate::journal::CliError;
@@ -21,6 +21,13 @@ pub enum ExpenseCommand {
                           --number <מספר> --date <תאריך> --line <שורה> [אפשרויות]"
     )]
     Add(AddArgs),
+    /// עדכון חשבונית הוצאה שלא נסגרה בתשלום
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> expense edit --invoice <מספר> --user <שם> \
+                          --reason <סיבה> [אפשרויות]"
+    )]
+    Edit(EditArgs),
     /// חשבוניות ההוצאה בתקופה
     #[command(
         help_template = OPTIONS_TEMPLATE,
@@ -72,6 +79,61 @@ pub struct AddArgs {
     scan: Option<String>,
 }
 
+#[derive(Args)]
+pub struct EditArgs {
+    /// מספר חשבונית ההוצאה בספר
+    #[arg(long, value_name = "מספר")]
+    invoice: u32,
+    /// כרטיס ספק חדש
+    #[arg(long, value_name = "מספר כרטיס")]
+    supplier: Option<i64>,
+    /// מספר החשבונית של הספק
+    #[arg(long, value_name = "מספר")]
+    number: Option<String>,
+    /// תאריך החשבונית (YYYY-MM-DD)
+    #[arg(long, value_name = "תאריך")]
+    date: Option<String>,
+    /// תאריך פירעון
+    #[arg(long, value_name = "תאריך")]
+    due: Option<String>,
+    /// שורה כמו ב-add. שורות חדשות מחליפות את כל שורות החשבונית
+    #[arg(long = "line", value_name = "שורה")]
+    lines: Vec<String>,
+    /// שם המשתמש המעדכן
+    #[arg(long, value_name = "שם")]
+    user: String,
+    /// סיבת העדכון
+    #[arg(long, value_name = "סיבה")]
+    reason: String,
+}
+
+fn edit(book: &BookDb, args: EditArgs) -> Result<(), CliError> {
+    let rate = book.settings()?.vat_rate;
+    let lines: Vec<ExpenseLine> = args
+        .lines
+        .iter()
+        .map(|text| parse_line(text, rate))
+        .collect::<Result<_, _>>()?;
+    let changes = ExpenseEdit {
+        supplier: args.supplier,
+        supplier_number: args.number,
+        date: args.date.as_deref().map(parse_date).transpose()?,
+        due: args.due.as_deref().map(parse_date).transpose()?,
+        lines: (!lines.is_empty()).then_some(lines),
+    };
+    let by = Signature {
+        user: &args.user,
+        reason: &args.reason,
+    };
+    let invoice = book.edit_expense_invoice(args.invoice, &changes, by)?;
+    println!(
+        "{LABEL} {} שמורה, סה\"כ {}",
+        invoice.number,
+        format_agorot(invoice.totals.total),
+    );
+    Ok(())
+}
+
 fn parse_line(text: &str, book_rate: u32) -> Result<ExpenseLine, CliError> {
     let invalid = || CliError::ExpenseLine(text.to_owned());
     let fields: Vec<&str> = text.split('|').map(str::trim).collect();
@@ -106,6 +168,7 @@ pub fn run(command: ExpenseCommand, db_path: &Path, business: &str) -> Result<()
     let book = BusinessDb::open(db_path)?.open_book(&number)?;
     match command {
         ExpenseCommand::Add(args) => add(&book, args),
+        ExpenseCommand::Edit(args) => edit(&book, args),
         ExpenseCommand::List { from, to } => list(&book, &from, &to),
         ExpenseCommand::Accounts { payable, vat_input } => accounts(&book, payable, vat_input),
     }

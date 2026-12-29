@@ -7,7 +7,8 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehav
 
 use crate::{BookDb, StoreError, project};
 
-const SELECT: &str = "SELECT id, date, reference, number, description, status FROM journal_entry";
+pub(crate) const SELECT: &str =
+    "SELECT id, date, reference, number, description, status FROM journal_entry";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PostOutcome {
@@ -133,7 +134,16 @@ pub(crate) fn insert(conn: &Connection, entry: &JournalEntry) -> Result<i64, Sto
         ],
     )?;
     let id = conn.last_insert_rowid();
-    for (line_no, line) in (1_i64..).zip(&entry.lines) {
+    insert_lines(conn, id, &entry.lines)?;
+    Ok(id)
+}
+
+pub(crate) fn insert_lines(
+    conn: &Connection,
+    id: i64,
+    lines: &[JournalLine],
+) -> Result<(), StoreError> {
+    for (line_no, line) in (1_i64..).zip(lines) {
         require_account(conn, line.account)?;
         if let Some(code) = line.project {
             project::require(conn, code)?;
@@ -151,7 +161,7 @@ pub(crate) fn insert(conn: &Connection, entry: &JournalEntry) -> Result<i64, Sto
             ],
         )?;
     }
-    Ok(id)
+    Ok(())
 }
 
 pub(crate) fn require_account(conn: &Connection, code: u32) -> Result<(), StoreError> {
@@ -167,7 +177,7 @@ pub(crate) fn require_account(conn: &Connection, code: u32) -> Result<(), StoreE
 }
 
 /// The entry without its lines, which are read separately.
-fn header_from_row(row: &Row<'_>) -> rusqlite::Result<(i64, JournalEntry)> {
+pub(crate) fn header_from_row(row: &Row<'_>) -> rusqlite::Result<(i64, JournalEntry)> {
     let entry = JournalEntry {
         date: parse_date(&row.get::<_, String>(1)?).map_err(|err| conversion(1, err))?,
         reference: row.get(2)?,
@@ -198,7 +208,7 @@ pub(crate) fn entry_lines(
     id.map_or_else(|| Ok(Vec::new()), |id| read_lines(conn, id))
 }
 
-fn read_lines(conn: &Connection, entry_id: i64) -> Result<Vec<JournalLine>, StoreError> {
+pub(crate) fn read_lines(conn: &Connection, entry_id: i64) -> Result<Vec<JournalLine>, StoreError> {
     let mut statement = conn.prepare_cached(
         "SELECT account, side, amount, project FROM journal_line WHERE entry_id = ?1 ORDER BY line_no",
     )?;

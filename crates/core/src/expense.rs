@@ -36,6 +36,10 @@ pub enum ExpenseError {
     VatMismatch { given: i64, expected: i64 },
     #[error("תאריך הפירעון מוקדם מתאריך החשבונית")]
     DueBeforeDate,
+    #[error("חשבונית הוצאה {0} כבר נסגרה בתשלום, אי אפשר לעדכן אותה")]
+    Closed(u32),
+    #[error("לא נמצאה חשבונית הוצאה מספר {0}")]
+    NotFound(u32),
     #[error("סכום החשבונית גדול מדי")]
     Overflow,
     #[error("חשבון {0} אינו חשבון הוצאה")]

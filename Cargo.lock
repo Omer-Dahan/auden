@@ -512,6 +512,7 @@ dependencies = [
  "auden-store",
  "chrono",
  "clap",
+ "tempfile",
  "thiserror",
 ]
 

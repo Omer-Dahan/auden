@@ -17,6 +17,7 @@ mod deposit;
 mod doc_admin;
 mod document;
 mod document_type;
+mod edit;
 mod expense;
 mod export;
 mod item;
@@ -71,6 +72,7 @@ pub use deposit::{BankAccount, Deposit, DepositLine, ReceiptLineRef};
 pub use doc_admin::{AdminError, AuditAction, AuditRow, CloseSource};
 pub use document::{BookSettings, Document};
 pub use document_type::DocumentType;
+pub use edit::{CellEdit, EditAuditRow, EditError, EntryEdit, ExpenseEdit, Signature};
 pub use expense::{ExpenseAccounts, ExpenseInvoice, SupplierBalance};
 pub use export::{Cell, ReportPeriod, ReportRow, ReportTable};
 pub use journal::{PostOutcome, Posted};
@@ -184,6 +186,8 @@ pub enum StoreError {
     Credit(#[from] CreditError),
     #[error(transparent)]
     Admin(#[from] AdminError),
+    #[error(transparent)]
+    Edit(#[from] EditError),
     #[error(transparent)]
     Deposit(#[from] DepositError),
     #[error(transparent)]

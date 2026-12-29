@@ -3,8 +3,10 @@
 use std::path::Path;
 
 use auden_core::customer::Customer;
-use auden_store::{BusinessDb, CustomerCard, StoreError};
+use auden_store::{BusinessDb, CellEdit, CustomerCard, Signature, StoreError};
 use clap::{Args, Subcommand};
+
+use crate::journal::CliError;
 
 const OPTIONS_TEMPLATE: &str = "{about}\n\nשימוש: {usage}\n\nאפשרויות:\n{options}";
 const SHOW_TEMPLATE: &str =
@@ -38,6 +40,27 @@ pub enum CustomerCommand {
         #[arg(value_name = "מספר כרטיס")]
         id: i64,
     },
+    /// עדכון מרוכז של כרטיסים בטבלה
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> customer edit --cell <כרטיסים|שדה|ערך> \
+                          --user <שם> --reason <סיבה>"
+    )]
+    Edit(EditArgs),
+}
+
+#[derive(Args)]
+pub struct EditArgs {
+    /// מספרי כרטיסים מופרדים בפסיק|שדה|ערך, אפשר לחזור על האפשרות. שדות: name, type,
+    /// id-number, address, city, contact, phone, email, payment-days, withholding, active
+    #[arg(long = "cell", value_name = "תא", required = true)]
+    cells: Vec<String>,
+    /// שם המשתמש המעדכן
+    #[arg(long, value_name = "שם")]
+    user: String,
+    /// סיבת העדכון
+    #[arg(long, value_name = "סיבה")]
+    reason: String,
 }
 
 #[derive(Args)]
@@ -125,8 +148,9 @@ impl AddArgs {
     }
 }
 
-pub fn run(command: CustomerCommand, db_path: &Path, business: &str) -> Result<(), StoreError> {
-    let book = BusinessDb::open(db_path)?.open_book(&business.parse()?)?;
+pub fn run(command: CustomerCommand, db_path: &Path, business: &str) -> Result<(), CliError> {
+    let number = business.parse().map_err(StoreError::from)?;
+    let book = BusinessDb::open(db_path)?.open_book(&number)?;
     match command {
         CustomerCommand::Add(args) => {
             let id = book.add_customer(&args.into_customer()?)?;
@@ -147,8 +171,38 @@ pub fn run(command: CustomerCommand, db_path: &Path, business: &str) -> Result<(
             }
         }
         CustomerCommand::Show { id } => print_details(&book.find_customer(id)?),
+        CustomerCommand::Edit(args) => {
+            let mut cells = Vec::new();
+            for text in &args.cells {
+                cells.extend(parse_cells(text)?);
+            }
+            let by = Signature {
+                user: &args.user,
+                reason: &args.reason,
+            };
+            let changed = book.edit_customers(&cells, by)?;
+            println!("עודכנו {changed} שדות");
+        }
     }
     Ok(())
+}
+
+fn parse_cells(text: &str) -> Result<Vec<CellEdit>, CliError> {
+    let invalid = || CliError::Cell(text.to_owned());
+    let mut parts = text.splitn(3, '|');
+    let (Some(cards), Some(field), Some(value)) = (parts.next(), parts.next(), parts.next()) else {
+        return Err(invalid());
+    };
+    cards
+        .split(',')
+        .map(|card| {
+            Ok(CellEdit {
+                card: card.trim().parse().map_err(|_| invalid())?,
+                field: field.to_owned(),
+                value: value.to_owned(),
+            })
+        })
+        .collect()
 }
 
 fn active_label(active: bool) -> &'static str {

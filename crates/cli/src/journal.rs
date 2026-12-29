@@ -5,7 +5,7 @@ use std::path::Path;
 use auden_core::account::Side;
 use auden_core::journal::{EntryStatus, JournalEntry, JournalError, JournalLine, parse_date};
 use auden_core::money::{format_agorot, parse_agorot};
-use auden_store::{BusinessDb, PostOutcome, StoreError};
+use auden_store::{BookDb, BusinessDb, EntryEdit, PostOutcome, Signature, StoreError};
 use clap::{Args, Subcommand};
 
 const OPTIONS_TEMPLATE: &str = "{about}\n\nשימוש: {usage}\n\nאפשרויות:\n{options}";
@@ -32,6 +32,46 @@ pub enum JournalCommand {
         #[arg(long, value_name = "תאריך")]
         to: String,
     },
+    /// עדכון פקודת יומן שנקלטה ידנית
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> journal edit --ref <אסמכתא> --user <שם> \
+                          --reason <סיבה> [אפשרויות]"
+    )]
+    Edit(EditArgs),
+}
+
+#[derive(Args)]
+pub struct EditArgs {
+    /// אסמכתא של הפקודה
+    #[arg(long = "ref", value_name = "אסמכתא")]
+    reference: String,
+    /// מספר הפקודה באסמכתא (ברירת מחדל: 1)
+    #[arg(
+        long,
+        value_name = "מספר",
+        default_value_t = 1,
+        hide_default_value = true
+    )]
+    number: u32,
+    /// תאריך חדש (YYYY-MM-DD)
+    #[arg(long, value_name = "תאריך")]
+    date: Option<String>,
+    /// תיאור חדש
+    #[arg(long, value_name = "תיאור")]
+    description: Option<String>,
+    /// שורת חובה. שורות חדשות מחליפות את כל שורות הפקודה
+    #[arg(long, value_name = "חשבון:סכום")]
+    debit: Vec<String>,
+    /// שורת זכות
+    #[arg(long, value_name = "חשבון:סכום")]
+    credit: Vec<String>,
+    /// שם המשתמש המעדכן
+    #[arg(long, value_name = "שם")]
+    user: String,
+    /// סיבת העדכון
+    #[arg(long, value_name = "סיבה")]
+    reason: String,
 }
 
 #[derive(Args)]
@@ -71,11 +111,7 @@ pub struct PostArgs {
 
 impl PostArgs {
     fn into_entry(self) -> Result<JournalEntry, CliError> {
-        let debits = self.debit.iter().map(|text| parse_line(text, Side::Debit));
-        let credits = self
-            .credit
-            .iter()
-            .map(|text| parse_line(text, Side::Credit));
+        let lines = parse_lines(&self.debit, &self.credit)?;
         Ok(JournalEntry {
             date: parse_date(&self.date)?,
             reference: self.reference,
@@ -86,7 +122,7 @@ impl PostArgs {
             } else {
                 EntryStatus::Open
             },
-            lines: debits.chain(credits).collect::<Result<_, _>>()?,
+            lines,
         })
     }
 }
@@ -133,6 +169,30 @@ pub enum CliError {
     ExpenseLine(String),
     #[error("שורת סגירה לא תקינה: {0} (בתבנית סוג|מספר|סכום)")]
     ClosingLine(String),
+    #[error("תא לא תקין: {0} (בתבנית מספרי כרטיסים|שדה|ערך)")]
+    Cell(String),
+}
+
+fn parse_lines(debit: &[String], credit: &[String]) -> Result<Vec<JournalLine>, CliError> {
+    let debits = debit.iter().map(|text| parse_line(text, Side::Debit));
+    let credits = credit.iter().map(|text| parse_line(text, Side::Credit));
+    debits.chain(credits).collect()
+}
+
+fn edit(book: &BookDb, args: EditArgs) -> Result<(), CliError> {
+    let lines = parse_lines(&args.debit, &args.credit)?;
+    let changes = EntryEdit {
+        date: args.date.as_deref().map(parse_date).transpose()?,
+        description: args.description,
+        lines: (!lines.is_empty()).then_some(lines),
+    };
+    let by = Signature {
+        user: &args.user,
+        reason: &args.reason,
+    };
+    let changed = book.edit_entry(&args.reference, args.number, &changes, by)?;
+    println!("עודכנו {changed} שדות");
+    Ok(())
 }
 
 fn parse_line(text: &str, side: Side) -> Result<JournalLine, CliError> {
@@ -163,6 +223,7 @@ pub fn run(command: JournalCommand, db_path: &Path, business: &str) -> Result<()
             };
             println!("{message}, מספר {}", posted.id);
         }
+        JournalCommand::Edit(args) => edit(&book, args)?,
         JournalCommand::List { from, to } => {
             let (from, to) = (parse_date(&from)?, parse_date(&to)?);
             let entries = book.list_entries(from, to)?;
