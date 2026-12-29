@@ -233,7 +233,7 @@ fn card(
                 .child(kit::fill(
                     kit::strong(t(&business.name))
                         .text_size(px(th::FS_20))
-                        .font_weight(FontWeight::BOLD),
+                        .font_weight(FontWeight::SEMIBOLD),
                 ))
                 .child(kit::fill(kit::small(t(&about)))),
         )

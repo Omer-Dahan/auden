@@ -340,7 +340,7 @@ impl Customers {
     pub fn actions(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         self.book.as_ref()?;
         let back = self.shown.map(|_| {
-            kit::button("customers-back", t("חזרה לרשימה"), Variant::Subtle)
+            kit::button("customers-back", t("חזרה לרשימה"), Variant::Standard)
                 .on_click(cx.listener(|this, _, _, cx| this.visit(cx)))
         });
         let add = kit::button("add-customer-open", t("הוספת לקוח"), Variant::Primary)
@@ -636,7 +636,7 @@ impl Customers {
         } else {
             kit::disabled(save)
         };
-        let cancel = kit::button("customer-cancel", t("ביטול"), Variant::Subtle)
+        let cancel = kit::button("customer-cancel", t("ביטול"), Variant::Standard)
             .on_click(cx.listener(|this, _, _, cx| this.close(cx)));
         let view = cx.entity();
         Some(kit::form_dialog(

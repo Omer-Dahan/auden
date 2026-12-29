@@ -17,7 +17,7 @@ use gpui::{AnyElement, Context, Div, Entity, div, prelude::*, px};
 use crate::documents::{day, ils, parse_day};
 use crate::field::Field;
 use crate::kit::{self, Icon, Tone, Variant, ltr, t};
-use crate::reports::{labelled, open_book};
+use crate::reports::open_book;
 use crate::theme as th;
 
 const LIST_WIDTHS: [f32; 7] = [0.6, 1., 2., 1.1, 1.2, 1.1, 1.2];
@@ -521,13 +521,10 @@ impl Expenses {
             },
         );
         let dated = |label: &str, field: &Entity<Field>| {
-            labelled(label, div().w(px(140.)).child(field.clone()))
+            kit::labelled(label, div().w(px(140.)).child(field.clone()))
         };
-        let filters = kit::row()
-            .items_end()
-            .flex_wrap()
-            .gap(px(th::S_12))
-            .child(labelled("ספק", div().child(supplier)))
+        let filters = kit::filter_bar()
+            .child(kit::labelled("ספק", div().child(supplier)))
             .child(dated("מתאריך", &self.from))
             .child(dated("עד תאריך", &self.to));
         let saved = self.saved.map(|number| {
@@ -551,13 +548,11 @@ impl Expenses {
                 t("אי אפשר להציג את הרשימה"),
                 Some(t(&e)),
             )),
-            Ok((invoices, _)) if invoices.is_empty() => {
-                groups.child(kit::card().child(kit::empty_state(
-                    Icon::Tag,
-                    t("אין חשבוניות הוצאה להצגה"),
-                    t("לפי הספק והתאריכים שנבחרו"),
-                )))
-            }
+            Ok((invoices, _)) if invoices.is_empty() => groups.child(kit::empty_state(
+                Icon::Tag,
+                t("אין חשבוניות הוצאה להצגה"),
+                t("לפי הספק והתאריכים שנבחרו"),
+            )),
             Ok((invoices, totals)) => groups.child(
                 // Not `kit::col`: the table takes the whole width.
                 div()
@@ -716,7 +711,7 @@ impl Expenses {
                 .accounts
                 .is_empty()
                 .then_some("אין בספר חשבון הוצאה"))
-            .map(|e| kit::small(t(e)).text_color(th::danger()));
+            .map(|e| kit::fill(kit::small(t(e))).text_color(th::danger()));
         card.children(none)
             .child(kit::note(t(&rate)))
             .child(kit::row().child(add))
@@ -738,10 +733,7 @@ fn line_row(
     total: impl IntoElement,
     end: impl IntoElement,
 ) -> Div {
-    kit::row()
-        .w_full()
-        .items_center()
-        .gap(px(th::S_8))
+    kit::columns()
         .child(div().w(px(176.)).flex_none().child(account))
         .child(div().flex_1().min_w(px(0.)).child(description))
         .child(div().w(px(104.)).flex_none().child(amount))

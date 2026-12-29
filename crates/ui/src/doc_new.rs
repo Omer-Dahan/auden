@@ -550,13 +550,13 @@ impl NewDocument {
         let none = errors
             .document
             .as_deref()
-            .map(|e| kit::small(t(e)).text_color(th::danger()));
+            .map(|e| kit::fill(kit::small(t(e))).text_color(th::danger()));
         card.children(none).child(kit::row().child(add))
     }
 }
 
 /// One offered name under a search box.
-fn offer(id: impl Into<gpui::ElementId>, label: SharedString) -> Stateful<Div> {
+pub(crate) fn offer(id: impl Into<gpui::ElementId>, label: SharedString) -> Stateful<Div> {
     kit::tabbable(kit::ring_border(kit::row().id(id)))
         .h(px(32.))
         .px(px(th::S_8))
@@ -575,10 +575,7 @@ fn line_row(
     total: impl IntoElement,
     end: impl IntoElement,
 ) -> Div {
-    kit::row()
-        .w_full()
-        .items_center()
-        .gap(px(th::S_8))
+    kit::columns()
         .child(div().flex_1().min_w(px(0.)).child(description))
         .child(div().w(px(72.)).flex_none().child(quantity))
         .child(div().w(px(112.)).flex_none().child(price))

@@ -10,8 +10,7 @@ use gpui::{AnyElement, Context, Div, Entity, div, prelude::*, px};
 use crate::documents::{day, parse_day};
 use crate::field::Field;
 use crate::kit::{self, Icon, Tone, Variant, ltr, t};
-use crate::reports::{cell_text, export_dir, labelled, open_book, period_text, write_csv};
-use crate::theme as th;
+use crate::reports::{cell_text, export_dir, open_book, period_text, write_csv};
 
 const VIEWS: [SalesBy; 3] = [SalesBy::Month, SalesBy::Customer, SalesBy::Item];
 
@@ -192,12 +191,9 @@ impl SalesReports {
             move |i, _, cx| view.update(cx, |this, cx| this.select(VIEWS[i], cx)),
         );
         let dated = |label: &str, field: &Entity<Field>| {
-            labelled(label, div().w(px(140.)).child(field.clone()))
+            kit::labelled(label, div().w(px(140.)).child(field.clone()))
         };
-        let dates = kit::row()
-            .items_end()
-            .flex_wrap()
-            .gap(px(th::S_12))
+        let dates = kit::filter_bar()
             .child(dated("מתאריך", &self.from))
             .child(dated("עד תאריך", &self.to));
         let exported = self.exported.as_ref().map(|result| match result {
@@ -221,11 +217,7 @@ impl SalesReports {
             Ok(table) => {
                 let title = format!("מכירות {} {}", name(self.by), period_text(table.period));
                 let content = if table.empty {
-                    kit::card().child(kit::empty_state(
-                        Icon::Tag,
-                        t("אין מכירות בתקופה הזו"),
-                        t(promise(self.by)),
-                    ))
+                    kit::empty_state(Icon::Tag, t("אין מכירות בתקופה הזו"), t(promise(self.by)))
                 } else {
                     grid(self.by, table)
                 };

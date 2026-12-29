@@ -395,7 +395,7 @@ impl Launcher {
         } else {
             kit::disabled(save)
         };
-        let cancel = kit::button("add-cancel", t("ביטול"), Variant::Subtle)
+        let cancel = kit::button("add-cancel", t("ביטול"), Variant::Standard)
             .on_click(cx.listener(|this, _, _, cx| this.close(cx)));
         let view = cx.entity();
         Some(kit::form_dialog(

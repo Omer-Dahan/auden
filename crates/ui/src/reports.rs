@@ -12,7 +12,6 @@ use gpui::{AnyElement, Context, Div, Entity, div, prelude::*, px};
 use crate::documents::{day, ils, parse_day};
 use crate::field::Field;
 use crate::kit::{self, Icon, Tone, Variant, ltr, t};
-use crate::theme as th;
 
 pub(crate) const MONTHS: [&str; 13] = [
     "כל השנה",
@@ -322,11 +321,11 @@ impl Reports {
             Ok(table) => {
                 let title = format!("{} {}", self.kind.name(), period_text(table.period));
                 let content = if table.empty {
-                    kit::card().child(kit::empty_state(
+                    kit::empty_state(
                         Icon::Pulse,
                         t("אין נתונים בתקופה הזו"),
                         t(self.kind.promise()),
-                    ))
+                    )
                 } else {
                     grid(self.kind, table)
                 };
@@ -355,13 +354,9 @@ impl Reports {
                 })
             },
         );
-        let row = kit::row()
-            .items_end()
-            .flex_wrap()
-            .gap(px(th::S_12))
-            .child(labelled("דוח", div().child(kind)));
+        let row = kit::filter_bar().child(kit::labelled("דוח", div().child(kind)));
         let dated = |label: &str, field: &Entity<Field>| {
-            labelled(label, div().w(px(140.)).child(field.clone()))
+            kit::labelled(label, div().w(px(140.)).child(field.clone()))
         };
         let row = match self.kind {
             Kind::TrialBalance | Kind::ProfitAndLoss => row
@@ -394,19 +389,12 @@ impl Reports {
                         })
                     },
                 );
-                row.child(labelled("חודש", div().child(month)))
-                    .child(labelled("שנה", div().child(year)))
+                row.child(kit::labelled("חודש", div().child(month)))
+                    .child(kit::labelled("שנה", div().child(year)))
             }
         };
         kit::card().child(row)
     }
-}
-
-pub(crate) fn labelled(label: &str, control: Div) -> Div {
-    kit::col()
-        .gap(px(th::S_4))
-        .child(kit::small(t(label)))
-        .child(control)
 }
 
 pub(crate) fn cell_text(cell: &Cell) -> String {

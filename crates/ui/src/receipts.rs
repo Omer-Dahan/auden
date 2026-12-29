@@ -14,9 +14,10 @@ use auden_store::{Allocation, BookDb, BusinessDb, OpenDocument, PrintSource, Rec
 use chrono::NaiveDate;
 use gpui::{AnyElement, Context, Div, Entity, Stateful, div, prelude::*, px};
 
+use crate::doc_new;
 use crate::documents::{day, ils, parse_day};
 use crate::field::Field;
-use crate::kit::{self, Icon, Tone, Variant, ltr, t};
+use crate::kit::{self, Icon, MenuItem, Tone, Variant, ltr, t};
 use crate::print_action;
 use crate::theme as th;
 
@@ -552,7 +553,7 @@ impl Receipts {
             let headers = ["מספר", "תאריך", "לקוח", "סכום", "הוקצה", "לא הוקצה"].map(t);
             let mut headers = headers.to_vec();
             headers.push("".into());
-            kit::table(headers, &[0.6, 1.1, 1.6, 1.1, 1.1, 1.1, 2.4], rows)
+            kit::table(headers, &[0.6, 1.1, 1.6, 1.1, 1.1, 1.1, 1.8], rows)
         };
         let open: Vec<Vec<AnyElement>> = loaded
             .open
@@ -596,28 +597,36 @@ impl Receipts {
         let title = kit::col()
             .child(ltr(number.to_string()))
             .children(cancelled.then(|| kit::small(t("מבוטלת")).text_color(th::danger())));
-        let close = (receipt.unallocated > 0).then(|| {
-            let receipt = receipt.clone();
-            kit::button(
-                ("receipt-close", u64::from(number)),
-                t("סגירה"),
-                Variant::Subtle,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| this.start(Some(receipt.clone()), cx)))
+        // One visible action, the harmless one; the rest are behind "…".
+        let actions = self.book.clone().map(|book| {
+            let source = PrintSource::Receipt(number);
+            let done: fn(&mut Self, print_action::Outcome) =
+                |this, outcome| this.printed = Some(outcome);
+            let copy = (self.db.clone(), book.clone(), source, Mark::Copy);
+            let id = ("receipt-copy", u64::from(number));
+            let copy = print_action::button(id, ("שמירת העתק", Variant::Subtle), copy, done, cx);
+            let original = (self.db.clone(), book, source, Mark::Original);
+            let mut items = vec![MenuItem::new(t("שמירת מקור"))];
+            if receipt.unallocated > 0 {
+                items.push(MenuItem::new(t("סגירת מסמכים")));
+            }
+            let (view, receipt) = (cx.entity(), receipt.clone());
+            let more = kit::more(
+                format!("receipt-more-{number}").into(),
+                items,
+                move |i, _, cx| {
+                    view.update(cx, |this, cx| match i {
+                        0 => print_action::save(original.clone(), done, cx),
+                        _ => this.start(Some(receipt.clone()), cx),
+                    })
+                },
+            );
+            kit::row()
+                .items_center()
+                .gap(px(th::S_4))
+                .child(copy)
+                .child(more)
         });
-        let print = self.book.clone().map(|book| {
-            [
-                ("receipt-original", "מקור", Mark::Original),
-                ("receipt-copy", "העתק", Mark::Copy),
-            ]
-            .map(|(id, label, mark)| {
-                let source = PrintSource::Receipt(number);
-                let target = (self.db.clone(), book.clone(), source, mark);
-                let done = |this: &mut Self, outcome| this.printed = Some(outcome);
-                print_action::button((id, u64::from(number)), label, target, done, cx)
-            })
-        });
-        let print = print.into_iter().flatten();
         vec![
             title.into_any_element(),
             cell(ltr(day(receipt.content.date))),
@@ -625,11 +634,7 @@ impl Receipts {
             cell(ltr(ils(receipt.total))),
             cell(ltr(ils(allocated))),
             cell(ltr(ils(receipt.unallocated))),
-            kit::row()
-                .gap(px(th::S_8))
-                .children(print)
-                .children(close)
-                .into_any_element(),
+            div().children(actions).into_any_element(),
         ]
     }
 
@@ -664,14 +669,14 @@ impl Receipts {
             None => "סה\"כ הקבלה",
         };
         let value =
-            |label: &str, amount: i64| kit::setting(t(label)).end(kit::strong(ltr(ils(amount))));
+            |label: &str, amount: i64| kit::setting(t(label)).end(kit::value(ltr(ils(amount))));
         let over = closing
             .over
             .as_deref()
             .map(|e| kit::banner(Tone::Bad, t(e), None));
         groups
             .child(kit::stack(vec![
-                value(total_label, available),
+                kit::setting(t(total_label)).end(kit::strong(ltr(ils(available)))),
                 value("סוגר מסמכים", closing.sum),
                 value("נשאר ללא הקצאה", available.saturating_sub(closing.sum)),
             ]))
@@ -716,7 +721,7 @@ impl Receipts {
                 .take(OFFERED)
                 .map(|(id, name)| {
                     let id = *id;
-                    kit::button(("receipt-customer", id as u64), t(name), Variant::Subtle)
+                    doc_new::offer(("receipt-customer", id as u64), t(name))
                         .on_click(cx.listener(move |this, _, _, cx| this.choose(Some(id), cx)))
                 })
                 .collect();
@@ -735,7 +740,7 @@ impl Receipts {
     }
 
     fn payments_card(&self, form: &Form, cx: &mut Context<Self>) -> Div {
-        let mut card = kit::card().child(kit::strong(t("אמצעי תשלום")));
+        let mut card = kit::card().child(kit::heading(t("אמצעי תשלום")));
         for (index, line) in form.payments.iter().enumerate() {
             let id = line.id;
             let text = line.text(cx);
@@ -768,7 +773,7 @@ impl Receipts {
             let main = kit::row()
                 .items_end()
                 .gap(px(th::S_8))
-                .child(div().w(px(180.)).child(method))
+                .child(kit::labelled("אמצעי", div().w(px(180.)).child(method)))
                 .child(labelled("סכום ₪", 140., &line.amount))
                 .child(div().flex_1())
                 .children(remove);
@@ -805,9 +810,11 @@ impl Receipts {
     }
 
     fn closing_card(&self, form: &Form, closing: &Closing, cx: &mut Context<Self>) -> Div {
-        let card = kit::card().child(kit::strong(t("סגירת מסמכים פתוחים")));
+        let card = kit::card().child(kit::heading(t("סגירת מסמכים פתוחים")));
         if form.open.is_empty() {
-            return card.child(kit::small(t("ללקוח אין מסמכים פתוחים, הסכום יירשם לזכותו")));
+            return card.child(kit::fill(kit::small(t(
+                "ללקוח אין מסמכים פתוחים, הסכום יירשם לזכותו",
+            ))));
         }
         let header = closing_row(
             kit::small(t("מסמך")),
@@ -854,11 +861,7 @@ fn cell(content: impl Into<gpui::SharedString>) -> AnyElement {
 }
 
 fn labelled(label: &str, width: f32, field: &Entity<Field>) -> Div {
-    kit::col()
-        .w(px(width))
-        .gap(px(th::S_4))
-        .child(kit::small(t(label)))
-        .child(field.clone())
+    kit::labelled(label, div().w(px(width)).child(field.clone()))
 }
 
 /// The columns shared by the open documents and their headings.
@@ -870,10 +873,7 @@ fn closing_row(
     after: impl IntoElement,
     end: impl IntoElement,
 ) -> Div {
-    kit::row()
-        .w_full()
-        .items_center()
-        .gap(px(th::S_8))
+    kit::columns()
         .child(div().flex_1().min_w(px(0.)).child(name))
         .child(div().w(px(88.)).flex_none().child(date))
         .child(div().w(px(100.)).flex_none().child(balance))

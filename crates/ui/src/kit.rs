@@ -267,6 +267,33 @@ pub fn strong(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
+/// A heading inside a card, on the start side.
+pub fn heading(text: impl Into<SharedString>) -> Div {
+    fill(strong(text))
+}
+
+/// A fact on the end side of a settings row. Only a grand total is `strong`.
+pub fn value(text: impl Into<SharedString>) -> Div {
+    para(text).text_color(th::ink())
+}
+
+/// A field under its caption.
+pub fn labelled(label: &str, control: Div) -> Div {
+    col().gap(px(th::S_4)).child(small(t(label))).child(control)
+}
+
+/// The filters above a list or a report: captioned fields on one line.
+pub fn filter_bar() -> Div {
+    row().items_start().flex_wrap().gap(px(th::S_12))
+}
+
+/// The columns of a line editor and of its headings: plain text in a cell starts on the same side
+/// as the text of the fields.
+pub fn columns() -> Div {
+    let d = row().w_full().items_center().gap(px(th::S_8));
+    if is_rtl() { d.text_right() } else { d }
+}
+
 /// Machine text (addresses in tables, fingerprints, log lines).
 pub fn mono(text: impl Into<SharedString>) -> Div {
     div()
@@ -762,8 +789,6 @@ fn menu(
                 .rounded(px(th::R_CTL))
                 .cursor_pointer()
                 .when(i == hot, |d| d.bg(th::wash_strong()))
-                // A destructive action is marked at rest, not only under the pointer.
-                .when(item.danger, |d| d.border_1().border_color(th::danger()))
                 .hover(|s| s.bg(th::wash_strong()))
                 .on_click(move |_, w, cx| {
                     close_menu();
@@ -845,10 +870,11 @@ pub fn combo(
         o.checked = true;
     }
     let id: SharedString = id.into();
-    let trigger = button(id.clone(), SharedString::default(), Variant::Standard)
+    // The value on the start side and the chevron on the end side, also in a stretched box.
+    let trigger = button(id.clone(), label, Variant::Standard)
         .px(px(th::S_12))
+        .justify_between()
         .when(is_rtl(), |d| d.flex_row_reverse())
-        .child(label)
         .child(icon(Icon::Down, 14., th::muted()));
     menu(id, trigger, options, move |i, w, cx| {
         if i != selected {
@@ -1281,6 +1307,7 @@ pub fn form_dialog(
         .child(
             fill(div().flex_1())
                 .text_size(px(th::FS_20))
+                .line_height(px(28.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(title),
         )

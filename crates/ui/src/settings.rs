@@ -294,7 +294,7 @@ impl Settings {
         };
         let row = |title: &str, hint: &str, error: Option<String>| {
             kit::setting(t(title))
-                .sub(t(hint))
+                .sub((!hint.is_empty()).then(|| t(hint)))
                 .err(error.map(|e| t(&e)))
         };
         let text_row =

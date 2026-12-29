@@ -285,7 +285,8 @@ impl Documents {
                 let mut button = |id, label, mark| {
                     let target = (self.db.clone(), book.clone(), source, mark);
                     let done = |this: &mut Self, outcome| this.printed = Some(outcome);
-                    print_action::button((id, index as u64), label, target, done, cx)
+                    let look = (label, Variant::Standard);
+                    print_action::button((id, index as u64), look, target, done, cx)
                 };
                 let buttons = kit::row()
                     .gap(px(th::S_8))
@@ -322,16 +323,16 @@ impl Documents {
             },
         );
         let date = |label: &str, error: Option<String>, field: &Entity<Field>| {
-            kit::setting(t(label))
-                .sub(t("יום/חודש/שנה, או ריק"))
-                .err(error.map(|e| t(&e)))
-                .end(div().w(px(160.)).child(field.clone()))
+            let error = error.map(|e| kit::small(t(&e)).text_color(th::danger()));
+            kit::labelled(label, div().w(px(140.)).child(field.clone())).children(error)
         };
-        kit::stack(vec![
-            kit::setting(t("סוג מסמך")).end(kind),
-            date("מתאריך", from_error, &self.from),
-            date("עד תאריך", to_error, &self.to),
-        ])
+        let row = kit::filter_bar()
+            .child(kit::labelled("סוג מסמך", div().child(kind)))
+            .child(date("מתאריך", from_error, &self.from))
+            .child(date("עד תאריך", to_error, &self.to));
+        kit::card()
+            .child(row)
+            .child(kit::fill(kit::small(t("תאריך בצורה יום/חודש/שנה, או ריק"))))
     }
 
     fn list(&self, loaded: &Loaded, cx: &mut Context<Self>) -> Div {

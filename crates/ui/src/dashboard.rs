@@ -123,7 +123,7 @@ fn sentence(data: &Data) -> (Tone, String) {
 fn figure(title: &str, period: String, value: Figure<Option<String>>) -> Div {
     let row = kit::setting(t(title));
     let (row, value) = match value {
-        Ok(Some(value)) => (row.sub(t(&period)), kit::strong(value)),
+        Ok(Some(value)) => (row.sub(t(&period)), kit::value(value)),
         Ok(None) => (row.sub(t(&period)), kit::para(t("אין דוח"))),
         Err(why) => (
             row.err(Some(t(&format!("{period}: {why}")))),

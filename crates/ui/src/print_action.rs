@@ -26,38 +26,45 @@ fn export(
 /// A button that saves the document and hands the outcome back to the view.
 pub(crate) fn button<V: 'static>(
     id: (&'static str, u64),
-    label: &str,
+    (label, variant): (&str, Variant),
     target: (PathBuf, String, PrintSource, Mark),
     done: fn(&mut V, Outcome),
     cx: &mut Context<V>,
 ) -> Stateful<Div> {
-    kit::button(id, t(label), Variant::Standard).on_click(cx.listener(move |_, _, _, cx| {
-        let (db, book, source, mark) = target.clone();
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(t("בחירת תיקייה לשמירה")),
+    kit::button(id, t(label), variant)
+        .on_click(cx.listener(move |_, _, _, cx| save(target.clone(), done, cx)))
+}
+
+/// Asks for the folder, saves, and hands the outcome back to the view.
+pub(crate) fn save<V: 'static>(
+    (db, book, source, mark): (PathBuf, String, PrintSource, Mark),
+    done: fn(&mut V, Outcome),
+    cx: &mut Context<V>,
+) {
+    let chosen = cx.prompt_for_paths(PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: Some(t("בחירת תיקייה לשמירה")),
+    });
+    cx.spawn(async move |view, cx| {
+        let outcome = match chosen.await {
+            Ok(Ok(Some(mut folders))) if !folders.is_empty() => {
+                export(db, &book, source, mark, folders.remove(0))
+                    .map(|files| ltr(files.pdf.display().to_string()).to_string())
+                    .map_err(|error| error.to_string())
+            }
+            // The user closed the dialog.
+            Ok(Ok(_)) | Err(_) => return,
+            Ok(Err(error)) => Err(format!("לא ניתן לפתוח את בחירת התיקייה: {error}")),
+        };
+        // The view is gone only when the window closed.
+        let _ = view.update(cx, |view, cx| {
+            done(view, outcome);
+            cx.notify();
         });
-        cx.spawn(async move |view, cx| {
-            let outcome = match chosen.await {
-                Ok(Ok(Some(mut folders))) if !folders.is_empty() => {
-                    export(db, &book, source, mark, folders.remove(0))
-                        .map(|files| ltr(files.pdf.display().to_string()).to_string())
-                        .map_err(|error| error.to_string())
-                }
-                // The user closed the dialog.
-                Ok(Ok(_)) | Err(_) => return,
-                Ok(Err(error)) => Err(format!("לא ניתן לפתוח את בחירת התיקייה: {error}")),
-            };
-            // The view is gone only when the window closed.
-            let _ = view.update(cx, |view, cx| {
-                done(view, outcome);
-                cx.notify();
-            });
-        })
-        .detach();
-    }))
+    })
+    .detach();
 }
 
 pub(crate) fn banner(outcome: &Outcome) -> Div {
