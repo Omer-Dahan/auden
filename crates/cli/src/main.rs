@@ -2,6 +2,7 @@ mod account;
 mod backup;
 mod bank;
 mod book;
+mod budget;
 mod business;
 mod cash;
 mod cashbook;
@@ -114,6 +115,13 @@ enum Command {
         override_usage = "auden --book <מספר עסק> account <פקודה>"
     )]
     Account(account::AccountCommand),
+    /// קליטת תקציב לחשבונות
+    #[command(
+        subcommand,
+        help_template = HELP_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> budget <פקודה>"
+    )]
+    Budget(budget::BudgetCommand),
     /// פקודות יומן
     #[command(
         subcommand,
@@ -281,6 +289,10 @@ fn main() -> ExitCode {
         },
         Command::Account(command) => match cli.book.as_deref() {
             Some(number) => account::run(command, &cli.db, number).map_err(CliError::from),
+            None => return report_usage(clap::Error::new(ErrorKind::MissingRequiredArgument)),
+        },
+        Command::Budget(command) => match cli.book.as_deref() {
+            Some(number) => budget::run(command, &cli.db, number),
             None => return report_usage(clap::Error::new(ErrorKind::MissingRequiredArgument)),
         },
         Command::Journal(command) => match cli.book.as_deref() {

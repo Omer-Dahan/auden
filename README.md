@@ -322,7 +322,7 @@ The product is built around one book per business. This is where it stands and w
 
 ### Not built yet
 
-- Reports from the scope still missing: budget, comparative budget and monthly budget; withholding tax for customers and suppliers
+- Reports from the scope still missing: withholding tax for customers and suppliers
 - Israel invoice allocation numbers (הזדהות and reset)
 - Exchange rates: intake and update
 - Initialization lists and company data: companies, periods, currencies, countries

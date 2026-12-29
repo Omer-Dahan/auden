@@ -4,6 +4,7 @@ pub mod account;
 pub mod aging;
 pub mod bank;
 pub mod bank_recon;
+pub mod budget;
 pub mod business;
 pub mod cash_book;
 pub mod cash_register;

@@ -6,6 +6,7 @@ mod backup;
 mod bank;
 mod bank_recon;
 mod book;
+mod budget;
 mod business;
 mod cash_book;
 mod cash_register;
@@ -44,6 +45,7 @@ use std::path::{Path, PathBuf};
 use auden_core::account::AccountError;
 use auden_core::bank::BankError;
 use auden_core::bank_recon::ReconError;
+use auden_core::budget::BudgetError;
 use auden_core::business::{BusinessError, BusinessNumber};
 use auden_core::cash_book::CashError;
 use auden_core::cash_register::RegisterError;
@@ -166,6 +168,8 @@ pub enum StoreError {
     Vat(#[from] VatError),
     #[error("כבר קיים קוד מיון {0}")]
     DuplicateSortCode(u32),
+    #[error(transparent)]
+    Budget(#[from] BudgetError),
     #[error(transparent)]
     Cash(#[from] CashError),
     #[error(transparent)]

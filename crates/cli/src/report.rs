@@ -7,6 +7,9 @@ use auden_core::account::{AccountType, Side};
 use auden_core::aging::{
     AgedAmounts, Bucket, OpenEntry, aging, balance, due_documents, monthly_aging,
 };
+use auden_core::budget::{
+    BudgetPeriod, Figures, budget_report, comparative_budget, monthly_budget, totals_by_type,
+};
 use auden_core::customer::{CardKind, CustomerError, WithholdingRate};
 use auden_core::deposit::DepositError;
 use auden_core::document::format_quantity;
@@ -62,6 +65,24 @@ pub enum ReportCommand {
         override_usage = "auden --book <מספר עסק> report pnl --from <תאריך> --to <תאריך>"
     )]
     Pnl(PeriodArgs),
+    /// דוח תקציב: תקציב מול ביצוע לחשבון
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report budget --year <שנה> [--from-month <חודש>] [--to-month <חודש>]"
+    )]
+    Budget(BudgetArgs),
+    /// דוח תקציב השוואתי: מול אותם חודשים בשנה הקודמת
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report budget-comparative --year <שנה> [--from-month <חודש>] [--to-month <חודש>]"
+    )]
+    BudgetComparative(BudgetArgs),
+    /// דוח תקציב לפי חודשים
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report budget-monthly --year <שנה> [--from-month <חודש>] [--to-month <חודש>]"
+    )]
+    BudgetMonthly(BudgetArgs),
     /// מאזן לתאריך
     #[command(
         help_template = OPTIONS_TEMPLATE,
@@ -400,6 +421,39 @@ pub enum ProfitBy {
 }
 
 #[derive(Args)]
+pub struct BudgetArgs {
+    /// שנה
+    #[arg(long, value_name = "שנה")]
+    year: i32,
+    /// מחודש
+    #[arg(
+        long,
+        value_name = "חודש",
+        default_value_t = 1,
+        hide_default_value = true
+    )]
+    from_month: u32,
+    /// עד חודש
+    #[arg(
+        long,
+        value_name = "חודש",
+        default_value_t = 12,
+        hide_default_value = true
+    )]
+    to_month: u32,
+}
+
+impl BudgetArgs {
+    fn period(&self) -> Result<BudgetPeriod, StoreError> {
+        Ok(BudgetPeriod::new(
+            self.year,
+            self.from_month,
+            self.to_month,
+        )?)
+    }
+}
+
+#[derive(Args)]
 pub struct PeriodArgs {
     /// מתאריך (YYYY-MM-DD)
     #[arg(long, value_name = "תאריך")]
@@ -431,6 +485,9 @@ pub fn run(command: ReportCommand, db_path: &Path, business: &str) -> Result<(),
             }
         }
         ReportCommand::Pnl(period) => print_profit_and_loss(&book, period.period()?),
+        ReportCommand::Budget(args) => print_budget(&book, args.period()?),
+        ReportCommand::BudgetComparative(args) => print_comparative_budget(&book, args.period()?),
+        ReportCommand::BudgetMonthly(args) => print_monthly_budget(&book, args.period()?),
         ReportCommand::BalanceSheet { to } => print_balance_sheet(&book, parse_date(&to)?),
         ReportCommand::BankRecon { account, to } => {
             print_bank_recon(&book, &account, parse_date(&to)?)
@@ -646,6 +703,136 @@ fn print_profit_and_loss(book: &BookDb, period: Period) -> Result<(), CliError> 
     }
     println!("רווח (הפסד) נקי: {}", ils(report.net));
     print_unclassified(&report.unclassified);
+    Ok(())
+}
+
+/// All journal entries of the years, both included.
+fn year_entries(book: &BookDb, from: i32, to: i32) -> Result<Vec<JournalEntry>, StoreError> {
+    let first = NaiveDate::from_ymd_opt(from, 1, 1).unwrap_or(NaiveDate::MIN);
+    let last = NaiveDate::from_ymd_opt(to, 12, 31).unwrap_or(NaiveDate::MAX);
+    book.list_entries(first, last)
+}
+
+fn budget_title(title: &str, period: BudgetPeriod) -> String {
+    format!(
+        "{title} לשנת {}, חודשים {} עד {}",
+        period.year(),
+        period.from(),
+        period.to()
+    )
+}
+
+fn budget_columns(figures: Figures) -> Result<String, StoreError> {
+    let used = figures.used().map_or_else(|| "-".to_owned(), percent);
+    Ok(format!(
+        "{} | {} | {} | {used}",
+        ils(figures.budget),
+        ils(figures.actual),
+        ils(figures.remaining()?),
+    ))
+}
+
+fn print_budget(book: &BookDb, period: BudgetPeriod) -> Result<(), CliError> {
+    let year = period.year();
+    let rows = budget_report(
+        &book.list_accounts()?,
+        &book.list_budgets(year, year)?,
+        &year_entries(book, year, year)?,
+        period,
+    )
+    .map_err(StoreError::from)?;
+
+    println!("{}", budget_title("דוח תקציב", period));
+    println!("חשבון | שם החשבון | תקציב | ביצוע | יתרה | ניצול");
+    for row in &rows {
+        println!(
+            "{} | {} | {}",
+            row.code,
+            row.name,
+            budget_columns(row.figures)?
+        );
+    }
+    let totals =
+        totals_by_type(rows.iter().map(|row| (row.kind, row.figures))).map_err(StoreError::from)?;
+    for (kind, figures) in totals {
+        println!("סה\"כ {} | {}", kind.label(), budget_columns(figures)?);
+    }
+    Ok(())
+}
+
+fn print_comparative_budget(book: &BookDb, period: BudgetPeriod) -> Result<(), CliError> {
+    let previous = period.previous_year().year();
+    let rows = comparative_budget(
+        &book.list_accounts()?,
+        &book.list_budgets(previous, period.year())?,
+        &year_entries(book, previous, period.year())?,
+        period,
+    )
+    .map_err(StoreError::from)?;
+
+    println!("{}", budget_title("דוח תקציב השוואתי", period));
+    println!(
+        "חשבון | שם החשבון | תקציב {0} | ביצוע {0} | תקציב {previous} | ביצוע {previous}",
+        period.year()
+    );
+    let columns = |current: Figures, earlier: Figures| {
+        [
+            current.budget,
+            current.actual,
+            earlier.budget,
+            earlier.actual,
+        ]
+        .map(ils)
+        .join(" | ")
+    };
+    for row in &rows {
+        let figures = row.figures;
+        println!(
+            "{} | {} | {}",
+            row.code,
+            row.name,
+            columns(figures.current, figures.previous)
+        );
+    }
+    let current = totals_by_type(rows.iter().map(|row| (row.kind, row.figures.current)))
+        .map_err(StoreError::from)?;
+    let earlier = totals_by_type(rows.iter().map(|row| (row.kind, row.figures.previous)))
+        .map_err(StoreError::from)?;
+    // Both come from the same rows, so the types are in the same order.
+    for ((kind, current), (_, earlier)) in current.into_iter().zip(earlier) {
+        println!("סה\"כ {} | {}", kind.label(), columns(current, earlier));
+    }
+    Ok(())
+}
+
+fn print_monthly_budget(book: &BookDb, period: BudgetPeriod) -> Result<(), CliError> {
+    let year = period.year();
+    let rows = monthly_budget(
+        &book.list_accounts()?,
+        &book.list_budgets(year, year)?,
+        &year_entries(book, year, year)?,
+        period,
+    )
+    .map_err(StoreError::from)?;
+
+    println!("{}", budget_title("דוח תקציב לפי חודשים", period));
+    println!("חשבון | שם החשבון | חודש | תקציב | ביצוע | יתרה | ניצול");
+    for row in &rows {
+        for &(month, figures) in &row.figures.months {
+            println!(
+                "{} | {} | {month} | {}",
+                row.code,
+                row.name,
+                budget_columns(figures)?
+            );
+        }
+        println!(
+            "{} | {} | סה\"כ | {}",
+            row.code,
+            row.name,
+            budget_columns(row.figures.total)?
+        );
+    }
     Ok(())
 }
 
