@@ -1,0 +1,199 @@
+use std::io::{BufRead, BufReader, Lines, Write};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+use serde_json::{Value, json};
+
+struct Server {
+    child: Child,
+    input: ChildStdin,
+    output: Lines<BufReader<ChildStdout>>,
+}
+
+impl Server {
+    fn start(db: &std::path::Path) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_auden-mcp"))
+            .env("AUDEN_DB", db)
+            .env("PATH", "")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take().unwrap();
+        let output = BufReader::new(child.stdout.take().unwrap()).lines();
+        Server {
+            child,
+            input,
+            output,
+        }
+    }
+
+    fn send(&mut self, line: &str) {
+        writeln!(self.input, "{line}").unwrap();
+    }
+
+    fn reply(&mut self) -> Value {
+        serde_json::from_str(&self.output.next().unwrap().unwrap()).unwrap()
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        let message = json!({ "jsonrpc": "2.0", "id": 7, "method": method, "params": params });
+        self.send(&message.to_string());
+        let reply = self.reply();
+        assert_eq!(reply["id"], 7, "{reply}");
+        reply
+    }
+
+    /// The text of a tool call and whether it failed.
+    fn call(&mut self, name: &str, arguments: Value) -> (String, bool) {
+        let reply = self.request(
+            "tools/call",
+            json!({ "name": name, "arguments": arguments }),
+        );
+        let result = &reply["result"];
+        (
+            result["content"][0]["text"].as_str().unwrap().to_owned(),
+            result["isError"].as_bool().unwrap(),
+        )
+    }
+
+    fn ok(&mut self, name: &str, arguments: Value) -> String {
+        let (text, failed) = self.call(name, arguments);
+        assert!(!failed, "{name}: {text}");
+        text
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn leaves(command: &clap::Command, prefix: &str, names: &mut Vec<String>) {
+    for sub in command.get_subcommands() {
+        let name = format!("{prefix}{}", sub.get_name());
+        if sub.has_subcommands() {
+            leaves(sub, &format!("{name}."), names);
+        } else {
+            names.push(name);
+        }
+    }
+}
+
+fn assert_typed(schema: &Value, context: &str) {
+    assert!(schema["type"].is_string(), "{context}: {schema}");
+    if schema["type"] == "array" {
+        assert_typed(&schema["items"], context);
+    }
+}
+
+#[test]
+fn lists_one_typed_tool_per_leaf_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = Server::start(&dir.path().join("auden.db"));
+
+    let init = server.request("initialize", json!({ "protocolVersion": "2025-03-26" }));
+    assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
+    assert!(init["result"]["capabilities"]["tools"].is_object());
+    server.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+    assert_eq!(server.request("ping", json!({}))["result"], json!({}));
+
+    let list = server.request("tools/list", json!({}));
+    let tools = list["result"]["tools"].as_array().unwrap();
+    let mut expected = Vec::new();
+    leaves(&auden_cli::command(), "", &mut expected);
+    let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, expected);
+    for name in [
+        "doc.add",
+        "report.vat",
+        "customer.edit",
+        "settings.code.list",
+    ] {
+        assert!(names.contains(&name), "{name}");
+    }
+
+    let command = auden_cli::command();
+    for tool in tools {
+        let name = tool["name"].as_str().unwrap();
+        assert!(!tool["description"].as_str().unwrap().is_empty(), "{name}");
+        let schema = &tool["inputSchema"];
+        assert_eq!(schema["type"], "object");
+        let properties = schema["properties"].as_object().unwrap();
+        for property in properties.values() {
+            assert_typed(property, name);
+        }
+        let leaf = name
+            .split('.')
+            .fold(&command, |at, part| at.find_subcommand(part).unwrap());
+        let arguments = leaf
+            .get_arguments()
+            .filter(|arg| !["help", "version"].contains(&arg.get_id().as_str()));
+        assert_eq!(
+            properties.len(),
+            arguments.count(),
+            "{name}: colliding names"
+        );
+    }
+
+    let tool = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap();
+    let credit = &tool("doc.credit")["inputSchema"];
+    assert_eq!(credit["properties"]["ref"]["minItems"], 2);
+    assert_eq!(credit["properties"]["amount"]["type"], "integer");
+    assert!(
+        credit["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("ref"))
+    );
+}
+
+#[test]
+fn calls_tools_on_a_temporary_book() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("auden.db");
+    let mut server = Server::start(&db);
+
+    let added = server.ok(
+        "business.add",
+        json!({ "name": "נגריית אלון", "number": "513456780", "type": "company" }),
+    );
+    assert_eq!(added, "העסק נוסף, מספר 513456780\n");
+
+    // `book` is left out: there is a single business.
+    server.ok(
+        "customer.add",
+        json!({ "name": "-דנה לוי", "type": "customer", "payment-days": 30 }),
+    );
+    let customers = server.ok("customer.list", json!({}));
+    assert_eq!(customers, "1 | -דנה לוי | לקוח | פעיל\n");
+    server.ok(
+        "customer.edit",
+        json!({ "cell": ["1|city|חיפה"], "user": "u", "reason": "r" }),
+    );
+    let card = server.ok("customer.show", json!({ "id": 1, "book": "513456780" }));
+    assert!(card.contains("עיר: חיפה"), "{card}");
+
+    let report = server.ok(
+        "report.trial-balance",
+        json!({ "from": "2026-01-01", "to": "2026-12-31" }),
+    );
+    assert!(report.starts_with("מאזן בוחן לתקופה"), "{report}");
+
+    let (text, failed) = server.call("customer.show", json!({ "id": 99 }));
+    assert!(failed && text.starts_with("שגיאה: "), "{text}");
+    let (text, failed) = server.call("customer.add", json!({}));
+    assert!(failed && text.contains("חסר שדה חובה"), "{text}");
+    let (text, failed) = server.call("customer.list", json!({ "nope": 1 }));
+    assert!(failed && text.contains("אפשרות לא מוכרת"), "{text}");
+
+    let other = dir.path().join("other.db");
+    let listed = server.ok("business.list", json!({ "db": other }));
+    assert_eq!(listed, "אין עסקים ברשימה\n");
+
+    let reply = server.request("tools/call", json!({ "name": "no.such" }));
+    assert_eq!(reply["error"]["code"], -32602);
+    server.send("not json");
+    assert_eq!(server.reply()["error"]["code"], -32700);
+}

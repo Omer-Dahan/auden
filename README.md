@@ -229,6 +229,39 @@ auden --book 513456780 report trial-balance --from 2026-01-01 --to 2026-12-31 --
 
 ---
 
+## 🔌 MCP Server
+
+`auden-mcp` speaks the Model Context Protocol over stdio (newline-delimited JSON-RPC 2.0) and exposes every runnable
+CLI command as a tool: `business.add`, `customer.list`, `doc.add`, `report.vat`, `settings.code.list` and so on. Tool
+schemas are generated from the CLI's own argument definitions, and a call returns the same Hebrew text the CLI prints.
+A failed command returns `isError: true`.
+
+```bash
+cargo build --release -p auden-mcp
+AUDEN_DB=/path/to/auden.db ./target/release/auden-mcp
+```
+
+Client configuration:
+
+```json
+{
+  "mcpServers": {
+    "auden": {
+      "command": "/path/to/auden/target/release/auden-mcp",
+      "args": [],
+      "env": { "AUDEN_DB": "/path/to/auden.db" }
+    }
+  }
+}
+```
+
+- `db` in a call overrides `AUDEN_DB`; without either, `auden.db` in the server's working directory is used.
+- `book` is the business number. Unlike the CLI, the server fills it in when the registry holds exactly one business.
+- The server does not need the `auden` binary: it links the CLI and runs each call in a child copy of itself.
+- Tools include commands that change and delete data, so let the client ask before running them.
+
+---
+
 ## 🎮 Desktop App
 
 ```
@@ -347,6 +380,7 @@ crates/
   store/     SQLite: registry, book, migrations (registry 2, book 28), repositories,
              HTML and PDF rendering, backup, CSV export
   cli/       the auden binary: command modules for 26 command groups
+  mcp/       the auden-mcp binary: the CLI as MCP tools over stdio
   ui/        GPUI desktop window, outside the default members: launcher, dashboard,
              screens, demo data, tools/screenshot.sh
 assets/

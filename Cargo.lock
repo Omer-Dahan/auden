@@ -528,6 +528,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "auden-mcp"
+version = "0.1.0"
+dependencies = [
+ "auden-cli",
+ "auden-store",
+ "clap",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "auden-store"
 version = "0.1.0"
 dependencies = [
