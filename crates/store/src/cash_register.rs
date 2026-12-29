@@ -127,8 +127,9 @@ impl BookDb {
         let at = chrono::Local::now().to_rfc3339();
         for change in changes {
             tx.execute(
-                "INSERT INTO cash_audit (at, user, line_id, field, old, new) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO cash_audit (at, user, line_id, field, old, new, os_user, channel) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, \
+             (SELECT os_user FROM temp.acting), (SELECT channel FROM temp.acting))",
                 params![
                     at,
                     user.trim(),

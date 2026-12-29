@@ -29,6 +29,7 @@ const DEFAULT_DB: &str = "auden.db";
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1).peekable();
     if args.next_if(|arg| arg == CLI_FLAG).is_some() {
+        auden_store::set_channel(auden_store::Channel::Mcp);
         return auden_cli::run(std::iter::once("auden".into()).chain(args));
     }
     let Some(db) = startup_db(args) else {

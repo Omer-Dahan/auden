@@ -41,6 +41,7 @@ use gpui::{
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    auden_store::set_channel(auden_store::Channel::Ui);
     theme::load_env();
     let today = chrono::Local::now().date_naive();
     // Held until the window closes: dropping it removes the demo files.

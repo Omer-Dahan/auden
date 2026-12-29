@@ -443,8 +443,9 @@ fn audit(
     let at = chrono::Local::now().to_rfc3339();
     for change in changes {
         conn.execute(
-            "INSERT INTO edit_audit (at, user, entity, entity_id, reason, field, old, new) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO edit_audit (at, user, entity, entity_id, reason, field, old, new, os_user, channel) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, \
+             (SELECT os_user FROM temp.acting), (SELECT channel FROM temp.acting))",
             params![
                 at,
                 by.user.trim(),

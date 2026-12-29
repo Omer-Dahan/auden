@@ -140,7 +140,7 @@ A fixed monthly retainer per customer, generated for a whole month in one run, a
 <td width="33%" valign="top">
 
 ### 👥 Users, roles and audit
-PBKDF2-HMAC-SHA256 passwords at 600,000 rounds, roles with five named permissions, deactivated users, and a security audit table. Permissions are recorded; no login enforces them yet.
+PBKDF2-HMAC-SHA256 passwords at 600,000 rounds, roles with five named permissions, deactivated users, and a security audit table.
 
 </td>
 <td width="33%" valign="top">
@@ -431,7 +431,7 @@ The CLI has two global data flags: `--db <file>` (default `auden.db`) and `--boo
 - **The UI ran on Linux/X11 only so far.** It was built and rendered on a virtual X server; Windows build, rendering and input are not verified yet, as noted in `docs/gpui-feasibility.md`. The window ships a Windows resource file (`auden.rc`).
 - **The interface and CLI messages are Hebrew.** There is no English interface and no translation switch.
 - **Single user at a time.** The files are plain SQLite with WAL; there is no server and no locking across machines.
-- **There is no login.** Users, roles and permissions are stored and covered by tests, but nothing enforces them yet. Audit rows take the user name from the operating system, except `cashbook edit`, which records the `--user` value, and `check due-date`, where `--user` overrides it; nothing authenticates the name.
+- **Single-owner model.** There is no login: the books belong to one owner, and every audit row records the operating system user (`USER` or `USERNAME`) and the channel the action came through (`ui`, `cli` or `mcp`). A `--user` value is kept as an extra label and never replaces the OS user. The user and role tables are a future feature and are not enforced.
 - **VAT reports read the journal only.** Rows entered in the single-entry cash book appear in `cash summary` and not in `report vat`.
 - **No open-source terms have been granted yet.** All rights are reserved by the author; see Rights & Credits below.
 

@@ -253,3 +253,74 @@ fn a_call_cannot_reach_another_database() {
     assert_eq!(server.ok("business_list", json!({})), "אין עסקים ברשימה\n");
     assert_eq!(std::fs::read(&other).unwrap(), before);
 }
+
+#[test]
+fn cli_and_mcp_calls_record_the_os_user_and_their_channel() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("auden.db");
+    // The command line binary belongs to another package, so it is run through cargo.
+    let cli = |args: &[&str]| {
+        let output = Command::new(env!("CARGO"))
+            .args(["run", "-q", "-p", "auden-cli", "--", "--db"])
+            .arg(&db)
+            .args(args)
+            .env("USER", "operator")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    cli(&[
+        "business",
+        "add",
+        "--name",
+        "נגריית אלון",
+        "--number",
+        "513456780",
+        "--type",
+        "company",
+    ]);
+    cli(&[
+        "--book",
+        "513456780",
+        "customer",
+        "add",
+        "--name",
+        "דנה",
+        "--type",
+        "customer",
+    ]);
+    cli(&[
+        "--book",
+        "513456780",
+        "customer",
+        "edit",
+        "--cell",
+        "1|city|חיפה",
+        "--user",
+        "spoofed",
+        "--reason",
+        "r",
+    ]);
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_auden-mcp"));
+    command.env("AUDEN_DB", &db).env("USER", "operator");
+    let mut server = Server::spawn(command);
+    server.ok(
+        "customer_edit",
+        json!({ "cell": ["1|city|עכו"], "user": "spoofed", "reason": "r" }),
+    );
+
+    let registry = auden_store::BusinessDb::open(&db).unwrap();
+    let book = registry.open_book(&"513456780".parse().unwrap()).unwrap();
+    let mut statement = book
+        .connection()
+        .prepare("SELECT user, os_user, channel FROM edit_audit ORDER BY id")
+        .unwrap();
+    let rows: Vec<(String, String, String)> = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let row = |channel: &str| ("spoofed".into(), "operator".into(), channel.into());
+    assert_eq!(rows, [row("cli"), row("mcp")]);
+}

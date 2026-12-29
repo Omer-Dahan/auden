@@ -281,7 +281,8 @@ fn grant(
 
 fn record(conn: &Connection, actor: &str, action: &str, subject: &str) -> Result<(), StoreError> {
     conn.execute(
-        "INSERT INTO security_audit (at, actor, action, subject) VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO security_audit (at, actor, action, subject, os_user, channel) VALUES (?1, ?2, ?3, ?4, \
+             (SELECT os_user FROM temp.acting), (SELECT channel FROM temp.acting))",
         params![
             chrono::Local::now().to_rfc3339(),
             actor.trim(),

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use auden_core::business::{BusinessNumber, BusinessType, VatStatus};
 use rusqlite::Connection;
 
+use crate::identity::Actor;
 use crate::{BusinessDb, Migrations, StoreError, legacy, open_migrated, read_version, settings};
 
 /// Migrations of a book file. This chain is independent of the registry's.
@@ -96,6 +97,10 @@ pub(crate) const MIGRATIONS: Migrations = &[
         39,
         include_str!("../migrations/book/0039_closed_year_lock.sql"),
     ),
+    (
+        40,
+        include_str!("../migrations/book/0040_acting_identity.sql"),
+    ),
 ];
 
 /// An open, fully migrated book of one business.
@@ -145,15 +150,13 @@ impl BusinessDb {
         let business = self.find_business(number)?;
         let conn = open_migrated(&path, MIGRATIONS)?;
         settings::copy_header(&conn, &business)?;
+        let actor = Actor::current();
+        actor.attach(&conn)?;
         Ok(BookDb {
             conn,
             vat_exempt: business.vat_status == VatStatus::Exempt,
             single_entry: business.kind != BusinessType::Company,
-            actor: std::env::var("USER")
-                .or_else(|_| std::env::var("USERNAME"))
-                .ok()
-                .filter(|name| !name.trim().is_empty())
-                .unwrap_or_else(|| "לא ידוע".to_owned()),
+            actor: actor.name().to_owned(),
         })
     }
 }

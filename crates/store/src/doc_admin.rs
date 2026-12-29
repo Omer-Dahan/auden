@@ -557,8 +557,9 @@ fn audit(
         return Err(AdminError::EmptyUser.into());
     }
     conn.execute(
-        "INSERT INTO audit_log (at, user, action, kind, number, reason, source, amount) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO audit_log (at, user, action, kind, number, reason, source, amount, os_user, channel) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, \
+             (SELECT os_user FROM temp.acting), (SELECT channel FROM temp.acting))",
         params![
             chrono::Local::now().to_rfc3339(),
             act.user.trim(),

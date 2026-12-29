@@ -322,8 +322,9 @@ fn audit(
     statement_row: i64,
 ) -> Result<(), StoreError> {
     conn.execute(
-        "INSERT INTO bank_match_audit (at, user, action, match_id, book_line, statement_row) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO bank_match_audit (at, user, action, match_id, book_line, statement_row, os_user, channel) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, \
+             (SELECT os_user FROM temp.acting), (SELECT channel FROM temp.acting))",
         params![
             at,
             user,

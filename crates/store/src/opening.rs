@@ -119,8 +119,9 @@ impl BookDb {
         }
         tx.execute("DELETE FROM closed_year WHERE year = ?1", [year])?;
         tx.execute(
-            "INSERT INTO year_audit (at, user, year, reason, profit_account) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO year_audit (at, user, year, reason, profit_account, os_user, channel) \
+             VALUES (?1, ?2, ?3, ?4, ?5, \
+             (SELECT os_user FROM temp.acting), (SELECT channel FROM temp.acting))",
             params![
                 Local::now().to_rfc3339(),
                 user,

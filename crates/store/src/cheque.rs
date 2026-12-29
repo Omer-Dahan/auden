@@ -319,7 +319,8 @@ impl BookDb {
         };
         tx.execute(
             "INSERT INTO cheque_audit (at, user, direction, bank, branch, number, old_due, \
-             new_due) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             new_due, os_user, channel) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, \
+             (SELECT os_user FROM temp.acting), (SELECT channel FROM temp.acting))",
             params![
                 chrono::Local::now().to_rfc3339(),
                 user.trim(),
