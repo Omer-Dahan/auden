@@ -157,11 +157,12 @@ pub(crate) fn export_dir(db: &Path) -> PathBuf {
 }
 
 pub(crate) fn write_csv(dir: &Path, name: &str, table: &ReportTable) -> std::io::Result<PathBuf> {
-    std::fs::create_dir_all(dir)?;
+    auden_store::create_data_dirs(dir)?;
     let path = dir.join(name);
     // The temp file is created with mode 0600 and replaces an earlier export atomically.
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
     file.write_all(table.csv().as_bytes())?;
+    auden_store::share_with_group(file.path())?;
     file.persist(&path)?;
     Ok(path)
 }

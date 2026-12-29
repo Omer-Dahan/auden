@@ -6,7 +6,10 @@ use auden_core::business::{BusinessNumber, BusinessType, VatStatus};
 use rusqlite::Connection;
 
 use crate::identity::Actor;
-use crate::{BusinessDb, Migrations, StoreError, legacy, open_migrated, read_version, settings};
+use crate::{
+    BusinessDb, Migrations, StoreError, create_data_dirs, legacy, open_migrated, read_version,
+    settings,
+};
 
 /// Migrations of a book file. This chain is independent of the registry's.
 pub(crate) const MIGRATIONS: Migrations = &[
@@ -145,7 +148,7 @@ impl BusinessDb {
     pub fn open_book(&self, number: &BusinessNumber) -> Result<BookDb, StoreError> {
         let path = self.book_path(number)?;
         if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
+            create_data_dirs(dir)?;
         }
         let business = self.find_business(number)?;
         let conn = open_migrated(&path, MIGRATIONS)?;

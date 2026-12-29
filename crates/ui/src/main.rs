@@ -1,5 +1,6 @@
 //! The desktop app. `--book <number>` (or `AUDEN_BOOK`) opens a book, `--db <file>` (or
-//! `AUDEN_DB`) picks the registry, and `AUDEN_DEMO=1` replaces both with sample data.
+//! `AUDEN_DB`) picks the registry, `--data-dir <folder>` (or `AUDEN_DATA_DIR`) names the data
+//! folder shared by the users of one machine, and `AUDEN_DEMO=1` replaces both with sample data.
 //! `AUDEN_THEME=light|dark`, `AUDEN_DIR=rtl|ltr` pick the look and `AUDEN_PAGE` enters the
 //! book's workspace on that page; without it the app opens on the launcher of all businesses.
 //! `AUDEN_SIZE=<w>x<h>` sizes the window and `AUDEN_DIALOG=add|invalid` opens the add dialog of
@@ -52,6 +53,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         home::Source::parse(std::env::args().skip(1), |name| std::env::var(name).ok())?
     };
+    if let Some(dir) = &source.data_dir {
+        auden_store::set_data_dir(dir.clone());
+    }
     let page = std::env::var("AUDEN_PAGE").unwrap_or_default();
     let dialog = std::env::var("AUDEN_DIALOG").unwrap_or_default();
     let (width, height) = std::env::var("AUDEN_SIZE")

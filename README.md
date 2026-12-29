@@ -254,8 +254,8 @@ Client configuration:
 }
 ```
 
-- The database is fixed when the server starts: `--db PATH`, else `AUDEN_DB`, else `auden.db` in the server's
-  working directory. No tool takes a `db` argument, and a call that sends one fails.
+- The database is fixed when the server starts: `--db PATH`, else `AUDEN_DB`, else `auden.db` in
+  `AUDEN_DATA_DIR` or in the server's working directory. No tool takes a `db` argument, and a call that sends one fails.
 - `book` is the business number. Unlike the CLI, the server fills it in when the registry holds exactly one business.
 - The server does not need the `auden` binary: it links the CLI and runs each call in a child copy of itself.
 - Tools include commands that change and delete data, so let the client ask before running them.
@@ -396,6 +396,7 @@ tools/       brand_check.py, brand_render.py, brand_trace.py: artwork checks and
 
 | Variable | Group | What it does | Default |
 |---|---|---|---|
+| `AUDEN_DATA_DIR` | Data | Shared folder holding `auden.db` and `books/`, for the desktop app, the CLI and the MCP server; the app also takes `--data-dir` | unset |
 | `AUDEN_DB` | Data | Registry file the desktop app opens; `--db` overrides it | `auden.db` |
 | `AUDEN_BOOK` | Data | Business number used when `AUDEN_PAGE` names a workspace page; `--book` overrides it | none (launcher) |
 | `AUDEN_DEMO` | Demo | `1` replaces the data files with generated sample data in a temp directory | unset |
@@ -407,7 +408,24 @@ tools/       brand_check.py, brand_render.py, brand_trace.py: artwork checks and
 | `AUDEN_EXPORT_DIR` | Exports | Folder the UI writes CSV files to | `exports/` beside the registry |
 | `GPUI_SYSROOT` | Build | Unpacked dev-package sysroot used by `screenshot.sh` | `~/.cache/gpui-sysroot` |
 
-The CLI has two global data flags: `--db <file>` (default `auden.db`) and `--book <number>`.
+The CLI has two global data flags: `--db <file>` (default `auden.db`, inside `AUDEN_DATA_DIR` when it is set) and `--book <number>`.
+
+### Several users on one server
+
+On a Windows server where each user works in their own RDP session, set the system environment variable
+`AUDEN_DATA_DIR` to one folder such as `C:\ProgramData\Auden`, and grant Modify on that folder to the `Users`
+group (from an elevated prompt):
+
+```bat
+mkdir C:\ProgramData\Auden
+icacls C:\ProgramData\Auden /grant *S-1-5-32-545:(OI)(CI)M
+setx /M AUDEN_DATA_DIR C:\ProgramData\Auden
+```
+
+Users see the variable after they sign in again. Every process with the same `AUDEN_DATA_DIR` sees the same
+businesses. When Auden creates the folder itself it grants the same right; on Unix it creates folders 2770 and
+files 0660, so the users need a common group that owns the folder. An explicit `--db` or `AUDEN_DB` still wins.
+When `AUDEN_DATA_DIR` is unset, the per-user default stays as it was.
 
 ---
 

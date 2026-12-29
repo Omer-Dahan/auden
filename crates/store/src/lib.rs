@@ -41,6 +41,7 @@ mod retainer;
 mod sales;
 mod setting_list;
 mod settings;
+mod shared;
 mod sort_code;
 mod user;
 mod withholding;
@@ -101,6 +102,9 @@ pub use retainer::{RetainerCard, RetainerCharge};
 pub use sales::SalesBy;
 pub use setting_list::{ChequeSeries, OptionScreen, SettingCode, SettingList};
 pub use settings::{BookProfile, BookSetup, PrintHeader};
+pub use shared::{
+    create_data_dirs, create_data_file, default_registry, set_data_dir, share_with_group,
+};
 pub use user::{NewUser, Role, SecurityAuditRow, User};
 pub use withholding::{WithholdingAccounts, WithholdingLine, WithholdingSide};
 
@@ -335,6 +339,12 @@ impl BusinessDb {
 }
 
 fn open_migrated(path: &Path, migrations: Migrations) -> Result<Connection, StoreError> {
+    if shared::is_shared(path) {
+        if let Some(dir) = path.parent() {
+            create_data_dirs(dir)?;
+        }
+        create_data_file(path)?;
+    }
     let mut conn = connect(path, OpenFlags::default())?;
     conn.pragma_update(None, "foreign_keys", true)?;
     let mode = enable_wal(&conn)?;

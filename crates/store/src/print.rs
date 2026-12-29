@@ -51,7 +51,9 @@ impl BookDb {
             pdf: folder.join(format!("{stem}-{}.pdf", mark.code())),
         };
         let pdf = pdf::render(&page)?;
-        std::fs::create_dir_all(folder)?;
+        crate::create_data_dirs(folder)?;
+        crate::create_data_file(&files.html)?;
+        crate::create_data_file(&files.pdf)?;
         std::fs::write(&files.html, page.to_html())?;
         std::fs::write(&files.pdf, pdf)?;
         Ok(files)

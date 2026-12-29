@@ -787,7 +787,7 @@ impl BusinessDb {
         } else {
             books.join(format!("{number}.auden.db"))
         };
-        std::fs::create_dir_all(&books)?;
+        crate::create_data_dirs(&books)?;
         restore(&book, &target, Some(FileKind::Book))?;
         if !known {
             self.add_business(&business)?;

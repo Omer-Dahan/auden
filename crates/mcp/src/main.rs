@@ -1,5 +1,6 @@
 //! `auden-mcp`: the CLI as MCP tools over stdio, one JSON-RPC 2.0 message per line.
-//! The registry is fixed at startup (`--db`, else `AUDEN_DB`, else the CLI default).
+//! The registry is fixed at startup (`--db`, else `AUDEN_DB`, else `auden.db` in
+//! `AUDEN_DATA_DIR` or the working directory).
 
 mod tools;
 
@@ -23,8 +24,6 @@ const CLI_FLAG: &str = "--cli";
 
 /// Environment variable naming the registry when `--db` is not given.
 const DB_ENV: &str = "AUDEN_DB";
-/// Mirrors the default of the CLI's `--db`.
-const DEFAULT_DB: &str = "auden.db";
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1).peekable();
@@ -50,7 +49,7 @@ fn startup_db(mut args: impl Iterator<Item = OsString>) -> Option<PathBuf> {
     let db = match args.next() {
         None => std::env::var_os(DB_ENV)
             .filter(|db| !db.is_empty())
-            .unwrap_or_else(|| DEFAULT_DB.into()),
+            .unwrap_or_else(|| auden_store::default_registry().into()),
         Some(flag) if flag == "--db" => args.next()?,
         Some(flag) => flag.to_str()?.strip_prefix("--db=")?.into(),
     };

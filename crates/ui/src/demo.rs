@@ -228,5 +228,6 @@ pub fn create(dir: &Path, today: NaiveDate) -> Result<Source, Box<dyn Error>> {
     Ok(Source {
         db,
         book: Some(NUMBER.to_owned()),
+        data_dir: None,
     })
 }

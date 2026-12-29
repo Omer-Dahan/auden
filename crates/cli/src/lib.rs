@@ -58,7 +58,7 @@ struct Cli {
         long,
         global = true,
         value_name = "קובץ",
-        default_value = "auden.db",
+        default_value_os_t = auden_store::default_registry(),
         hide_default_value = true
     )]
     db: PathBuf,
