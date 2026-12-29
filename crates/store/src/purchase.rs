@@ -127,7 +127,7 @@ impl BookDb {
     }
 
     /// Both kinds dated up to `as_of`, by date.
-    pub(crate) fn purchases(&self, as_of: NaiveDate) -> Result<Vec<Purchase>, StoreError> {
+    pub fn purchases(&self, as_of: NaiveDate) -> Result<Vec<Purchase>, StoreError> {
         let mut statement = self.connection().prepare(&format!(
             "{SELECT} WHERE date <= ?1 ORDER BY date, kind, number"
         ))?;

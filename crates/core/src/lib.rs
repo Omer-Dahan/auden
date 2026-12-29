@@ -15,6 +15,7 @@ pub mod document;
 pub mod expense;
 pub mod item;
 pub mod journal;
+pub mod management;
 pub mod money;
 pub mod opening;
 pub mod print;

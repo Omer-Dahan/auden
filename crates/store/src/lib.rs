@@ -24,6 +24,7 @@ mod export;
 mod item;
 mod journal;
 mod legacy;
+mod management;
 mod opening;
 mod pdf;
 mod print;
@@ -79,6 +80,7 @@ pub use edit::{CellEdit, EditAuditRow, EditError, EntryEdit, ExpenseEdit, Signat
 pub use expense::{ExpenseAccounts, ExpenseInvoice, SupplierBalance};
 pub use export::{Cell, ReportPeriod, ReportRow, ReportTable};
 pub use journal::{PostOutcome, Posted};
+pub use management::NumberSeries;
 pub use print::{PrintFiles, PrintSource};
 pub use purchase::{ImportDeclaration, Purchase, PurchaseKind, SelfInvoice};
 pub use receipt::{Allocation, OpenDocument, PaymentAccounts, Receipt};

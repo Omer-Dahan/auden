@@ -1,14 +1,17 @@
 //! The `auden report` subcommands. They work on the book selected with `--book`.
 
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
-use auden_core::account::Side;
+use auden_core::account::{AccountType, Side};
 use auden_core::aging::{
     AgedAmounts, Bucket, OpenEntry, aging, balance, due_documents, monthly_aging,
 };
+use auden_core::customer::{CardKind, CustomerError, WithholdingRate};
 use auden_core::deposit::DepositError;
 use auden_core::document::format_quantity;
-use auden_core::journal::{JournalEntry, parse_date};
+use auden_core::journal::{EntryStatus, JournalEntry, parse_date};
+use auden_core::management::{advance, interest, missing_numbers, parse_tax_response};
 use auden_core::money::{format_agorot, parse_agorot};
 use auden_core::profit::{self, Profit, ProfitReport};
 use auden_core::report::{Period, balance_side, trial_balance};
@@ -17,7 +20,7 @@ use auden_core::search::TextFilter;
 use auden_core::statements::{Section, balance_sheet, profit_and_loss};
 use auden_core::vat::{Against, VatReport, compare_vat, vat_period, vat_report, vat_summary};
 use auden_store::{BookDb, BusinessDb, StoreError};
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use clap::{Args, Subcommand, ValueEnum};
 
 use crate::deposit::parse_bank_account;
@@ -250,6 +253,102 @@ pub enum ReportCommand {
         #[command(flatten)]
         search: SearchArgs,
     },
+    /// דוח מקדמות למס הכנסה לפי מחזור
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report advances --year <שנה> --month <1-12> --rate <אחוז>"
+    )]
+    Advances {
+        /// שנה
+        #[arg(long, value_name = "שנה")]
+        year: i32,
+        /// עד חודש 1-12, כולל
+        #[arg(long, value_name = "חודש")]
+        month: u32,
+        /// אחוז המקדמות מהמחזור
+        #[arg(long, value_name = "אחוז")]
+        rate: String,
+    },
+    /// דוח קניות לתקופה
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report purchases --from <תאריך> --to <תאריך>"
+    )]
+    Purchases(PeriodArgs),
+    /// דוח סכומים לגביה לפי לקוחות
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report collections --to <תאריך>"
+    )]
+    Collections {
+        /// נכון לתאריך (YYYY-MM-DD)
+        #[arg(long, value_name = "תאריך")]
+        to: String,
+    },
+    /// מערכת 1000: סיכום קליטת קובץ התשובה, ללא עדכון הכרטיסים
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report system-1000 --file <קובץ> --as-of <תאריך>"
+    )]
+    #[command(name = "system-1000")]
+    System1000 {
+        /// קובץ תשובה: שורות של מספר זהות,אחוז ניכוי,בתוקף עד
+        #[arg(long, value_name = "קובץ")]
+        file: PathBuf,
+        /// תאריך בדיקת התוקף (YYYY-MM-DD)
+        #[arg(long, value_name = "תאריך")]
+        as_of: String,
+    },
+    /// דוח אינדקס קודי מיון
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report sort-code-index"
+    )]
+    SortCodeIndex,
+    /// דוח אינדקס כרטיסי חשבון
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report account-index --to <תאריך>"
+    )]
+    AccountIndex {
+        /// יתרות נכון לתאריך (YYYY-MM-DD)
+        #[arg(long, value_name = "תאריך")]
+        to: String,
+    },
+    /// דוח רציפות אסמכתאות לשנה
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report continuity --year <שנה>"
+    )]
+    Continuity {
+        /// שנה
+        #[arg(long, value_name = "שנה")]
+        year: i32,
+    },
+    /// דוח חישוב ריבית לחשבון
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report interest --account <קוד> --from <תאריך> --to <תאריך> --rate <אחוז> [--credit-rate <אחוז>]"
+    )]
+    Interest {
+        /// קוד החשבון
+        #[arg(long, value_name = "קוד")]
+        account: u32,
+        /// ריבית שנתית על יתרת חובה, באחוזים
+        #[arg(long, value_name = "אחוז")]
+        rate: String,
+        /// ריבית שנתית על יתרת זכות, באחוזים (ברירת מחדל: 0)
+        #[arg(long, value_name = "אחוז")]
+        credit_rate: Option<String>,
+        #[command(flatten)]
+        period: PeriodArgs,
+    },
+    /// דוח פקודות יומן בטיוטא
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report drafts --from <תאריך> --to <תאריך>"
+    )]
+    Drafts(PeriodArgs),
 }
 
 #[derive(Args)]
@@ -374,6 +473,33 @@ pub fn run(command: ReportCommand, db_path: &Path, business: &str) -> Result<(),
         ReportCommand::FindBank { account, search } => {
             print_found_bank_rows(&book, account.as_deref(), &search)
         }
+        ReportCommand::Advances { year, month, rate } => {
+            print_advances(&book, year, month, parse_percent(&rate)?)
+        }
+        ReportCommand::Purchases(period) => print_purchases(&book, period.period()?),
+        ReportCommand::Collections { to } => print_collections(&book, parse_date(&to)?),
+        ReportCommand::System1000 { file, as_of } => {
+            print_system_1000(&book, &file, parse_date(&as_of)?)
+        }
+        ReportCommand::SortCodeIndex => print_sort_code_index(&book),
+        ReportCommand::AccountIndex { to } => print_account_index(&book, parse_date(&to)?),
+        ReportCommand::Continuity { year } => print_continuity(&book, year),
+        ReportCommand::Interest {
+            account,
+            rate,
+            credit_rate,
+            period,
+        } => {
+            let credit = credit_rate.as_deref().map(parse_percent).transpose()?;
+            print_interest(
+                &book,
+                account,
+                period.period()?,
+                parse_percent(&rate)?,
+                credit.unwrap_or(0),
+            )
+        }
+        ReportCommand::Drafts(period) => print_drafts(&book, period.period()?),
     }
 }
 
@@ -1194,5 +1320,334 @@ fn print_found_bank_rows(
         }
     }
     println!("נמצאו {found} תנועות");
+    Ok(())
+}
+
+/// A percentage between 0 and 100 with up to two decimals, in basis points.
+fn parse_percent(text: &str) -> Result<u32, CliError> {
+    let rate: WithholdingRate = u16::try_from(parse_agorot(text)?)
+        .ok()
+        .and_then(|value| WithholdingRate::from_hundredths(value).ok())
+        .ok_or_else(|| StoreError::from(CustomerError::WithholdingRate(text.to_owned())))?;
+    Ok(rate.hundredths().into())
+}
+
+/// The turnover of a month is the net credit of the income accounts in the journal.
+fn print_advances(book: &BookDb, year: i32, month: u32, rate: u32) -> Result<(), CliError> {
+    let accounts = book.list_accounts()?;
+    println!(
+        "דוח מקדמות למס הכנסה לפי מחזור, שנת {year} עד חודש {month}, שיעור {}",
+        percent(rate.into())
+    );
+    println!("חודש | מחזור | מקדמה");
+    vat_period(year, Some(month)).map_err(StoreError::from)?;
+    let (mut turnover_total, mut due_total) = (0, 0);
+    for current in 1..=month {
+        let period = vat_period(year, Some(current)).map_err(StoreError::from)?;
+        let entries = book.list_entries(period.from(), period.to())?;
+        let balances = trial_balance(&accounts, &entries, period).map_err(StoreError::from)?;
+        let turnover: i64 = accounts
+            .iter()
+            .zip(&balances.rows)
+            .filter(|(account, _)| account.kind == AccountType::Income)
+            .map(|(_, row)| -row.balance)
+            .sum();
+        let due = advance(turnover, rate).map_err(StoreError::from)?;
+        turnover_total += turnover;
+        due_total += due;
+        println!("{year:04}-{current:02} | {} | {}", ils(turnover), ils(due));
+    }
+    println!("סה\"כ | {} | {}", ils(turnover_total), ils(due_total));
+    Ok(())
+}
+
+fn print_purchases(book: &BookDb, period: Period) -> Result<(), CliError> {
+    let mut rows = Vec::new();
+    for invoice in book.list_expense_invoices(period.from(), period.to())? {
+        rows.push((
+            invoice.content.date,
+            auden_core::expense::LABEL,
+            invoice.number,
+            invoice.content.supplier,
+            [
+                invoice.totals.subtotal,
+                invoice.totals.vat,
+                invoice.totals.total,
+            ],
+        ));
+    }
+    for purchase in book.purchases(period.to())? {
+        if purchase.date >= period.from() {
+            rows.push((
+                purchase.date,
+                purchase.kind.label(),
+                purchase.number,
+                purchase.supplier,
+                [
+                    purchase.goods + purchase.expenses,
+                    purchase.vat,
+                    purchase.total,
+                ],
+            ));
+        }
+    }
+    rows.sort_by_key(|row| (row.0, row.1, row.2));
+
+    println!("דוח קניות לתקופה {} עד {}", period.from(), period.to());
+    println!("תאריך | מסמך | ספק | לפני מע\"מ | מע\"מ | סה\"כ");
+    let mut totals = [0_i64; 3];
+    for (date, label, number, supplier, amounts) in rows {
+        let name = book.find_customer(supplier)?.customer.name;
+        for (total, amount) in totals.iter_mut().zip(amounts) {
+            *total += amount;
+        }
+        println!(
+            "{date} | {label} {number} | {name} | {}",
+            amounts.map(ils).join(" | ")
+        );
+    }
+    println!("סה\"כ | | | {}", totals.map(ils).join(" | "));
+    Ok(())
+}
+
+/// Open documents less unallocated receipts, plus the cheques that are not due yet.
+fn print_collections(book: &BookDb, as_of: NaiveDate) -> Result<(), CliError> {
+    let mut customers = BTreeMap::<i64, [i64; 3]>::new();
+    for item in book.open_items(None, Some(as_of))? {
+        customers.entry(item.customer).or_default()[0] += item.balance;
+    }
+    for credit in book.credits(None, Some(as_of))? {
+        customers.entry(credit.customer).or_default()[1] -= credit.amount;
+    }
+    for (customer, amount) in book.deferred_cheques(as_of)? {
+        customers.entry(customer).or_default()[2] += amount;
+    }
+
+    println!("דוח סכומים לגביה לפי לקוחות נכון לתאריך {as_of}");
+    println!("לקוח | מסמכים פתוחים | זיכוי לקוח | צ'קים דחויים | סה\"כ לגביה");
+    let mut totals = [0_i64; 4];
+    for (customer, [open, credit, cheques]) in customers {
+        let amounts = [open, credit, cheques, open + credit + cheques];
+        if amounts == [0; 4] {
+            continue;
+        }
+        for (total, amount) in totals.iter_mut().zip(amounts) {
+            *total += amount;
+        }
+        let name = book.find_customer(customer)?.customer.name;
+        println!("{name} | {}", amounts.map(ils).join(" | "));
+    }
+    println!("סה\"כ | {}", totals.map(ils).join(" | "));
+    Ok(())
+}
+
+fn print_system_1000(book: &BookDb, file: &Path, as_of: NaiveDate) -> Result<(), CliError> {
+    let (answers, invalid) = parse_tax_response(&std::fs::read_to_string(file)?);
+    let cards = book.list_customers()?;
+
+    println!("מערכת 1000: סיכום קליטה לתאריך {as_of} (הכרטיסים לא עודכנו)");
+    println!("מספר זהות | ספק | ניכוי בכרטיס | ניכוי בקובץ | בתוקף עד | מצב");
+    let [mut matched, mut changed, mut expired, mut unknown] = [0_u32; 4];
+    for answer in &answers {
+        let found: Vec<_> = cards
+            .iter()
+            .filter(|card| {
+                card.customer.kind != CardKind::Customer
+                    && card.customer.tax_id.as_ref() == Some(&answer.tax_id)
+            })
+            .collect();
+        let row = |name: &str, current: &str, state: &str| {
+            println!(
+                "{} | {name} | {current} | {} | {} | {state}",
+                answer.tax_id.as_str(),
+                percent(answer.withholding.hundredths().into()),
+                answer.valid_until,
+            );
+        };
+        if found.is_empty() {
+            unknown += 1;
+            row("", "", "ספק לא נמצא");
+        }
+        for card in found {
+            let current = card.customer.withholding;
+            let state = if answer.valid_until < as_of {
+                expired += 1;
+                "תאריך סיום לא בתוקף"
+            } else if current == answer.withholding {
+                matched += 1;
+                "תקין"
+            } else {
+                changed += 1;
+                "לעדכון"
+            };
+            row(
+                &card.customer.name,
+                &percent(current.hundredths().into()),
+                state,
+            );
+        }
+    }
+    println!("תקינים: {matched}");
+    println!("לעדכון: {changed}");
+    println!("לא בתוקף: {expired}");
+    println!("לא נמצאו: {unknown}");
+    println!("שורות שגויות: {}", invalid.len());
+    for line in invalid {
+        println!("שורה {line}");
+    }
+    Ok(())
+}
+
+fn print_sort_code_index(book: &BookDb) -> Result<(), CliError> {
+    let accounts = book.list_accounts()?;
+    let sort_codes = book.list_sort_codes()?;
+    println!("דוח אינדקס קודי מיון");
+    println!("קוד | שם | סוג מע\"מ | שיעור מע\"מ | מספר חשבונות");
+    for sort_code in &sort_codes {
+        let used = accounts
+            .iter()
+            .filter(|account| account.sort_code == Some(sort_code.code))
+            .count();
+        println!(
+            "{} | {} | {} | {} | {used}",
+            sort_code.code,
+            sort_code.name,
+            sort_code.class.label(),
+            percent(sort_code.vat_rate.into()),
+        );
+    }
+    println!("סה\"כ קודי מיון: {}", sort_codes.len());
+    Ok(())
+}
+
+fn print_account_index(book: &BookDb, to: NaiveDate) -> Result<(), CliError> {
+    let from = NaiveDate::from_ymd_opt(to.year(), 1, 1).unwrap_or(to);
+    let report = book.opened_trial_balance(Period::new(from, to)?)?;
+    let accounts = book.list_accounts()?;
+    println!("דוח אינדקס כרטיסי חשבון נכון לתאריך {to}");
+    println!("חשבון | שם החשבון | סוג | קוד מיון | יתרה");
+    for (account, (_, row)) in accounts.iter().zip(&report.rows) {
+        let sort_code = account
+            .sort_code
+            .map(|code| code.to_string())
+            .unwrap_or_default();
+        println!(
+            "{} | {} | {} | {sort_code} | {}",
+            account.code,
+            account.name,
+            account.kind.label(),
+            balance_text(row.balance),
+        );
+    }
+    println!("סה\"כ חשבונות: {}", accounts.len());
+    Ok(())
+}
+
+fn print_continuity(book: &BookDb, year: i32) -> Result<(), CliError> {
+    println!("דוח רציפות אסמכתאות לשנת {year}");
+    println!("סוג מסמך | ראשון | אחרון | כמות | חסרים");
+    for series in book.number_series(year)? {
+        let missing: Vec<String> = missing_numbers(&series.within, &series.all)
+            .into_iter()
+            .map(|(first, last)| {
+                if first == last {
+                    first.to_string()
+                } else {
+                    format!("{first}-{last}")
+                }
+            })
+            .collect();
+        println!(
+            "{} | {} | {} | {} | {}",
+            series.label,
+            series.within.iter().min().copied().unwrap_or_default(),
+            series.within.iter().max().copied().unwrap_or_default(),
+            series.within.len(),
+            if missing.is_empty() {
+                "אין".to_owned()
+            } else {
+                missing.join(", ")
+            },
+        );
+    }
+    Ok(())
+}
+
+fn print_interest(
+    book: &BookDb,
+    code: u32,
+    period: Period,
+    debit_rate: u32,
+    credit_rate: u32,
+) -> Result<(), CliError> {
+    let account = book
+        .list_accounts()?
+        .into_iter()
+        .find(|account| account.code == code)
+        .ok_or(StoreError::AccountNotFound(code))?;
+    let ledger = book.ledger(code, period)?;
+    let report = interest(&ledger, period, debit_rate, credit_rate).map_err(StoreError::from)?;
+
+    println!(
+        "דוח חישוב ריבית לחשבון {code} {} לתקופה {} עד {}",
+        account.name,
+        period.from(),
+        period.to()
+    );
+    println!(
+        "ריבית שנתית: חובה {}, זכות {}",
+        percent(debit_rate.into()),
+        percent(credit_rate.into())
+    );
+    println!("יתרת פתיחה: {}", balance_text(ledger.opening));
+    println!("מתאריך | ימים | יתרה");
+    for span in report.spans {
+        println!(
+            "{} | {} | {}",
+            span.from,
+            span.days,
+            balance_text(span.balance)
+        );
+    }
+    println!("ריבית חובה: {}", ils(report.debit));
+    println!("ריבית זכות: {}", ils(report.credit));
+    Ok(())
+}
+
+fn print_drafts(book: &BookDb, period: Period) -> Result<(), CliError> {
+    let mut entries = book.list_entries(period.from(), period.to())?;
+    entries.retain(|entry| entry.status == EntryStatus::Draft);
+
+    println!(
+        "דוח פקודות יומן בטיוטא לתקופה {} עד {}",
+        period.from(),
+        period.to()
+    );
+    println!("תאריך | אסמכתא | מספר | תיאור | חשבון | חובה | זכות");
+    let (mut debit_total, mut credit_total) = (0, 0);
+    for entry in &entries {
+        for line in &entry.lines {
+            let (debit, credit) = match line.side {
+                Side::Debit => {
+                    debit_total += line.amount;
+                    (ils(line.amount), String::new())
+                }
+                Side::Credit => {
+                    credit_total += line.amount;
+                    (String::new(), ils(line.amount))
+                }
+            };
+            println!(
+                "{} | {} | {} | {} | {} | {debit} | {credit}",
+                entry.date, entry.reference, entry.number, entry.description, line.account,
+            );
+        }
+    }
+    println!(
+        "סה\"כ פקודות: {} | חובה {} | זכות {}",
+        entries.len(),
+        ils(debit_total),
+        ils(credit_total)
+    );
     Ok(())
 }
