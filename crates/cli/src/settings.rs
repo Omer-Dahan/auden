@@ -4,8 +4,8 @@ use std::path::Path;
 
 use auden_core::money::format_agorot;
 use auden_store::{
-    BankAccount, BookDb, BusinessDb, ChequeSeries, CodeList, OptionScreen, SettingCode,
-    SettingList, StoreError,
+    BankAccount, BookDb, BusinessDb, ChequeSeries, CodeList, HomeLayout, HomePreset, HomeSection,
+    OptionScreen, SettingCode, SettingList, StoreError,
 };
 use clap::{Args, Subcommand, ValueEnum};
 
@@ -30,6 +30,9 @@ pub enum SettingsCommand {
         override_usage = "auden --book <מספר עסק> settings set [אפשרויות]"
     )]
     Set(SetArgs),
+    /// מסך הבית: כרטיסי הנתונים והפעולות המהירות
+    #[command(subcommand, help_template = HELP_TEMPLATE)]
+    Home(HomeCommand),
     /// רשימות קודים: מע"מ, סטטוס, כרטיס, דוחות, מאזן וקופה
     #[command(subcommand, help_template = HELP_TEMPLATE)]
     Code(CodeCommand),
@@ -51,6 +54,47 @@ pub enum SettingsCommand {
     /// חשבוניות ישראל, הזדהות ואיפוס: client-id, user-id
     #[command(subcommand, help_template = HELP_TEMPLATE)]
     IsraelInvoices(InvoicesCommand),
+}
+
+#[derive(Subcommand)]
+pub enum HomeCommand {
+    /// הצגת פריסת מסך הבית
+    #[command(help_template = OPTIONS_TEMPLATE)]
+    Show,
+    /// עדכון פריסת מסך הבית
+    #[command(help_template = OPTIONS_TEMPLATE)]
+    Set(HomeArgs),
+}
+
+#[derive(Args)]
+#[group(required = true, multiple = true)]
+pub struct HomeArgs {
+    /// פריסה מוכנה: accountant או business. שינויים נוספים חלים עליה
+    #[arg(long, value_name = "פריסה")]
+    preset: Option<PresetName>,
+    /// כרטיס בתבנית מזהה:on|off, ואפשר להוסיף :מקום
+    #[arg(long, value_name = "כרטיס")]
+    card: Vec<String>,
+    /// פעולה מהירה בתבנית מזהה:on|off, ואפשר להוסיף :מקום
+    #[arg(long, value_name = "פעולה")]
+    action: Vec<String>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum PresetName {
+    /// רואה חשבון
+    Accountant,
+    /// בעל עסק
+    Business,
+}
+
+impl From<PresetName> for HomePreset {
+    fn from(preset: PresetName) -> Self {
+        match preset {
+            PresetName::Accountant => Self::Accountant,
+            PresetName::Business => Self::Business,
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -263,6 +307,7 @@ pub fn run(command: SettingsCommand, db_path: &Path, business: &str) -> Result<(
             set(&book, args)?;
             show(&book)
         }
+        SettingsCommand::Home(command) => home(&book, command),
         SettingsCommand::Code(command) => codes(&book, command),
         SettingsCommand::SortCode(command) => sort_codes(&book, command),
         SettingsCommand::Doctype(command) => crate::doctype::run(command, db_path, business),
@@ -282,6 +327,59 @@ pub fn run(command: SettingsCommand, db_path: &Path, business: &str) -> Result<(
             }
         }
     }
+}
+
+fn home(book: &BookDb, command: HomeCommand) -> Result<(), CliError> {
+    if let HomeCommand::Set(args) = command {
+        let mut layout = match args.preset {
+            Some(preset) => HomeLayout::preset(preset.into()),
+            None => book.home_layout()?,
+        };
+        for (section, values) in [
+            (HomeSection::Card, &args.card),
+            (HomeSection::Action, &args.action),
+        ] {
+            let mut seen = Vec::new();
+            for text in values {
+                let (id, enabled, position) =
+                    parse_home_item(text).ok_or_else(|| CliError::HomeItem(text.clone()))?;
+                if seen.contains(&id) {
+                    return Err(StoreError::RepeatedHomeId(section, id.to_owned()).into());
+                }
+                seen.push(id);
+                layout.change(section, id, enabled, position)?;
+            }
+        }
+        book.save_home_layout(&layout)?;
+    }
+    let layout = book.home_layout()?;
+    for (title, items) in [
+        ("כרטיסים", &layout.cards),
+        ("פעולות מהירות", &layout.actions),
+    ] {
+        println!("{title}");
+        for (position, item) in (1..).zip(items) {
+            let state = if item.enabled { "on" } else { "off" };
+            println!("{position} | {} | {state}", item.id);
+        }
+    }
+    Ok(())
+}
+
+/// Reads `id:on|off[:position]`.
+fn parse_home_item(text: &str) -> Option<(&str, bool, Option<usize>)> {
+    let mut parts = text.split(':');
+    let id = parts.next()?;
+    let enabled = match parts.next()? {
+        "on" => true,
+        "off" => false,
+        _ => return None,
+    };
+    let position = match parts.next() {
+        Some(number) => Some(number.parse().ok()?),
+        None => None,
+    };
+    parts.next().is_none().then_some((id, enabled, position))
 }
 
 fn codes(book: &BookDb, command: CodeCommand) -> Result<(), CliError> {

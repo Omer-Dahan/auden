@@ -22,6 +22,7 @@ mod edit;
 mod exchange_rate;
 mod expense;
 mod export;
+mod home;
 mod identity;
 mod item;
 mod journal;
@@ -88,6 +89,7 @@ pub use document_type::DocumentType;
 pub use edit::{CellEdit, EditAuditRow, EditError, EntryEdit, ExpenseEdit, Signature};
 pub use expense::{ExpenseAccounts, ExpenseInvoice, SupplierBalance};
 pub use export::{Cell, ReportPeriod, ReportRow, ReportTable};
+pub use home::{HomeItem, HomeLayout, HomePreset, HomeSection};
 pub use identity::Channel;
 pub use identity::set_channel;
 pub use journal::{PostOutcome, Posted};
@@ -269,6 +271,12 @@ pub enum StoreError {
     ChequeSeriesNotFound,
     #[error("ערך לא תקין בהגדרה {0}")]
     InvalidOption(String),
+    #[error("{kind} לא מוכר: {id}. אפשר לבחור: {known}", kind = .0.label(), id = .1, known = .0.catalog().join(", "))]
+    UnknownHomeId(HomeSection, String),
+    #[error("{kind} מופיע יותר מפעם אחת: {id}", kind = .0.label(), id = .1)]
+    RepeatedHomeId(HomeSection, String),
+    #[error("מקום לא תקין בשביל {0}: {1} (בין 1 ל-{2})")]
+    HomePosition(String, usize, usize),
     #[error("לא נמצא קוד מיון {0}")]
     SortCodeNotFound(u32),
     #[error("קוד מיון {0} כבר משמש בפקודות יומן, לכן אפשר לשנות רק את שמו")]

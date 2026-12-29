@@ -75,3 +75,57 @@ fn settings_commands_reach_the_lists() {
     settings(&["israel-invoices", "reset"]);
     assert!(!settings(&["israel-invoices", "show"]).contains("abc"));
 }
+
+#[test]
+fn home_commands_save_a_preset_with_changes_and_refuse_unknown_ids() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path();
+    auden(
+        path,
+        &[
+            "business",
+            "add",
+            "--name",
+            "בנייה",
+            "--number",
+            BOOK,
+            "--type",
+            "חברה",
+        ],
+    );
+    let home = |args: &[&str]| {
+        let mut full = vec!["--book", BOOK, "settings", "home"];
+        full.extend_from_slice(args);
+        auden(path, &full)
+    };
+
+    assert!(home(&["show"]).contains("1 | open_collect | on"));
+    let saved = home(&[
+        "set",
+        "--preset",
+        "accountant",
+        "--card",
+        "cheques_due:on:1",
+        "--action",
+        "reports:off",
+    ]);
+    assert!(saved.contains("1 | cheques_due | on"));
+    assert!(saved.contains("3 | reports | off"));
+
+    for (value, message) in [
+        ("nothing:on", "כרטיס לא מוכר: nothing"),
+        ("overdue:maybe", "ערך לא תקין: overdue:maybe"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_auden"))
+            .arg("--db")
+            .arg(path.join("auden.db"))
+            .args(["--book", BOOK, "settings", "home", "set"])
+            .args(["--card", "overdue:on", "--card", value])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(message), "{error}");
+    }
+    assert_eq!(home(&["show"]), saved);
+}
