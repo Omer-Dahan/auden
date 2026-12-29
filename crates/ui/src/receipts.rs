@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use auden_core::aging::OpenEntry;
-use auden_core::customer::CardKind;
+use auden_core::customer::{CardKind, WithholdingRate};
 use auden_core::document::DocumentError;
 use auden_core::money::parse_agorot;
 use auden_core::print::Mark;
@@ -144,6 +144,8 @@ struct Loaded {
     /// Cards a receipt may be written for, ordered by name.
     customers: Vec<(i64, String)>,
     names: HashMap<i64, String>,
+    /// Withholding rate of every card.
+    rates: HashMap<i64, WithholdingRate>,
 }
 
 impl Loaded {
@@ -169,6 +171,10 @@ fn read(book: &BookDb) -> Result<Loaded, StoreError> {
         names: cards
             .iter()
             .map(|c| (c.id, c.customer.name.clone()))
+            .collect(),
+        rates: cards
+            .iter()
+            .map(|c| (c.id, c.customer.withholding))
             .collect(),
         customers: cards
             .into_iter()
@@ -209,6 +215,8 @@ struct Form {
     date: Entity<Field>,
     search: Entity<Field>,
     customer: Option<i64>,
+    /// Withholding rate of the chosen customer's card.
+    rate: WithholdingRate,
     payments: Vec<PayFields>,
     next_line: u64,
     /// The customer's open documents, each with the amount to close.
@@ -223,11 +231,19 @@ impl Form {
     fn available(&self, cx: &gpui::App) -> i64 {
         match &self.existing {
             Some(receipt) => receipt.unallocated,
-            None => self
-                .payments
-                .iter()
-                .filter_map(|p| p.text(cx).parse().ok())
-                .fold(0, |sum, p| sum.saturating_add(p.amount)),
+            None => {
+                let net = self
+                    .payments
+                    .iter()
+                    .filter_map(|p| p.text(cx).parse().ok())
+                    .fold(0_i64, |sum, p| sum.saturating_add(p.amount));
+                let typed = self
+                    .open
+                    .iter()
+                    .filter_map(|(_, field)| parse_agorot(field.read(cx).text()).ok())
+                    .fold(0_i64, i64::saturating_add);
+                self.rate.gross_of(net, typed).unwrap_or(net)
+            }
         }
     }
 
@@ -329,6 +345,7 @@ impl Receipts {
             date,
             search: new_field(false, cx),
             customer: None,
+            rate: WithholdingRate::default(),
             payments: Vec::new(),
             next_line: 0,
             open: Vec::new(),
@@ -380,6 +397,9 @@ impl Receipts {
             .collect();
         if let Some(form) = &mut self.form {
             form.customer = customer;
+            form.rate = customer
+                .and_then(|id| self.data.as_ref().ok()?.rates.get(&id).copied())
+                .unwrap_or_default();
             form.open = open;
             form.failed = failed;
         }

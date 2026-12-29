@@ -236,6 +236,14 @@ impl SupplierPayments {
             .and_then(|book| book.pay_supplier(&payment).map_err(|e| e.to_string()));
         match recorded {
             Ok(recorded) => {
+                let withheld = match recorded.withheld {
+                    0 => String::new(),
+                    withheld => format!(
+                        " · נוכה מס במקור {}, סכום הצ'ק {}",
+                        ltr(ils(withheld)),
+                        ltr(ils(payment.amount - withheld))
+                    ),
+                };
                 let invoices: Vec<String> = recorded
                     .closed
                     .iter()
@@ -243,7 +251,7 @@ impl SupplierPayments {
                     .collect();
                 self.clear(cx);
                 self.saved = Some(format!(
-                    "תשלום {} נקלט על חשבוניות הוצאה {}",
+                    "תשלום {} נקלט על חשבוניות הוצאה {}{withheld}",
                     ltr(recorded.number.to_string()),
                     invoices.join(", ")
                 ));

@@ -10,7 +10,7 @@ use auden_core::receipt::{Cheque, PaymentMethod, ReceiptError};
 use chrono::NaiveDate;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use crate::receipt::{conversion, receipt_entry};
+use crate::receipt::{conversion, read_withheld, receipt_entry};
 use crate::{BankAccount, BookDb, StoreError};
 
 /// What to correct. A field left as `None` stays as it is.
@@ -256,7 +256,10 @@ fn edit_receipt(
             params![receipt, no],
             |row| row.get(0),
         )?;
-        let total = others.checked_add(amount).ok_or(ReceiptError::Overflow)?;
+        let total = others
+            .checked_add(amount)
+            .and_then(|total| total.checked_add(read_withheld(conn, receipt).ok()?))
+            .ok_or(ReceiptError::Overflow)?;
         let allocated: i64 = conn.query_row(
             "SELECT COALESCE(SUM(amount), 0) FROM receipt_closing WHERE receipt_number = ?1",
             [receipt],

@@ -39,6 +39,7 @@ mod sales;
 mod settings;
 mod sort_code;
 mod user;
+mod withholding;
 
 use std::path::{Path, PathBuf};
 
@@ -91,6 +92,7 @@ pub use retainer::{RetainerCard, RetainerCharge};
 pub use sales::SalesBy;
 pub use settings::{BookProfile, PrintHeader};
 pub use user::{NewUser, Role, SecurityAuditRow, User};
+pub use withholding::{WithholdingAccounts, WithholdingLine, WithholdingSide};
 
 type Migrations = &'static [(u32, &'static str)];
 

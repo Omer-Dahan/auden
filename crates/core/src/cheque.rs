@@ -23,6 +23,8 @@ pub enum ChequeError {
     Details,
     #[error("סכום התשלום חייב להיות גדול מאפס")]
     NonPositivePayment,
+    #[error("אחרי ניכוי המס במקור לא נשאר סכום לכתוב בצ'ק")]
+    NothingToPay,
     #[error("אין לספק חשבוניות פתוחות עד תאריך התשלום")]
     NothingOpen,
     #[error(

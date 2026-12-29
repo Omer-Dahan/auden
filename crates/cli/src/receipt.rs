@@ -278,6 +278,9 @@ pub fn run(command: ReceiptCommand, db_path: &Path, business: &str) -> Result<()
                 format_agorot(receipt.total),
                 format_agorot(receipt.unallocated),
             );
+            if receipt.withheld > 0 {
+                println!("מס שנוכה במקור: {}", format_agorot(receipt.withheld));
+            }
         }
         ReceiptCommand::Cancel(args) => {
             // The parser lets only the one receipt type through.
@@ -300,7 +303,11 @@ pub fn run(command: ReceiptCommand, db_path: &Path, business: &str) -> Result<()
             }
             println!("מספר | תאריך | לקוח | אמצעי תשלום | סה\"כ | לא מוקצה");
             for receipt in receipts {
-                let payments: Vec<String> = receipt.content.payments.iter().map(describe).collect();
+                let mut payments: Vec<String> =
+                    receipt.content.payments.iter().map(describe).collect();
+                if receipt.withheld > 0 {
+                    payments.push(format!("ניכוי במקור: {}", format_agorot(receipt.withheld)));
+                }
                 println!(
                     "{} | {} | {} | {} | {} | {}{}",
                     receipt.number,

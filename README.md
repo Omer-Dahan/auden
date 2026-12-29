@@ -308,6 +308,7 @@ The product is built around one book per business. This is where it stands and w
 - Item cards, groups, prices and cost
 - Financial reports: ledger, trial balance, profit and loss, balance sheet, aging, balances, open and due documents, sales
 - VAT reports: month or year, comparative, cumulative balances
+- Withholding tax on customer receipts and supplier payments at the card rate, with a report for each side
 - Single-entry cash book, cash register, cheque due-date correction
 - Bank accounts, statement pages, CSV import, reconciliation
 - Supplier expense invoices, self invoice, import declaration
@@ -322,7 +323,6 @@ The product is built around one book per business. This is where it stands and w
 
 ### Not built yet
 
-- Reports from the scope still missing: withholding tax for customers and suppliers
 - Israel invoice allocation numbers (הזדהות and reset)
 - Exchange rates: intake and update
 - Initialization lists and company data: companies, periods, currencies, countries

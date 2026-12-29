@@ -12,7 +12,7 @@ use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::document::{self, Document};
-use crate::{AdminError, BookDb, Posted, StoreError, journal, register};
+use crate::{AdminError, BookDb, Posted, StoreError, journal, register, withholding};
 
 /// The receipt counter shares the table of the document counters.
 const COUNTER: &str = "receipt";
@@ -52,7 +52,10 @@ pub struct Allocation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Receipt {
     pub number: u32,
+    /// What the receipt settles: its payments and the tax withheld from them.
     pub total: i64,
+    /// Tax the customer withheld at the rate of their card.
+    pub withheld: i64,
     /// Not yet used to close any document.
     pub unallocated: i64,
     pub cancelled_on: Option<NaiveDate>,
@@ -110,7 +113,9 @@ impl BookDb {
         self.post_entry(&entry)
     }
 
-    /// Stores a receipt under the next number and closes the given documents with it. A book
+    /// Stores a receipt under the next number and closes the given documents with it. The
+    /// payments are the money that arrived; a card with a withholding rate adds the tax the
+    /// customer kept, so the receipt settles the amount before withholding. A book
     /// with a receivable account also gets the journal entry of the receipt.
     /// Any failure stores nothing and takes no number.
     pub fn add_receipt(
@@ -128,12 +133,20 @@ impl BookDb {
         allocations: &[Allocation],
         receipt_type: Option<u32>,
     ) -> Result<Receipt, StoreError> {
-        let total = content.total()?;
+        let net = content.total()?;
         let tx = self.write()?;
         let card = self.find_customer(content.customer)?;
         if card.customer.kind == CardKind::Supplier {
             return Err(DocumentError::NotACustomer(card.id).into());
         }
+        let expected = allocations
+            .iter()
+            .fold(0_i64, |sum, a| sum.saturating_add(a.amount));
+        let total = card
+            .customer
+            .withholding
+            .gross_of(net, expected)
+            .ok_or(ReceiptError::FullWithholding)?;
         let number: u32 = tx.query_row(
             "INSERT INTO document_counter (kind, last) VALUES (?1, 1) \
              ON CONFLICT (kind) DO UPDATE SET last = last + 1 RETURNING last",
@@ -152,6 +165,12 @@ impl BookDb {
             ],
         )?;
         insert_payments(&tx, number, &content.payments)?;
+        if total > net {
+            tx.execute(
+                "INSERT INTO receipt_withholding (receipt_number, amount) VALUES (?1, ?2)",
+                params![number, total - net],
+            )?;
+        }
         if let Some(code) = receipt_type {
             register::set_receipt_type(&tx, number, code)?;
         }
@@ -448,11 +467,18 @@ pub(crate) fn receipt_entry(
     receivable: u32,
 ) -> Result<JournalEntry, StoreError> {
     let accounts = read_payment_accounts(conn)?;
-    let payments = content
+    let mut payments = content
         .payments
         .iter()
         .map(|payment| Ok((accounts.of(payment.method)?, payment.amount)))
         .collect::<Result<Vec<_>, DocumentError>>()?;
+    let withheld = read_withheld(conn, number)?;
+    if withheld > 0 {
+        let account = withholding::read_accounts(conn)?
+            .receivable
+            .ok_or(DocumentError::MissingSetting("חשבון ניכוי במקור מלקוחות"))?;
+        payments.push((account, withheld));
+    }
     Ok(JournalEntry {
         date: content.date,
         reference: REFERENCE.to_owned(),
@@ -461,6 +487,15 @@ pub(crate) fn receipt_entry(
         status: EntryStatus::Open,
         lines: posting(receivable, &payments),
     })
+}
+
+pub(crate) fn read_withheld(conn: &Connection, number: u32) -> Result<i64, StoreError> {
+    let withheld = conn.query_row(
+        "SELECT COALESCE(SUM(amount), 0) FROM receipt_withholding WHERE receipt_number = ?1",
+        [number],
+        |row| row.get(0),
+    )?;
+    Ok(withheld)
 }
 
 fn insert_payments(conn: &Connection, number: u32, payments: &[Payment]) -> Result<(), StoreError> {
@@ -503,6 +538,7 @@ fn read_receipt(conn: &Connection, number: u32) -> Result<Receipt, StoreError> {
         )
         .optional()?
         .ok_or(StoreError::ReceiptNotFound(number))?;
+    receipt.withheld = read_withheld(conn, number)?;
     let mut statement = conn.prepare_cached(
         "SELECT method, amount, bank, branch, cheque_number, due_date FROM receipt_line \
          WHERE receipt_number = ?1 ORDER BY line_no",
@@ -533,6 +569,7 @@ fn receipt_from_row(row: &Row<'_>) -> rusqlite::Result<Receipt> {
     Ok(Receipt {
         number: row.get(0)?,
         total: row.get(4)?,
+        withheld: 0,
         // Money of a cancelled receipt closes nothing and is nobody's credit.
         unallocated: if cancelled_on.is_some() {
             0

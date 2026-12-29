@@ -22,7 +22,7 @@ use auden_core::sales::{Sale, by_customer, by_item, by_month, totals};
 use auden_core::search::TextFilter;
 use auden_core::statements::{Section, balance_sheet, profit_and_loss};
 use auden_core::vat::{Against, VatReport, compare_vat, vat_period, vat_report, vat_summary};
-use auden_store::{BookDb, BusinessDb, StoreError};
+use auden_store::{BookDb, BusinessDb, StoreError, WithholdingSide};
 use chrono::{Datelike, NaiveDate};
 use clap::{Args, Subcommand, ValueEnum};
 
@@ -207,6 +207,18 @@ pub enum ReportCommand {
         /// עד חודש 1-12, כולל
         #[arg(long, value_name = "חודש")]
         month: u32,
+    },
+    /// דוח ניכוי מס במקור מלקוחות או מספקים
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report withholding --side customers|suppliers --from <תאריך> --to <תאריך>"
+    )]
+    Withholding {
+        /// צד: customers (לקוחות), suppliers (ספקים)
+        #[arg(long, value_name = "צד", value_parser = ["customers", "suppliers"], hide_possible_values = true)]
+        side: String,
+        #[command(flatten)]
+        period: PeriodArgs,
     },
     /// דוח מכירות לפי חודש, לקוח או פריט
     #[command(
@@ -484,6 +496,15 @@ pub fn run(command: ReportCommand, db_path: &Path, business: &str) -> Result<(),
                 print_trial_balance(&book, period.period()?)
             }
         }
+        ReportCommand::Withholding { side, period } => {
+            let side = match side.as_str() {
+                "suppliers" => WithholdingSide::Suppliers,
+                // The parser allows only one other value.
+                _ => WithholdingSide::Customers,
+            };
+            print_withholding(&book, side, period.period()?)?;
+            Ok(())
+        }
         ReportCommand::Pnl(period) => print_profit_and_loss(&book, period.period()?),
         ReportCommand::Budget(args) => print_budget(&book, args.period()?),
         ReportCommand::BudgetComparative(args) => print_comparative_budget(&book, args.period()?),
@@ -688,6 +709,37 @@ fn print_opened_trial_balance(book: &BookDb, period: Period) -> Result<(), CliEr
         "סה\"כ תנועות: חובה {}, זכות {}",
         ils(report.totals.debit),
         ils(report.totals.credit)
+    );
+    Ok(())
+}
+
+fn print_withholding(book: &BookDb, side: WithholdingSide, period: Period) -> Result<(), CliError> {
+    let lines = book.withholding_report(side, period.from(), period.to())?;
+    let (title, party) = match side {
+        WithholdingSide::Customers => ("ניכוי מס במקור מלקוחות", "לקוח"),
+        WithholdingSide::Suppliers => ("ניכוי מס במקור מספקים", "ספק"),
+    };
+    println!("{title} לתקופה {} עד {}", period.from(), period.to());
+    println!("{party} | ת\"ז/ח.פ | תשלומים | סכום לפני ניכוי | נוכה | שולם");
+    let (mut gross, mut withheld) = (0, 0);
+    for line in &lines {
+        println!(
+            "{} | {} | {} | {} | {} | {}",
+            line.name,
+            line.tax_id.as_deref().unwrap_or("-"),
+            line.payments,
+            format_agorot(line.gross),
+            format_agorot(line.withheld),
+            format_agorot(line.gross - line.withheld),
+        );
+        gross += line.gross;
+        withheld += line.withheld;
+    }
+    println!(
+        "סה\"כ לפני ניכוי {}, נוכה {}, שולם {}",
+        format_agorot(gross),
+        format_agorot(withheld),
+        format_agorot(gross - withheld),
     );
     Ok(())
 }

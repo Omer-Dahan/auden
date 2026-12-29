@@ -13,7 +13,7 @@ use chrono::NaiveDate;
 use rusqlite::{Connection, Row, params};
 
 use crate::receipt::conversion;
-use crate::{BookDb, StoreError, document, journal};
+use crate::{BookDb, StoreError, document, journal, withholding};
 
 /// Which cheque a correction is about. The fields left as `None` match any cheque.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -47,7 +47,8 @@ pub struct SupplierPayment {
     /// Card number of the supplier.
     pub supplier: i64,
     pub date: NaiveDate,
-    /// In agorot.
+    /// What the payment settles on the invoices, in agorot. The cheque is written for this less
+    /// the tax withheld at the rate of the supplier's card.
     pub amount: i64,
     pub bank: u32,
     pub branch: u32,
@@ -59,6 +60,8 @@ pub struct SupplierPayment {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordedPayment {
     pub number: u32,
+    /// Tax withheld from the supplier, in agorot.
+    pub withheld: i64,
     /// Expense invoice numbers with the amount paid on each.
     pub closed: Vec<(u32, i64)>,
 }
@@ -185,6 +188,20 @@ impl BookDb {
             .bank
             .ok_or(DocumentError::MissingSetting("חשבון בנק"))?;
 
+        let withheld = card.customer.withholding.withheld_from(payment.amount);
+        let net = payment.amount - withheld;
+        if net == 0 {
+            return Err(ChequeError::NothingToPay.into());
+        }
+        let withholding_account = if withheld > 0 {
+            let account = withholding::read_accounts(&tx)?
+                .payable
+                .ok_or(DocumentError::MissingSetting("חשבון ניכוי במקור מספקים"))?;
+            Some(account)
+        } else {
+            None
+        };
+
         tx.execute(
             "INSERT INTO issued_cheque (bank, branch, number, payee, amount, due_date) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -193,18 +210,19 @@ impl BookDb {
                 payment.branch,
                 cheque_number,
                 card.customer.name,
-                payment.amount,
+                net,
                 payment.due.to_string(),
             ],
         )?;
         let number: u32 = tx.query_row(
-            "INSERT INTO supplier_payment (supplier, date, amount, cheque) \
-             VALUES (?1, ?2, ?3, ?4) RETURNING number",
+            "INSERT INTO supplier_payment (supplier, date, amount, cheque, withheld) \
+             VALUES (?1, ?2, ?3, ?4, ?5) RETURNING number",
             params![
                 payment.supplier,
                 payment.date.to_string(),
                 payment.amount,
                 tx.last_insert_rowid(),
+                withheld,
             ],
             |row| row.get(0),
         )?;
@@ -214,12 +232,19 @@ impl BookDb {
                 params![invoice, amount, number],
             )?;
         }
-        let line = |account, side| JournalLine {
+        let line = |account, side, amount| JournalLine {
             project: None,
             account,
             side,
-            amount: payment.amount,
+            amount,
         };
+        let mut lines = vec![
+            line(payable, Side::Debit, payment.amount),
+            line(bank, Side::Credit, net),
+        ];
+        if let Some(account) = withholding_account {
+            lines.push(line(account, Side::Credit, withheld));
+        }
         let entry = JournalEntry {
             date: payment.date,
             reference: PAYMENT.to_owned(),
@@ -229,13 +254,17 @@ impl BookDb {
                 card.customer.name, payment.cheque_number
             ),
             status: EntryStatus::Open,
-            lines: vec![line(payable, Side::Debit), line(bank, Side::Credit)],
+            lines,
         };
         entry.validate()?;
         document::require_free(&tx, &entry)?;
         journal::insert(&tx, &entry)?;
         tx.commit()?;
-        Ok(RecordedPayment { number, closed })
+        Ok(RecordedPayment {
+            number,
+            withheld,
+            closed,
+        })
     }
 
     /// Marks a cheque as active, bounced or cancelled. Its journal entry is not touched.

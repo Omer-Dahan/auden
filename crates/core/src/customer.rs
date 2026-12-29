@@ -107,6 +107,29 @@ impl WithholdingRate {
     pub fn hundredths(self) -> u16 {
         self.0
     }
+
+    /// The tax withheld from a payment of `gross` agorot, VAT included, rounded half up.
+    pub fn withheld_from(self, gross: i64) -> i64 {
+        let full = i128::from(Self::MAX);
+        let withheld = (i128::from(gross) * i128::from(self.0) + full / 2) / full;
+        // Never more than `gross`, since the rate is at most 100%.
+        withheld as i64
+    }
+
+    /// The payment before withholding, when `net` is what actually arrived. Rounding can leave
+    /// two amounts an agora apart with the same net, so `expected` (what the payment is meant to
+    /// close) wins when it fits. `None` when the rate leaves nothing to arrive.
+    pub fn gross_of(self, net: i64, expected: i64) -> Option<i64> {
+        if expected >= net && expected - self.withheld_from(expected) == net {
+            return Some(expected);
+        }
+        let kept = i128::from(Self::MAX - self.0);
+        if kept == 0 {
+            return None;
+        }
+        let gross = (i128::from(net) * i128::from(Self::MAX) + kept / 2) / kept;
+        i64::try_from(gross).ok()
+    }
 }
 
 impl FromStr for WithholdingRate {

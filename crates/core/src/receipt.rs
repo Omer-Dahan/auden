@@ -17,6 +17,8 @@ pub enum ReceiptError {
     ChequeDetails,
     #[error("סכום הקבלה גדול מדי")]
     Overflow,
+    #[error("בכרטיס הלקוח ניכוי במקור של 100%, לכן לא ניתן לקבל ממנו תשלום")]
+    FullWithholding,
     #[error("אפשר לסגור בקבלה רק חשבונית מס או חשבונית עסקה, לא {0}")]
     NotClosable(&'static str),
     #[error("המסמך {0} מספר {1} שייך ללקוח אחר")]

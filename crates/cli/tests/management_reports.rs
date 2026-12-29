@@ -101,7 +101,11 @@ fn small_book(book: &BookDb) {
     .unwrap();
 
     let customer = book
-        .add_customer(&card("דנה", CardKind::Customer, None))
+        // No rate, so the receipt below settles exactly its cheque.
+        .add_customer(&Customer {
+            withholding: WithholdingRate::default(),
+            ..card("דנה", CardKind::Customer, None)
+        })
         .unwrap();
     let supplier = book
         .add_customer(&card("ספק", CardKind::Supplier, Some(NUMBER)))

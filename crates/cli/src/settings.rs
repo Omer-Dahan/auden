@@ -49,6 +49,12 @@ pub struct SetArgs {
     /// דוא"ל להדפסה
     #[arg(long, value_name = "דואל")]
     print_email: Option<String>,
+    /// קוד חשבון לניכוי מס במקור מלקוחות
+    #[arg(long, value_name = "קוד")]
+    withholding_receivable: Option<u32>,
+    /// קוד חשבון לניכוי מס במקור מספקים
+    #[arg(long, value_name = "קוד")]
+    withholding_payable: Option<u32>,
 }
 
 pub fn run(command: SettingsCommand, db_path: &Path, business: &str) -> Result<(), CliError> {
@@ -81,6 +87,10 @@ fn set(book: &BookDb, args: SetArgs) -> Result<(), CliError> {
             *field = value;
         }
     }
+    let mut withholding = book.withholding_accounts()?;
+    withholding.receivable = args.withholding_receivable.or(withholding.receivable);
+    withholding.payable = args.withholding_payable.or(withholding.payable);
+    book.save_withholding_accounts(&withholding)?;
     book.save_settings_and_profile(&settings, &profile)?;
     book.record_settings_change(&crate::doc::user(), "settings set")?;
     Ok(())
@@ -99,5 +109,12 @@ fn show(book: &BookDb) -> Result<(), CliError> {
     println!("כתובת: {}", header.address);
     println!("טלפון: {}", header.phone);
     println!("דוא\"ל: {}", header.email);
+    let withholding = book.withholding_accounts()?;
+    let code = |account: Option<u32>| account.map_or("-".to_owned(), |code| code.to_string());
+    println!(
+        "חשבון ניכוי במקור מלקוחות: {}",
+        code(withholding.receivable)
+    );
+    println!("חשבון ניכוי במקור מספקים: {}", code(withholding.payable));
     Ok(())
 }
