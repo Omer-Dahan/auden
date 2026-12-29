@@ -18,7 +18,7 @@ const QUANTITY_SCALE: i64 = 1_000;
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum DocumentError {
     #[error(
-        "סוג מסמך לא מוכר: {0} (אפשרי: חשבונית מס, חשבונית מס/קבלה, חשבון עסקה, תעודת משלוח, תעודת החזרה, הצעת מחיר, הזמנה)"
+        "סוג מסמך לא מוכר: {0} (אפשרי: חשבונית מס, חשבונית מס/קבלה, חשבון עסקה, תעודת משלוח, תעודת החזרה, הצעת מחיר, הזמנה, חשבונית מפנקס, תעודת יציאה מהמלאי, תעודת כניסה למלאי)"
     )]
     UnknownKind(String),
     #[error("תעודת החזרה חייבת להפנות לתעודת משלוח")]
@@ -37,6 +37,14 @@ pub enum DocumentError {
     SourcePosted,
     #[error("תעודת החזרה אינה יכולה להירשם ביומן")]
     ReturnCannotPost,
+    #[error("{0} אינה מסמך כספי ואינה יכולה להירשם ביומן")]
+    StockNoteCannotPost(&'static str),
+    #[error("מספר חשבונית מפנקס חייב להיות גדול מאפס")]
+    PadNumberZero,
+    #[error("חשבונית מפנקס מספר {0} כבר נקלטה")]
+    PadNumberTaken(u32),
+    #[error("אי אפשר להעתיק {0}")]
+    NotCopyable(&'static str),
     #[error("שם סוג המסמך הוא שדה חובה")]
     EmptyTypeName,
     #[error("יש לבחור לקוח")]
@@ -76,10 +84,14 @@ pub enum DocumentKind {
     Return,
     Quote,
     Order,
+    /// An invoice written by hand in a pad, recorded under the pad's number.
+    PadInvoice,
+    StockOut,
+    StockIn,
 }
 
 impl DocumentKind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 10] = [
         Self::TaxInvoice,
         Self::InvoiceReceipt,
         Self::DeliveryNote,
@@ -87,7 +99,15 @@ impl DocumentKind {
         Self::Quote,
         Self::Order,
         Self::Proforma,
+        Self::PadInvoice,
+        Self::StockOut,
+        Self::StockIn,
     ];
+
+    /// Records goods moving out of or into stock, and asks for no money.
+    pub fn is_stock_note(self) -> bool {
+        matches!(self, Self::StockOut | Self::StockIn)
+    }
 
     /// Quotes and orders turn into invoices.
     pub fn converts_to(self, target: Self) -> bool {
@@ -105,6 +125,9 @@ impl DocumentKind {
             Self::Return => "return",
             Self::Quote => "quote",
             Self::Order => "order",
+            Self::PadInvoice => "pad-invoice",
+            Self::StockOut => "stock-out",
+            Self::StockIn => "stock-in",
         }
     }
 
@@ -117,13 +140,19 @@ impl DocumentKind {
             Self::Return => "תעודת החזרה",
             Self::Quote => "הצעת מחיר",
             Self::Order => "הזמנה",
+            Self::PadInvoice => "חשבונית מפנקס",
+            Self::StockOut => "תעודת יציאה מהמלאי",
+            Self::StockIn => "תעודת כניסה למלאי",
         }
     }
 
-    /// The default of a new book: only tax invoices are accounting documents. Each book may
+    /// The default of a new book: only invoices are accounting documents. Each book may
     /// change it in its document type settings.
     pub fn posts_to_journal(self) -> bool {
-        matches!(self, Self::TaxInvoice | Self::InvoiceReceipt)
+        matches!(
+            self,
+            Self::TaxInvoice | Self::InvoiceReceipt | Self::PadInvoice
+        )
     }
 }
 

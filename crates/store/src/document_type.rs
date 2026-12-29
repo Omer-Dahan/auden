@@ -42,6 +42,9 @@ impl BookDb {
         if settings.kind == DocumentKind::Return && settings.posts_to_journal {
             return Err(DocumentError::ReturnCannotPost.into());
         }
+        if settings.kind.is_stock_note() && settings.posts_to_journal {
+            return Err(DocumentError::StockNoteCannotPost(settings.kind.label()).into());
+        }
         self.connection().execute(
             "UPDATE document_type SET name = ?1, sort_code = ?2, posts = ?3 WHERE kind = ?4",
             params![

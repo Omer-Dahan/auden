@@ -109,7 +109,7 @@ impl BookDb {
 
         let mut statement = tx.prepare(
             "SELECT id FROM document WHERE number IS NOT NULL AND posted = 1 \
-             AND kind NOT IN ('quote', 'order') AND date BETWEEN ?1 AND ?2",
+             AND kind NOT IN ('quote', 'order', 'stock-out', 'stock-in') AND date BETWEEN ?1 AND ?2",
         )?;
         let ids = statement
             .query_map(range.clone(), |row| row.get(0))?
@@ -130,7 +130,7 @@ impl BookDb {
         let mut statement = tx.prepare(
             "SELECT c.number, c.date, c.amount, c.vat, c.document_id FROM credit_note c \
              JOIN document d ON d.id = c.document_id \
-             WHERE d.kind NOT IN ('quote', 'order') AND c.date BETWEEN ?1 AND ?2",
+             WHERE d.kind NOT IN ('quote', 'order', 'stock-out', 'stock-in') AND c.date BETWEEN ?1 AND ?2",
         )?;
         let notes = statement
             .query_map(range, |row| {
@@ -172,7 +172,7 @@ impl BookDb {
         // journal does.
         let mut statement = tx.prepare(
             "SELECT d.id FROM document_cancellation x JOIN document d ON d.id = x.document_id \
-             WHERE d.posted = 1 AND d.kind NOT IN ('quote', 'order') AND x.date BETWEEN ?1 AND ?2",
+             WHERE d.posted = 1 AND d.kind NOT IN ('quote', 'order', 'stock-out', 'stock-in') AND x.date BETWEEN ?1 AND ?2",
         )?;
         let ids = statement
             .query_map(

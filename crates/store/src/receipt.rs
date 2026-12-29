@@ -69,9 +69,12 @@ pub struct OpenDocument {
     pub balance: i64,
 }
 
-/// A tax invoice and a proforma ask for money. An invoice-receipt is paid when issued.
+/// A tax invoice, on paper too, and a proforma ask for money. An invoice-receipt is paid when issued.
 fn is_closable(kind: DocumentKind) -> bool {
-    matches!(kind, DocumentKind::TaxInvoice | DocumentKind::Proforma)
+    matches!(
+        kind,
+        DocumentKind::TaxInvoice | DocumentKind::PadInvoice | DocumentKind::Proforma
+    )
 }
 
 impl BookDb {

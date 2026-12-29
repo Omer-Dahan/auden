@@ -8,6 +8,7 @@ use auden_core::document::{
 };
 use auden_core::journal::parse_date;
 use auden_core::money::{format_agorot, parse_agorot};
+use auden_core::search::TextFilter;
 use auden_store::{Allocation, BookDb, BusinessDb, CloseSource, CreditScope, Document, StoreError};
 use chrono::NaiveDate;
 use clap::{Args, Subcommand};
@@ -61,6 +62,93 @@ pub enum DocCommand {
         /// תאריך החשבונית (YYYY-MM-DD), ברירת המחדל היום
         #[arg(long, value_name = "תאריך")]
         date: Option<String>,
+    },
+    /// הפקת מסמכים מרוכזת: המרת כמה הצעות מחיר או הזמנות פתוחות
+    #[command(
+        help_template = SHOW_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> doc batch <סוג> <מספר>... --to <סוג יעד>"
+    )]
+    Batch {
+        /// סוג מסמכי המקור: quote או order
+        #[arg(value_name = "סוג")]
+        kind: String,
+        /// מספרי מסמכי המקור
+        #[arg(value_name = "מספר", required = true)]
+        numbers: Vec<u32>,
+        /// סוג היעד: invoice או invoice-receipt
+        #[arg(long, value_name = "סוג יעד")]
+        to: String,
+        /// תאריך (YYYY-MM-DD), ברירת המחדל היום
+        #[arg(long, value_name = "תאריך")]
+        date: Option<String>,
+    },
+    /// העתקת מסמך, למספר חדש או לטיוטה
+    #[command(
+        help_template = SHOW_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> doc copy <סוג> <מספר> [--draft]"
+    )]
+    Copy {
+        /// סוג המסמך
+        #[arg(value_name = "סוג")]
+        kind: String,
+        /// מספר המסמך
+        #[arg(value_name = "מספר")]
+        number: u32,
+        /// תאריך ההעתק (YYYY-MM-DD), ברירת המחדל היום
+        #[arg(long, value_name = "תאריך")]
+        date: Option<String>,
+        /// שמירה כטיוטה בלי מספר
+        #[arg(long)]
+        draft: bool,
+    },
+    /// הפקת טיוטה
+    #[command(
+        help_template = SHOW_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> doc issue <מזהה טיוטה>"
+    )]
+    Issue {
+        /// מזהה הטיוטה
+        #[arg(value_name = "מזהה")]
+        id: i64,
+    },
+    /// עדכון הערה למסמך שהופק
+    #[command(
+        help_template = SHOW_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> doc note <סוג> <מספר> <הערה>"
+    )]
+    Note {
+        /// סוג המסמך
+        #[arg(value_name = "סוג")]
+        kind: String,
+        /// מספר המסמך
+        #[arg(value_name = "מספר")]
+        number: u32,
+        /// ההערה החדשה
+        #[arg(value_name = "הערה")]
+        note: String,
+    },
+    /// דוח מסמכים לפי לקוח, אסמכתא וסכום
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> doc report --from <תאריך> --to <תאריך> \
+                          [--customer <שם>] [--ref <מספר>] [--amount <סכום>]"
+    )]
+    Report {
+        /// מתאריך (YYYY-MM-DD)
+        #[arg(long, value_name = "תאריך")]
+        from: String,
+        /// עד תאריך (YYYY-MM-DD)
+        #[arg(long, value_name = "תאריך")]
+        to: String,
+        /// חלק משם הלקוח
+        #[arg(long, value_name = "שם")]
+        customer: Option<String>,
+        /// חלק ממספר המסמך
+        #[arg(long = "ref", value_name = "מספר")]
+        reference: Option<String>,
+        /// הסכום המדויק כולל מע"מ, בשקלים
+        #[arg(long, value_name = "סכום")]
+        amount: Option<String>,
     },
     /// חשבונית זיכוי, גם לביטול מסמך (זיכוי מלוא היתרה)
     #[command(
@@ -208,7 +296,7 @@ impl ClosingArgs {
 
 #[derive(Args)]
 pub struct AddArgs {
-    /// סוג: invoice, invoice-receipt, proforma, delivery, return, quote, order או השם בעברית
+    /// סוג: invoice, invoice-receipt, proforma, delivery, return, quote, order, pad-invoice, stock-out, stock-in או השם בעברית
     #[arg(long = "type", value_name = "סוג")]
     kind: String,
     /// תאריך (YYYY-MM-DD)
@@ -226,6 +314,9 @@ pub struct AddArgs {
     /// מספר תעודת המשלוח שאליה מפנה תעודת החזרה
     #[arg(long, value_name = "מספר")]
     against: Option<u32>,
+    /// מספר החשבונית בפנקס, לסוג pad-invoice
+    #[arg(long, value_name = "מספר", conflicts_with = "against")]
+    pad_number: Option<u32>,
     /// קוד פרויקט לכל שורות המסמך
     #[arg(long, value_name = "קוד")]
     project: Option<u32>,
@@ -321,10 +412,15 @@ pub fn run(command: DocCommand, db_path: &Path, business: &str) -> Result<(), Cl
             if let Some(code) = args.project {
                 book.require_active_project(code)?;
             }
+            let pad_number = args.pad_number;
             let content = args.into_content()?;
-            let document = match against {
-                Some(delivery) => book.add_return(&content, delivery)?,
-                None => book.add_issued(&content)?,
+            let document = match (against, pad_number) {
+                (Some(delivery), _) => book.add_return(&content, delivery)?,
+                (None, Some(number)) if content.kind == DocumentKind::PadInvoice => {
+                    book.add_pad_invoice(&content, number)?
+                }
+                (None, Some(_)) => return Err(CliError::PadNumber),
+                (None, None) => book.add_issued(&content)?,
             };
             print_issued(&book, &document)?;
         }
@@ -337,6 +433,53 @@ pub fn run(command: DocCommand, db_path: &Path, business: &str) -> Result<(), Cl
             let date = date_or_today(date)?;
             let document = book.convert_document(kind.parse()?, number, to.parse()?, date)?;
             print_issued(&book, &document)?;
+        }
+        DocCommand::Batch {
+            kind,
+            numbers,
+            to,
+            date,
+        } => {
+            let kind: DocumentKind = kind.parse()?;
+            let sources: Vec<_> = numbers.into_iter().map(|number| (kind, number)).collect();
+            let date = date_or_today(date)?;
+            for document in book.convert_documents(&sources, to.parse()?, date)? {
+                print_issued(&book, &document)?;
+            }
+        }
+        DocCommand::Copy {
+            kind,
+            number,
+            date,
+            draft,
+        } => {
+            let date = date_or_today(date)?;
+            let document = book.copy_document(kind.parse()?, number, date, !draft)?;
+            if draft {
+                println!("נשמרה טיוטה, מזהה {}", document.id);
+            } else {
+                print_issued(&book, &document)?;
+            }
+        }
+        DocCommand::Issue { id } => print_issued(&book, &book.issue_document(id)?)?,
+        DocCommand::Note { kind, number, note } => {
+            let kind: DocumentKind = kind.parse()?;
+            book.update_document_note(kind, number, &note, &user())?;
+            println!("עודכנה ההערה: {} מספר {number}", kind.label());
+        }
+        DocCommand::Report {
+            from,
+            to,
+            customer,
+            reference,
+            amount,
+        } => {
+            let filter = TextFilter {
+                reference,
+                description: customer,
+                amount: amount.as_deref().map(parse_agorot).transpose()?,
+            };
+            report(&book, parse_date(&from)?, parse_date(&to)?, &filter)?;
         }
         DocCommand::FromPayment { kind, number, date } => {
             if kind != "receipt" && kind != "קבלה" {
@@ -516,6 +659,33 @@ fn credit(book: &BookDb, original: &[String], amount: i64, date: &str) -> Result
         kind.label(),
         format_agorot(note.amount),
     );
+    Ok(())
+}
+
+fn report(
+    book: &BookDb,
+    from: NaiveDate,
+    to: NaiveDate,
+    filter: &TextFilter,
+) -> Result<(), CliError> {
+    let rows = book.documents_report(from, to, filter)?;
+    println!("דוח מסמכים לתקופה {from} עד {to}");
+    if rows.is_empty() {
+        println!("לא נמצאו מסמכים");
+        return Ok(());
+    }
+    println!("תאריך | סוג | אסמכתא | לקוח | סה\"כ");
+    for row in rows {
+        println!(
+            "{} | {} | {} | {} | {}{}",
+            row.date,
+            book.document_type(row.kind)?.name,
+            row.number,
+            row.customer,
+            format_agorot(row.total),
+            if row.cancelled { " | מבוטל" } else { "" },
+        );
+    }
     Ok(())
 }
 

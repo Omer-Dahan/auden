@@ -72,7 +72,7 @@ pub use credit_note::{CreditNote, CreditScope};
 pub use customer::CustomerCard;
 pub use deposit::{BankAccount, Deposit, DepositLine, ReceiptLineRef};
 pub use doc_admin::{AdminError, AuditAction, AuditRow, CloseSource};
-pub use document::{BookSettings, Document, ImportedDocument, ImportedEntry};
+pub use document::{BookSettings, Document, DocumentReportRow, ImportedDocument, ImportedEntry};
 pub use document_type::DocumentType;
 pub use edit::{CellEdit, EditAuditRow, EditError, EntryEdit, ExpenseEdit, Signature};
 pub use expense::{ExpenseAccounts, ExpenseInvoice, SupplierBalance};

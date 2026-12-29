@@ -20,7 +20,7 @@ impl BookDb {
 
         let mut statement = tx.prepare(
             "SELECT id FROM document WHERE number IS NOT NULL AND posted = 1 \
-             AND kind NOT IN ('quote', 'order') AND date BETWEEN ?1 AND ?2 \
+             AND kind NOT IN ('quote', 'order', 'stock-out', 'stock-in') AND date BETWEEN ?1 AND ?2 \
              ORDER BY date, kind, number",
         )?;
         let ids = statement
@@ -42,7 +42,7 @@ impl BookDb {
         let mut statement = tx.prepare(
             "SELECT c.number, c.date, c.amount, c.vat, c.document_id FROM credit_note c \
              JOIN document d ON d.id = c.document_id \
-             WHERE d.kind NOT IN ('quote', 'order') AND c.date BETWEEN ?1 AND ?2 \
+             WHERE d.kind NOT IN ('quote', 'order', 'stock-out', 'stock-in') AND c.date BETWEEN ?1 AND ?2 \
              ORDER BY c.date, c.number",
         )?;
         let notes = statement
@@ -83,7 +83,7 @@ impl BookDb {
         // A cancelled document is taken back in the period it was cancelled in.
         let mut statement = tx.prepare(
             "SELECT d.id FROM document_cancellation x JOIN document d ON d.id = x.document_id \
-             WHERE d.posted = 1 AND d.kind NOT IN ('quote', 'order') AND x.date BETWEEN ?1 AND ?2 \
+             WHERE d.posted = 1 AND d.kind NOT IN ('quote', 'order', 'stock-out', 'stock-in') AND x.date BETWEEN ?1 AND ?2 \
              ORDER BY x.date, d.kind, d.number",
         )?;
         let ids = statement

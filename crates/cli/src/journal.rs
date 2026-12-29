@@ -129,6 +129,8 @@ impl PostArgs {
 
 #[derive(Debug, thiserror::Error)]
 pub enum CliError {
+    #[error("אפשר לציין --pad-number רק לסוג pad-invoice")]
+    PadNumber,
     #[error("שגיאת קובץ: {0}")]
     Io(#[from] std::io::Error),
     #[error("שורת פקודה לא תקינה: {0} (בתבנית חשבון:סכום, ואפשר להוסיף :קוד פרויקט)")]

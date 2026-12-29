@@ -8,6 +8,7 @@ use auden_core::document::{
     posting,
 };
 use auden_core::journal::{EntryStatus, JournalEntry, JournalError, parse_date};
+use auden_core::search::TextFilter;
 use chrono::NaiveDate;
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
@@ -15,8 +16,10 @@ use std::ops::RangeInclusive;
 
 use crate::{AdminError, BookDb, StoreError, document_type, journal, project};
 
-const SELECT: &str = "SELECT id, kind, number, date, customer, notes, vat_rate, subtotal, vat, \
-                      total, due_date, \
+const SELECT: &str = "SELECT id, kind, number, date, customer, \
+                      COALESCE((SELECT note FROM document_note WHERE document_id = document.id \
+                       ORDER BY document_note.id DESC LIMIT 1), notes), \
+                      vat_rate, subtotal, vat, total, due_date, \
                       COALESCE((SELECT SUM(amount) FROM credit_note WHERE document_id = document.id), 0), \
                       posted, \
                       (SELECT kind FROM document s WHERE s.id = document.source_id), \
@@ -73,6 +76,18 @@ impl Document {
     pub fn is_cancelled(&self) -> bool {
         self.cancelled_on.is_some() || (self.credited > 0 && self.credited >= self.totals.total)
     }
+}
+
+/// A row of the documents report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentReportRow {
+    pub date: NaiveDate,
+    pub kind: DocumentKind,
+    pub number: u32,
+    pub customer: String,
+    /// VAT included, in agorot.
+    pub total: i64,
+    pub cancelled: bool,
 }
 
 /// A row of the imported documents report.
@@ -378,10 +393,39 @@ impl BookDb {
         target: DocumentKind,
         date: NaiveDate,
     ) -> Result<Document, StoreError> {
+        let tx = self.write()?;
+        let document = self.convert(&tx, (kind, number), target, date)?;
+        tx.commit()?;
+        Ok(document)
+    }
+
+    /// Batch issuing: converts each of the open quotes and orders to `target`, in the given
+    /// order. All of them are issued or none.
+    pub fn convert_documents(
+        &self,
+        sources: &[(DocumentKind, u32)],
+        target: DocumentKind,
+        date: NaiveDate,
+    ) -> Result<Vec<Document>, StoreError> {
+        let tx = self.write()?;
+        let documents = sources
+            .iter()
+            .map(|&source| self.convert(&tx, source, target, date))
+            .collect::<Result<Vec<_>, _>>()?;
+        tx.commit()?;
+        Ok(documents)
+    }
+
+    fn convert(
+        &self,
+        conn: &Connection,
+        (kind, number): (DocumentKind, u32),
+        target: DocumentKind,
+        date: NaiveDate,
+    ) -> Result<Document, StoreError> {
         if !kind.converts_to(target) {
             return Err(DocumentError::NotConvertible(kind.label(), target.label()).into());
         }
-        let tx = self.write()?;
         let source = self.find_document(kind, number)?;
         if source.cancelled_on.is_some() {
             return Err(AdminError::Cancelled.into());
@@ -401,11 +445,125 @@ impl BookDb {
             due: None,
             ..source.content
         };
+        let id = self.insert_draft(conn, &content)?;
+        link(conn, id, source.id)?;
+        self.issue(conn, id, Pricing::BookRate)
+    }
+
+    /// Records an invoice that was written by hand, under the number it has in the pad.
+    pub fn add_pad_invoice(
+        &self,
+        content: &DocumentContent,
+        number: u32,
+    ) -> Result<Document, StoreError> {
+        if number == 0 {
+            return Err(DocumentError::PadNumberZero.into());
+        }
+        let content = DocumentContent {
+            kind: DocumentKind::PadInvoice,
+            ..content.clone()
+        };
+        let tx = self.write()?;
         let id = self.insert_draft(&tx, &content)?;
-        link(&tx, id, source.id)?;
-        let document = self.issue(&tx, id, Pricing::BookRate)?;
+        let document = self.issue_numbered(&tx, id, Pricing::BookRate, Some(number))?;
         tx.commit()?;
         Ok(document)
+    }
+
+    /// Copies an issued document to a new one dated `date`, at the current VAT rate. With
+    /// `issue` it takes the next number, otherwise it stays a draft. The copy is not linked to
+    /// the original.
+    pub fn copy_document(
+        &self,
+        kind: DocumentKind,
+        number: u32,
+        date: NaiveDate,
+        issue: bool,
+    ) -> Result<Document, StoreError> {
+        // A return needs a delivery note and a pad invoice a number from the pad.
+        if matches!(kind, DocumentKind::Return | DocumentKind::PadInvoice) {
+            return Err(DocumentError::NotCopyable(kind.label()).into());
+        }
+        let tx = self.write()?;
+        let source = self.find_document(kind, number)?;
+        let content = DocumentContent {
+            date,
+            due: None,
+            ..source.content
+        };
+        let id = self.insert_draft(&tx, &content)?;
+        let document = if issue {
+            self.issue(&tx, id, Pricing::BookRate)?
+        } else {
+            read_document(&tx, id)?
+        };
+        tx.commit()?;
+        Ok(document)
+    }
+
+    /// Changes the note of an issued document. Earlier notes are kept, with who replaced them.
+    pub fn update_document_note(
+        &self,
+        kind: DocumentKind,
+        number: u32,
+        note: &str,
+        user: &str,
+    ) -> Result<Document, StoreError> {
+        if user.trim().is_empty() {
+            return Err(AdminError::EmptyUser.into());
+        }
+        let tx = self.write()?;
+        let id = self.find_document(kind, number)?.id;
+        tx.execute(
+            "INSERT INTO document_note (document_id, at, user, note) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                id,
+                chrono::Local::now().to_rfc3339(),
+                user.trim(),
+                note.trim()
+            ],
+        )?;
+        let document = read_document(&tx, id)?;
+        tx.commit()?;
+        Ok(document)
+    }
+
+    /// The documents report: issued documents of every type dated within the period, both ends
+    /// included, oldest first. The filter's reference is part of the document number and its
+    /// description is part of the customer's name.
+    pub fn documents_report(
+        &self,
+        from: NaiveDate,
+        to: NaiveDate,
+        filter: &TextFilter,
+    ) -> Result<Vec<DocumentReportRow>, StoreError> {
+        if from > to {
+            return Err(JournalError::InvalidPeriod { from, to }.into());
+        }
+        let mut statement = self.connection().prepare(
+            "SELECT id FROM document WHERE number IS NOT NULL AND date BETWEEN ?1 AND ?2 \
+             ORDER BY date, id",
+        )?;
+        let ids = statement
+            .query_map(params![from.to_string(), to.to_string()], |row| row.get(0))?
+            .collect::<Result<Vec<i64>, _>>()?;
+        let mut rows = Vec::new();
+        for id in ids {
+            let document = self.document(id)?;
+            let number = document.number.unwrap_or_default();
+            let customer = self.find_customer(document.content.customer)?.customer.name;
+            if filter.matches(&number.to_string(), &customer, document.totals.total) {
+                rows.push(DocumentReportRow {
+                    date: document.content.date,
+                    kind: document.content.kind,
+                    number,
+                    customer,
+                    total: document.totals.total,
+                    cancelled: document.is_cancelled(),
+                });
+            }
+        }
+        Ok(rows)
     }
 
     pub fn document(&self, id: i64) -> Result<Document, StoreError> {
@@ -516,6 +674,17 @@ impl BookDb {
         id: i64,
         pricing: Pricing,
     ) -> Result<Document, StoreError> {
+        self.issue_numbered(conn, id, pricing, None)
+    }
+
+    /// `pad_number` is the number of a pad invoice, which the book does not choose.
+    fn issue_numbered(
+        &self,
+        conn: &Connection,
+        id: i64,
+        pricing: Pricing,
+        pad_number: Option<u32>,
+    ) -> Result<Document, StoreError> {
         require_draft(conn, id)?;
         let draft = read_document(conn, id)?;
         let content = draft.content;
@@ -532,12 +701,7 @@ impl BookDb {
                 totals = content.totals(rate)?;
             }
         }
-        let number: u32 = conn.query_row(
-            "INSERT INTO document_counter (kind, last) VALUES (?1, 1) \
-             ON CONFLICT (kind) DO UPDATE SET last = last + 1 RETURNING last",
-            [content.kind.code()],
-            |row| row.get(0),
-        )?;
+        let number = take_number(conn, content.kind, pad_number)?;
         let posts = document_type::read(conn, content.kind)?.posts_to_journal;
         if posts {
             record(conn, &content, number, totals)?;
@@ -563,6 +727,36 @@ impl BookDb {
         )?;
         read_document(conn, id)
     }
+}
+
+/// The next number of the type, or the number written in the pad.
+fn take_number(
+    conn: &Connection,
+    kind: DocumentKind,
+    pad_number: Option<u32>,
+) -> Result<u32, StoreError> {
+    let Some(number) = pad_number else {
+        return Ok(conn.query_row(
+            "INSERT INTO document_counter (kind, last) VALUES (?1, 1) \
+             ON CONFLICT (kind) DO UPDATE SET last = last + 1 RETURNING last",
+            [kind.code()],
+            |row| row.get(0),
+        )?);
+    };
+    let taken: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM document WHERE kind = ?1 AND number = ?2)",
+        params![kind.code(), number],
+        |row| row.get(0),
+    )?;
+    if taken {
+        return Err(DocumentError::PadNumberTaken(number).into());
+    }
+    conn.execute(
+        "INSERT INTO document_counter (kind, last) VALUES (?1, ?2) \
+         ON CONFLICT (kind) DO UPDATE SET last = MAX(last, ?2)",
+        params![kind.code(), number],
+    )?;
+    Ok(number)
 }
 
 fn link(conn: &Connection, id: i64, source: i64) -> Result<(), StoreError> {
