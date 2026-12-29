@@ -3,9 +3,15 @@
 use std::path::Path;
 
 use auden_core::money::format_agorot;
-use auden_store::{BookDb, BusinessDb, StoreError};
-use clap::{Args, Subcommand};
+use auden_store::{
+    BankAccount, BookDb, BusinessDb, ChequeSeries, CodeList, OptionScreen, SettingCode,
+    SettingList, StoreError,
+};
+use clap::{Args, Subcommand, ValueEnum};
 
+use crate::HELP_TEMPLATE;
+use crate::account::SortCodeArgs;
+use crate::doctype::DocTypeCommand;
 use crate::journal::CliError;
 
 const OPTIONS_TEMPLATE: &str = "{about}\n\nשימוש: {usage}\n\nאפשרויות:\n{options}";
@@ -24,6 +30,197 @@ pub enum SettingsCommand {
         override_usage = "auden --book <מספר עסק> settings set [אפשרויות]"
     )]
     Set(SetArgs),
+    /// רשימות קודים: מע"מ, סטטוס, כרטיס, דוחות, מאזן וקופה
+    #[command(subcommand, help_template = HELP_TEMPLATE)]
+    Code(CodeCommand),
+    /// קודי מיון
+    #[command(subcommand, help_template = HELP_TEMPLATE)]
+    SortCode(SortCodeCommand),
+    /// הגדרות סוגי המסמכים
+    #[command(subcommand, help_template = HELP_TEMPLATE)]
+    Doctype(DocTypeCommand),
+    /// מספרי שיקים לפי חשבון בנק
+    #[command(subcommand, help_template = HELP_TEMPLATE)]
+    Cheques(ChequesCommand),
+    /// הגדרות הדפסה וסריקה: paper, copies, scan-folder
+    #[command(subcommand, help_template = HELP_TEMPLATE)]
+    Print(OptionCommand),
+    /// דוא"ל וחתימה דיגיטלית: sender, smtp-host, smtp-port, smtp-user, certificate
+    #[command(subcommand, help_template = HELP_TEMPLATE)]
+    Mail(OptionCommand),
+    /// חשבוניות ישראל, הזדהות ואיפוס: client-id, user-id
+    #[command(subcommand, help_template = HELP_TEMPLATE)]
+    IsraelInvoices(InvoicesCommand),
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum ListName {
+    /// קודי מע"מ
+    VatCode,
+    /// קודי סטטוס עסק
+    BusinessStatus,
+    /// קודי סוג כרטיס
+    CardType,
+    /// קבוצות לדוחות הכספיים
+    ReportGroup,
+    /// סעיפים לדוחות הכספיים
+    ReportSection,
+    /// סווגי מאזן
+    BalanceClass,
+    /// סוגי קבלה
+    ReceiptType,
+    /// סוגי הפקדה
+    DepositType,
+    /// קודי בנק
+    Bank,
+    /// סוגי תקבול
+    PaymentType,
+}
+
+impl From<ListName> for SettingList {
+    fn from(list: ListName) -> Self {
+        match list {
+            ListName::VatCode => Self::VatCode,
+            ListName::BusinessStatus => Self::BusinessStatus,
+            ListName::CardType => Self::CardType,
+            ListName::ReportGroup => Self::ReportGroup,
+            ListName::ReportSection => Self::ReportSection,
+            ListName::BalanceClass => Self::BalanceClass,
+            ListName::ReceiptType => Self::Register(CodeList::ReceiptType),
+            ListName::DepositType => Self::Register(CodeList::DepositType),
+            ListName::Bank => Self::Register(CodeList::Bank),
+            ListName::PaymentType => Self::Register(CodeList::PaymentType),
+        }
+    }
+}
+
+#[derive(Args)]
+pub struct CodeArgs {
+    /// רשימה
+    #[arg(value_name = "רשימה")]
+    list: ListName,
+    /// מספר הקוד
+    #[arg(value_name = "קוד")]
+    code: u32,
+    /// שם
+    #[arg(value_name = "שם")]
+    name: String,
+    /// קבוצה, בסעיפים לדוחות בלבד
+    #[arg(long, value_name = "קוד")]
+    group: Option<u32>,
+}
+
+impl CodeArgs {
+    fn split(self) -> (SettingList, SettingCode) {
+        let row = SettingCode {
+            code: self.code,
+            name: self.name,
+            group: self.group,
+        };
+        (self.list.into(), row)
+    }
+}
+
+#[derive(Subcommand)]
+pub enum CodeCommand {
+    /// הוספת קוד
+    #[command(help_template = OPTIONS_TEMPLATE)]
+    Add(CodeArgs),
+    /// עדכון קוד קיים
+    #[command(help_template = OPTIONS_TEMPLATE)]
+    Update(CodeArgs),
+    /// הצגת רשימה
+    #[command(help_template = OPTIONS_TEMPLATE)]
+    List {
+        /// רשימה
+        #[arg(value_name = "רשימה")]
+        list: ListName,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum SortCodeCommand {
+    /// הוספת קוד מיון
+    #[command(help_template = OPTIONS_TEMPLATE)]
+    Add(SortCodeArgs),
+    /// עדכון קוד מיון קיים
+    #[command(help_template = OPTIONS_TEMPLATE)]
+    Update(SortCodeArgs),
+    /// רשימת קודי המיון
+    #[command(help_template = OPTIONS_TEMPLATE)]
+    List,
+}
+
+#[derive(Args)]
+pub struct ChequeArgs {
+    /// קוד בנק
+    #[arg(long, value_name = "בנק")]
+    bank: u32,
+    /// סניף
+    #[arg(long, value_name = "סניף")]
+    branch: u32,
+    /// מספר חשבון
+    #[arg(long, value_name = "חשבון")]
+    account: u32,
+    /// מספר השיק הבא
+    #[arg(long, value_name = "מספר")]
+    next: u32,
+}
+
+impl From<ChequeArgs> for ChequeSeries {
+    fn from(args: ChequeArgs) -> Self {
+        Self {
+            account: BankAccount {
+                bank: args.bank,
+                branch: args.branch,
+                number: args.account,
+            },
+            next: args.next,
+        }
+    }
+}
+
+#[derive(Subcommand)]
+pub enum ChequesCommand {
+    /// הגדרת מספר שיק לחשבון בנק
+    #[command(help_template = OPTIONS_TEMPLATE)]
+    Add(ChequeArgs),
+    /// עדכון מספר השיק הבא
+    #[command(help_template = OPTIONS_TEMPLATE)]
+    Update(ChequeArgs),
+    /// רשימת מספרי השיקים
+    #[command(help_template = OPTIONS_TEMPLATE)]
+    List,
+}
+
+#[derive(Args)]
+pub struct OptionArgs {
+    /// הגדרה וערכה, לדוגמה copies=2
+    #[arg(value_name = "הגדרה=ערך", required = true)]
+    values: Vec<String>,
+}
+
+#[derive(Subcommand)]
+pub enum OptionCommand {
+    /// עדכון הגדרות
+    #[command(help_template = OPTIONS_TEMPLATE)]
+    Set(OptionArgs),
+    /// הצגת ההגדרות
+    #[command(help_template = OPTIONS_TEMPLATE)]
+    Show,
+}
+
+#[derive(Subcommand)]
+pub enum InvoicesCommand {
+    /// עדכון פרטי ההזדהות
+    #[command(help_template = OPTIONS_TEMPLATE)]
+    Set(OptionArgs),
+    /// הצגת פרטי ההזדהות
+    #[command(help_template = OPTIONS_TEMPLATE)]
+    Show,
+    /// איפוס פרטי ההזדהות
+    #[command(help_template = OPTIONS_TEMPLATE)]
+    Reset,
 }
 
 #[derive(Args)]
@@ -60,10 +257,140 @@ pub struct SetArgs {
 pub fn run(command: SettingsCommand, db_path: &Path, business: &str) -> Result<(), CliError> {
     let number = business.parse().map_err(StoreError::from)?;
     let book = BusinessDb::open(db_path)?.open_book(&number)?;
-    if let SettingsCommand::Set(args) = command {
-        set(&book, args)?;
+    match command {
+        SettingsCommand::Show => show(&book),
+        SettingsCommand::Set(args) => {
+            set(&book, args)?;
+            show(&book)
+        }
+        SettingsCommand::Code(command) => codes(&book, command),
+        SettingsCommand::SortCode(command) => sort_codes(&book, command),
+        SettingsCommand::Doctype(command) => crate::doctype::run(command, db_path, business),
+        SettingsCommand::Cheques(command) => cheques(&book, command),
+        SettingsCommand::Print(command) => options(&book, OptionScreen::Print, command),
+        SettingsCommand::Mail(command) => options(&book, OptionScreen::Mail, command),
+        SettingsCommand::IsraelInvoices(command) => {
+            let screen = OptionScreen::IsraelInvoices;
+            match command {
+                InvoicesCommand::Set(args) => options(&book, screen, OptionCommand::Set(args)),
+                InvoicesCommand::Show => options(&book, screen, OptionCommand::Show),
+                InvoicesCommand::Reset => {
+                    book.reset_options(screen)?;
+                    record(&book, "israel invoices reset")?;
+                    println!("פרטי ההזדהות אופסו");
+                    Ok(())
+                }
+            }
+        }
     }
-    show(&book)
+}
+
+fn record(book: &BookDb, subject: &str) -> Result<(), StoreError> {
+    book.record_settings_change(&crate::doc::user(), subject)
+}
+
+fn codes(book: &BookDb, command: CodeCommand) -> Result<(), CliError> {
+    match command {
+        CodeCommand::Add(args) => {
+            let (list, row) = args.split();
+            book.add_setting_code(list, &row)?;
+            record(book, "code add")?;
+            println!("קוד {} נוסף", row.code);
+        }
+        CodeCommand::Update(args) => {
+            let (list, row) = args.split();
+            book.update_setting_code(list, &row)?;
+            record(book, "code update")?;
+            println!("קוד {} עודכן", row.code);
+        }
+        CodeCommand::List { list } => {
+            let list = SettingList::from(list);
+            println!("{}", list.label());
+            for row in book.setting_codes(list)? {
+                let group = row
+                    .group
+                    .map_or_else(String::new, |code| format!(" | קבוצה {code}"));
+                println!("{} | {}{group}", row.code, row.name);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn sort_codes(book: &BookDb, command: SortCodeCommand) -> Result<(), CliError> {
+    match command {
+        SortCodeCommand::Add(args) => {
+            let row = args
+                .into_sort_code(book.vat_rate()?)
+                .map_err(StoreError::from)?;
+            book.add_sort_code(&row)?;
+            record(book, "sort code add")?;
+            println!("קוד המיון {} נוסף", row.code);
+        }
+        SortCodeCommand::Update(args) => {
+            let row = args
+                .into_sort_code(book.vat_rate()?)
+                .map_err(StoreError::from)?;
+            book.update_sort_code(&row)?;
+            record(book, "sort code update")?;
+            println!("קוד המיון {} עודכן", row.code);
+        }
+        SortCodeCommand::List => {
+            for row in book.list_sort_codes()? {
+                println!(
+                    "{} | {} | {} | {}%",
+                    row.code,
+                    row.name,
+                    row.class.label(),
+                    format_agorot(row.vat_rate.into())
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn cheques(book: &BookDb, command: ChequesCommand) -> Result<(), CliError> {
+    match command {
+        ChequesCommand::Add(args) => {
+            book.add_cheque_series(args.into())?;
+            record(book, "cheque number add")?;
+            println!("מספר השיק נשמר");
+        }
+        ChequesCommand::Update(args) => {
+            book.update_cheque_series(args.into())?;
+            record(book, "cheque number update")?;
+            println!("מספר השיק עודכן");
+        }
+        ChequesCommand::List => {
+            println!("בנק | סניף | חשבון | השיק הבא");
+            for row in book.cheque_series()? {
+                let account = row.account;
+                println!(
+                    "{} | {} | {} | {}",
+                    account.bank, account.branch, account.number, row.next
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn options(book: &BookDb, screen: OptionScreen, command: OptionCommand) -> Result<(), CliError> {
+    if let OptionCommand::Set(args) = command {
+        let values: Vec<_> = args
+            .values
+            .iter()
+            .map(|text| text.split_once('=').unwrap_or((text, "")))
+            .collect();
+        book.save_options(screen, &values)?;
+        record(book, "options set")?;
+    }
+    for &(key, label) in screen.keys() {
+        let value = book.option(screen, key)?;
+        println!("{key} ({label}): {}", value.as_deref().unwrap_or("-"));
+    }
+    Ok(())
 }
 
 fn set(book: &BookDb, args: SetArgs) -> Result<(), CliError> {

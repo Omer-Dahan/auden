@@ -36,7 +36,7 @@ pub enum AccountCommand {
 pub struct SortCodeArgs {
     /// קוד מיון
     #[arg(long, value_name = "קוד")]
-    code: u32,
+    pub(crate) code: u32,
     /// שם
     #[arg(long, value_name = "שם")]
     name: String,
@@ -49,7 +49,7 @@ pub struct SortCodeArgs {
 }
 
 impl SortCodeArgs {
-    fn into_sort_code(self, book_rate: u32) -> Result<SortCode, VatError> {
+    pub(crate) fn into_sort_code(self, book_rate: u32) -> Result<SortCode, VatError> {
         let class: VatClass = self.class.parse()?;
         let vat_rate = match &self.rate {
             // Two decimal places of a percent are exactly basis points.

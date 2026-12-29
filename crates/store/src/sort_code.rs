@@ -26,6 +26,39 @@ impl BookDb {
         Ok(())
     }
 
+    /// Replaces the sort code of this number. Reports read the class and the rate from here, so
+    /// once journal lines depend on them only the name may change.
+    pub fn update_sort_code(&self, sort_code: &SortCode) -> Result<(), StoreError> {
+        sort_code.validate()?;
+        let tx = self.write()?;
+        let current = self
+            .list_sort_codes()?
+            .into_iter()
+            .find(|row| row.code == sort_code.code)
+            .ok_or(StoreError::SortCodeNotFound(sort_code.code))?;
+        if (current.class, current.vat_rate) != (sort_code.class, sort_code.vat_rate)
+            && tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM journal_line l \
+                 JOIN account a ON a.code = l.account WHERE a.sort_code = ?1)",
+                [sort_code.code],
+                |row| row.get(0),
+            )?
+        {
+            return Err(StoreError::SortCodeInUse(sort_code.code));
+        }
+        tx.execute(
+            "UPDATE sort_code SET name = ?2, vat_class = ?3, vat_rate = ?4 WHERE code = ?1",
+            params![
+                sort_code.code,
+                sort_code.name.trim(),
+                sort_code.class.code(),
+                sort_code.vat_rate,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// All sort codes, ordered by number.
     pub fn list_sort_codes(&self) -> Result<Vec<SortCode>, StoreError> {
         let mut statement = self

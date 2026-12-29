@@ -36,6 +36,7 @@ mod receipt;
 mod register;
 mod retainer;
 mod sales;
+mod setting_list;
 mod settings;
 mod sort_code;
 mod user;
@@ -90,6 +91,7 @@ pub use receipt::{Allocation, OpenDocument, PaymentAccounts, Receipt};
 pub use register::{CodeList, Donor, RegisterCode};
 pub use retainer::{RetainerCard, RetainerCharge};
 pub use sales::SalesBy;
+pub use setting_list::{ChequeSeries, OptionScreen, SettingCode, SettingList};
 pub use settings::{BookProfile, PrintHeader};
 pub use user::{NewUser, Role, SecurityAuditRow, User};
 pub use withholding::{WithholdingAccounts, WithholdingLine, WithholdingSide};
@@ -214,6 +216,20 @@ pub enum StoreError {
     CodeNotFound(&'static str, u32),
     #[error("קוד חייב להיות מספר חיובי ושמו אינו יכול להיות ריק")]
     InvalidCode,
+    #[error("בטבלת {0} כבר קיים קוד {1}")]
+    DuplicateCode(&'static str, u32),
+    #[error("סעיף לדוחות חייב להשתייך לקבוצה, ורק סעיף משתייך לקבוצה")]
+    SectionGroup,
+    #[error("לחשבון הבנק כבר הוגדר מספר שיק")]
+    DuplicateChequeSeries,
+    #[error("לחשבון הבנק לא הוגדר מספר שיק")]
+    ChequeSeriesNotFound,
+    #[error("ערך לא תקין בהגדרה {0}")]
+    InvalidOption(String),
+    #[error("לא נמצא קוד מיון {0}")]
+    SortCodeNotFound(u32),
+    #[error("קוד מיון {0} כבר משמש בפקודות יומן, לכן אפשר לשנות רק את שמו")]
+    SortCodeInUse(u32),
     #[error("סוג קבלה {0} משמש בקבלות, לכן אי אפשר למחוק אותו")]
     CodeInUse(u32),
     #[error("לא נמצאה הפקדה מספר {0}")]
