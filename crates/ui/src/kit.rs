@@ -453,6 +453,7 @@ pub fn card() -> Div {
         .bg(th::surface())
         .border_1()
         .border_color(th::line())
+        .shadow(th::lift())
         .flex()
         .flex_col()
         .gap(px(th::S_12))
@@ -524,10 +525,11 @@ impl Setting {
     }
     pub fn card(self, control: impl IntoElement) -> Div {
         self.end(control)
-            .rounded(px(th::R_CTL))
+            .rounded(px(th::R_POP))
             .bg(th::surface())
             .border_1()
             .border_color(th::line())
+            .shadow(th::lift())
     }
     pub fn link(
         self,
@@ -577,7 +579,7 @@ pub enum Variant {
 /// The box every button shares.
 fn frame_button(id: impl Into<ElementId>, label: SharedString) -> Stateful<Div> {
     tabbable(ring_border(div().id(id)))
-        .h(px(36.))
+        .h(px(th::CTL_H))
         .px(px(18.))
         .flex()
         .flex_none()
@@ -699,7 +701,7 @@ pub fn tabs(
             let active = i == selected;
             let f = on_select.clone();
             tabbable(ring_border(div().id((id, i))))
-                .h(px(36.))
+                .h(px(th::CTL_H))
                 .px(px(th::S_12))
                 .flex()
                 .flex_col()
@@ -883,7 +885,7 @@ fn menu(
             .bg(th::overlay())
             .border_1()
             .border_color(th::line_strong())
-            .shadow_lg()
+            .shadow(th::float())
             .flex()
             .flex_col()
             .gap(px(2.))
@@ -899,7 +901,7 @@ fn menu(
         } else {
             Anchor::TopRight
         };
-        let hang = div().absolute().top(px(36.));
+        let hang = div().absolute().top(px(th::CTL_H));
         let hang = if is_rtl() {
             hang.left(px(0.))
         } else {
@@ -1043,39 +1045,27 @@ pub fn hero(i: Icon, tone: Tone, title: SharedString, sub: SharedString) -> Div 
         )
 }
 
-/// A state in a word with its mark. The mark differs by shape too, so it reads without color.
+/// A state as a dot and a word. What waits (open) is a ring, the rest are filled; late is also
+/// bold, so no state is told by color alone.
 pub fn status(text: SharedString, tone: Tone) -> Div {
-    let mark = match tone {
-        Tone::Neutral => div()
-            .size(px(16.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .size(px(8.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(th::subtle()),
-            )
-            .into_any_element(),
-        _ => icon(tone_icon(tone), 16., tone_color(tone)).into_any_element(),
+    let dot = div().size(px(th::S_8)).flex_none().rounded_full();
+    let dot = match tone {
+        Tone::Accent => dot.border_2().border_color(th::signal()),
+        Tone::Neutral => dot.bg(th::subtle()),
+        _ => dot.bg(tone_color(tone)),
+    };
+    let word = div().text_size(px(th::FS_14)).child(text);
+    let word = match tone {
+        Tone::Bad => word.text_color(th::danger()).font_weight(FontWeight::BOLD),
+        Tone::Neutral => word.text_color(th::muted()),
+        _ => word.text_color(th::ink()),
     };
     row()
         .flex_none()
         .items_center()
         .gap(px(6.))
-        .child(mark)
-        .child(
-            div()
-                .text_size(px(th::FS_14))
-                .text_color(if tone == Tone::Bad {
-                    th::danger()
-                } else {
-                    th::ink()
-                })
-                .child(text),
-        )
+        .child(dot)
+        .child(word)
 }
 
 /// Inline message strip. Append its button with `.child(...)`.
@@ -1103,10 +1093,8 @@ pub fn banner(tone: Tone, title: SharedString, body: Option<SharedString>) -> Di
 
 /// Nothing to list: what will appear here, and why it is empty.
 pub fn empty_state(i: Icon, title: SharedString, body: SharedString) -> Div {
-    div()
+    card()
         .py(px(th::S_24))
-        .flex()
-        .flex_col()
         .items_center()
         .gap(px(th::S_4))
         .child(div().pb(px(th::S_8)).child(icon(i, 28., th::subtle())))
@@ -1126,22 +1114,8 @@ pub fn empty(text: SharedString) -> Div {
 // ---------------------------------------------------------------- table
 
 /// Table in its own card. `widths[i]` = flex weight of column i. Columns mirror in RTL; an empty
-/// last header is the actions column and hugs the end side.
+/// last header is the actions column and hugs the end side. The row under the pointer is tinted.
 pub fn table(headers: Vec<SharedString>, widths: &[f32], rows: Vec<Vec<AnyElement>>) -> Div {
-    build_table(headers, widths, rows, false)
-}
-
-/// `table` whose row under the pointer is tinted.
-pub fn hover_table(headers: Vec<SharedString>, widths: &[f32], rows: Vec<Vec<AnyElement>>) -> Div {
-    build_table(headers, widths, rows, true)
-}
-
-fn build_table(
-    headers: Vec<SharedString>,
-    widths: &[f32],
-    rows: Vec<Vec<AnyElement>>,
-    hover: bool,
-) -> Div {
     let actions = headers
         .last()
         .is_some_and(|h| h.is_empty())
@@ -1183,7 +1157,7 @@ fn build_table(
             .py(px(6.))
             .items_center()
             .when(n > 0, |d| d.border_t_1().border_color(th::line()))
-            .when(hover, |d| d.hover(|s| s.bg(th::surface_hover())))
+            .hover(|s| s.bg(th::surface_hover()))
             .children(cells.into_iter().enumerate().map(|(i, c)| {
                 // A long name ends in "…" inside its column; the actions are never cut.
                 if Some(i) == actions {
@@ -1306,7 +1280,7 @@ pub fn toasts(list: &[Toast]) -> Option<Div> {
             .bg(th::overlay())
             .border_1()
             .border_color(th::line_strong())
-            .shadow_lg()
+            .shadow(th::float())
             .child(icon(tone_icon(toast.tone), 20., tone_color(toast.tone)))
             .child(para(toast.text.clone()).min_w(px(0.)).text_color(th::ink()))
             // One animation over the toast's whole life: 180 ms in (fade + rise), hold, 260 ms out.
@@ -1364,7 +1338,7 @@ pub fn dialog(d: &Dialog, ok: &FocusHandle, cancel: &FocusHandle) -> Div {
     } else {
         Variant::Primary
     };
-    let veil = gpui::black();
+    let veil = th::veil();
     div()
         .absolute()
         .inset_0()
@@ -1377,7 +1351,7 @@ pub fn dialog(d: &Dialog, ok: &FocusHandle, cancel: &FocusHandle) -> Div {
         .child(div().absolute().inset_0().bg(veil).with_animation(
             "dlg-veil",
             Animation::new(Duration::from_millis(160)),
-            |el, d| el.opacity(d * 0.45),
+            |el, d| el.opacity(d),
         ))
         .child(enter(
             "dlg-card",
@@ -1388,7 +1362,7 @@ pub fn dialog(d: &Dialog, ok: &FocusHandle, cancel: &FocusHandle) -> Div {
                 .bg(th::overlay())
                 .border_1()
                 .border_color(th::line_strong())
-                .shadow_lg()
+                .shadow(th::float())
                 .overflow_hidden()
                 .flex()
                 .flex_col()
@@ -1453,8 +1427,9 @@ pub fn form_dialog(
     on_escape: impl Fn(&mut App) + 'static,
 ) -> Div {
     let rows = rows.into_iter().enumerate().map(|(i, r)| {
+        // Tight enough that a field of full height still makes a row of `DIALOG_ROW_H`.
         r.min_h(px(th::DIALOG_ROW_H))
-            .py(px(th::S_4))
+            .py(px(3.))
             .when(i > 0, |d| d.border_t_1().border_color(th::line()))
     });
     let title = row()
@@ -1505,7 +1480,7 @@ pub fn form_dialog(
         .bg(th::overlay())
         .border_1()
         .border_color(th::line_strong())
-        .shadow_lg()
+        .shadow(th::float())
         .child(title)
         .children(failed.map(|e| div().p(px(th::S_12)).child(banner(Tone::Bad, e, None))))
         .child(
@@ -1524,6 +1499,6 @@ pub fn form_dialog(
         .flex()
         .items_center()
         .justify_center()
-        .child(div().absolute().inset_0().bg(gpui::black()).opacity(0.45))
+        .child(div().absolute().inset_0().bg(th::veil()))
         .child(enter((id, 0usize), card, 180, 8.))
 }

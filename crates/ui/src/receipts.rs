@@ -616,7 +616,7 @@ impl Receipts {
         };
         let title = kit::col()
             .child(ltr(number.to_string()))
-            .children(cancelled.then(|| kit::small(t("מבוטלת")).text_color(th::danger())));
+            .children(cancelled.then(|| kit::status(t("מבוטלת"), Tone::Neutral)));
         // One visible action, the harmless one; the rest are behind "…".
         let actions = self.book.clone().map(|book| {
             let source = PrintSource::Receipt(number);

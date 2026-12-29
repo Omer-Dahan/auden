@@ -219,6 +219,11 @@ pub fn pressed() -> Vec<BoxShadow> {
     }]
 }
 
+/// The dimmed page behind a dialog.
+pub fn veil() -> Hsla {
+    alpha(0x000000, 0.45)
+}
+
 /// Equal-width digits, so amounts line up down a column.
 pub fn tabular() -> FontFeatures {
     FontFeatures(Arc::new(vec![("tnum".to_owned(), 1)]))
@@ -245,6 +250,8 @@ pub const ROW_H: f32 = 48.;
 pub const TABLE_HEAD_H: f32 = 36.;
 /// Rows of a form dialog: dense enough that the longest form fits a 600 px high window.
 pub const DIALOG_ROW_H: f32 = 42.;
+/// Height of every button and text box.
+pub const CTL_H: f32 = 36.;
 /// Buttons, text boxes, rows.
 pub const R_CTL: f32 = 6.;
 /// Cards, menus, dialogs, toasts.

@@ -440,8 +440,8 @@ impl Customers {
                 kit::row()
                     .items_center()
                     // Only the card's own corners, so the separators stay straight.
-                    .when(n == 0, |d| d.rounded_t(px(th::R_CTL)))
-                    .when(n == last, |d| d.rounded_b(px(th::R_CTL)))
+                    .when(n == 0, |d| d.rounded_t(px(th::R_POP)))
+                    .when(n == last, |d| d.rounded_b(px(th::R_POP)))
                     .hover(|s| s.bg(th::surface_hover()))
                     .child(
                         kit::tabbable(kit::ring_border(div().id(("card", id as u64))))

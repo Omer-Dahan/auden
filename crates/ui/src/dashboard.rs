@@ -13,7 +13,7 @@ use auden_core::sales;
 use auden_core::vat::vat_period;
 use auden_store::{BookDb, BusinessDb, Document};
 use chrono::{Datelike, NaiveDate};
-use gpui::{AnyElement, App, ClickEvent, Div, FontWeight, Hsla, Window, div, prelude::*, px};
+use gpui::{AnyElement, App, ClickEvent, Div, FontWeight, Window, div, prelude::*, px};
 
 use crate::documents::{self, day, ils};
 use crate::kit::{self, Icon, Tone, Variant, ltr, t};
@@ -86,12 +86,12 @@ impl State {
         }
     }
 
-    fn color(self) -> Hsla {
+    fn tone(self) -> Tone {
         match self {
-            State::Open => th::signal(),
-            State::Late => th::danger(),
-            State::Paid => th::ok(),
-            State::Issued | State::Cancelled => th::muted(),
+            State::Open => Tone::Accent,
+            State::Late => Tone::Bad,
+            State::Paid => Tone::Ok,
+            State::Issued | State::Cancelled => Tone::Neutral,
         }
     }
 }
@@ -317,7 +317,6 @@ fn kpi_card(kpi: Kpi) -> Div {
         .flex_grow(1.)
         .flex_basis(px(180.))
         .gap(px(th::S_4))
-        .shadow(th::lift())
         .child(head)
         .child(
             kit::fill(div())
@@ -328,20 +327,6 @@ fn kpi_card(kpi: Kpi) -> Div {
                 .child(ltr(kpi.figure)),
         )
         .child(kit::fill(kit::small(t(&kpi.sub))).text_color(quiet))
-}
-
-fn state_mark(state: State) -> Div {
-    kit::row()
-        .items_center()
-        .gap(px(th::S_8))
-        .child(
-            div()
-                .size(px(8.))
-                .flex_none()
-                .rounded_full()
-                .bg(state.color()),
-        )
-        .child(div().text_color(state.color()).child(t(state.label())))
 }
 
 fn recent_rows(recent: &[Recent]) -> Vec<Vec<AnyElement>> {
@@ -356,7 +341,7 @@ fn recent_rows(recent: &[Recent]) -> Vec<Vec<AnyElement>> {
                 div().child(ltr(day(document.date))).into_any_element(),
                 div().child(t(&document.customer)).into_any_element(),
                 div().child(amount(document.total)).into_any_element(),
-                state_mark(document.state).into_any_element(),
+                kit::status(t(document.state.label()), document.state.tone()).into_any_element(),
             ]
         })
         .collect()
@@ -374,14 +359,14 @@ fn recent_section(
         .child(link);
     let list = match recent {
         Err(why) => kit::banner(Tone::Bad, t("לא הצלחנו לקרוא את המסמכים"), Some(t(why))),
-        Ok(recent) if recent.is_empty() => kit::card().child(kit::empty_state(
+        Ok(recent) if recent.is_empty() => kit::empty_state(
             Icon::Document,
             t("עדיין לא הופקו מסמכים"),
             t("המסמך הראשון יופיע כאן אחרי ההפקה"),
-        )),
+        ),
         Ok(recent) => {
             let headers = ["סוג", "מספר", "תאריך", "לקוח", "סכום", "סטטוס"].map(t);
-            kit::hover_table(
+            kit::table(
                 headers.to_vec(),
                 &[1.3, 0.7, 1.1, 2., 1.2, 0.9],
                 recent_rows(recent),

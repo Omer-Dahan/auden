@@ -557,7 +557,7 @@ impl NewDocument {
 /// One offered name under a search box.
 pub(crate) fn offer(id: impl Into<gpui::ElementId>, label: SharedString) -> Stateful<Div> {
     kit::tabbable(kit::ring_border(kit::row().id(id)))
-        .h(px(32.))
+        .h(px(th::CTL_H))
         .px(px(th::S_8))
         .items_center()
         .rounded(px(th::R_CTL))

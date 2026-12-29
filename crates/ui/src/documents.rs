@@ -371,7 +371,7 @@ impl Documents {
         let kind = kit::col().child(t(document.content.kind.label())).children(
             document
                 .is_cancelled()
-                .then(|| kit::small(t("מבוטל")).text_color(th::danger())),
+                .then(|| kit::status(t("מבוטל"), Tone::Neutral)),
         );
         let view = kit::button(("document-view", id as u64), t("צפייה"), Variant::Subtle).on_click(
             cx.listener(move |this, _, _, cx| {
@@ -413,7 +413,7 @@ fn detail(document: &Document, customer: &str) -> Div {
     let title = format!("{} {}", document.content.kind.label(), ltr(number));
     let state = document
         .is_cancelled()
-        .then(|| kit::status(t("מבוטל"), Tone::Bad));
+        .then(|| kit::status(t("מבוטל"), Tone::Neutral));
     let value = |label: &str, value: gpui::SharedString| {
         kit::setting(t(label)).end(kit::para(value).text_color(th::ink()))
     };

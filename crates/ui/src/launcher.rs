@@ -144,8 +144,8 @@ impl Launcher {
                 t("עדיין אין עוסקים רשומים"),
                 t("הכפתור 'עוסק חדש' מוסיף את העסק הראשון"),
             );
-            let add = div().flex().justify_center().child(self.add_button(cx));
-            return page.child(div().child(empty).child(add));
+            let add = div().pt(px(th::S_12)).child(self.add_button(cx));
+            return page.child(empty.child(add));
         }
         let search = kit::setting(t("חיפוש"))
             .sub(t("לפי שם העסק או מספרו"))
@@ -218,12 +218,13 @@ fn card(
         .items_center()
         .gap(px(th::S_20))
         .p(px(th::S_16))
-        .rounded(px(th::R_CTL))
+        .rounded(px(th::R_POP))
         .bg(th::surface())
         .border_1()
         .border_color(th::line())
+        .shadow(th::lift())
         .cursor_pointer()
-        .hover(|s| s.bg(th::surface_hover()).border_color(th::line_strong()))
+        .hover(|s| s.bg(th::surface_hover()).border_color(th::signal()))
         .on_click(cx.listener(move |_, _, _, cx| cx.emit(Event::Selected(number.clone()))))
         .child(
             kit::col()

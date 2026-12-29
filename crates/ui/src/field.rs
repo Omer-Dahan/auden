@@ -174,14 +174,14 @@ impl Render for Field {
             .track_focus(&self.focus)
             .relative()
             .w_full()
-            .h(px(32.))
+            .h(px(th::CTL_H))
             .px(px(th::S_8))
             .rounded(px(th::R_CTL))
             .bg(th::surface())
             .border_1()
             .border_color(th::line_strong())
             .cursor_text()
-            .focus(|s| s.border_color(th::signal()))
+            .focus(kit::ring)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 let key = &event.keystroke;
                 match key.key.as_str() {
