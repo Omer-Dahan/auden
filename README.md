@@ -55,6 +55,7 @@ machine.
 <td valign="top" width="33%">
 
 **Reference**
+- [✅ Roadmap & Checklist](#-roadmap--checklist)
 - [🔧 Configuration Matrix](#-configuration-matrix)
 - [💡 Design Decisions](#-design-decisions--reliability)
 - [🚧 Known Limitations](#-known-limitations)
@@ -236,6 +237,27 @@ cargo build -p auden-ui
 
 Building the window needs the GPUI system libraries; `docs/gpui-feasibility.md` records how the header-only development packages were unpacked into a user sysroot on a machine without root access.
 
+<table>
+<tr>
+<td width="50%" align="center">
+
+**Launcher**
+
+![Launcher](docs/screenshots/launcher.png)
+
+</td>
+<td width="50%" align="center">
+
+**Business dashboard**
+
+![Dashboard](docs/screenshots/dashboard.png)
+
+</td>
+</tr>
+</table>
+
+Both screenshots come from the demo data of `crates/ui/tools/screenshot.sh`.
+
 - The window opens on a launcher of all businesses: cards with the open balance and open documents count, search, "עוסק חדש", and a "…" menu per card for edit and delete.
 - Entering a business opens its workspace on the dashboard: open balance, overdue, income this month, VAT to pay, and quick actions for a new invoice or receipt.
 - One horizontal category bar runs across the top, in the traditional menu order. A category drops down its commands; built pages open, unbuilt ones stay dimmed "בקרוב".
@@ -265,6 +287,55 @@ The `auden` binary covers accounting, reports and exports. `auden --help` lists 
 - `auden backup create --to <dir>` copies the registry and one business book with `VACUUM INTO`, and `backup restore` writes a backup to a new path.
 
 CLI help, prompts and error messages are Hebrew, like the window. The document type flag accepts the Hebrew names and the ASCII aliases (`invoice`, `invoice-receipt`, `proforma`, `delivery`, `return`, `quote`, `order`).
+
+---
+
+## ✅ Roadmap & Checklist
+
+The product is built around one book per business. This is where it stands and what is still open; everything under Done has CLI commands and tests in this repository, and everything under Not built yet is still waiting for someone to pick it up.
+
+<table>
+<tr>
+<td valign="top" width="50%">
+
+### Done
+
+- Business registry, a book file per business, migration chains
+- Chart of accounts, journal entries, opening balances, year close
+- Seven document types, conversion, open-document closing, cancellation
+- Credit notes, receipts, deposits, document type settings
+- Customer and supplier cards, contact details, payment terms
+- Item cards, groups, prices and cost
+- Financial reports: ledger, trial balance, profit and loss, balance sheet, aging, balances, open and due documents, sales
+- VAT reports: month or year, comparative, cumulative balances
+- Single-entry cash book, cash register, cheque due-date correction
+- Bank accounts, statement pages, CSV import, reconciliation
+- Supplier expense invoices, self invoice, import declaration
+- Retainers and projects with a per-project report
+- Users, roles and audit tables
+- Backup and restore with VACUUM INTO, CSV export
+- Desktop UI: launcher, dashboard, customers, documents and the new-invoice form, receipts, expenses, sales reports, reports, settings
+- PDF and HTML document printing from the desktop app
+
+</td>
+<td valign="top" width="50%">
+
+### Not built yet
+
+- Reports from the scope still missing: budget, comparative budget and monthly budget; withholding tax for customers and suppliers; document continuity; index reports; draft journal entries; interest calculation; purchases and collections
+- Israel invoice allocation numbers (הזדהות and reset)
+- Exchange rates: intake and update
+- Initialization lists and company data: companies, periods, currencies, countries
+- Maintenance: import and export with other programs, moving data between computers, year transfer, card import from text files
+- Desktop UI for the remaining command groups: banking and reconciliation, deposits and cheques, cash register, retainers, projects, items, users and roles, backup, export, document administration
+- Windows build, rendering and input verification
+- Login and permission enforcement; audit rows for opening-balance edits and for settings changes made in the window
+
+</td>
+</tr>
+</table>
+
+**Picking something up.** Each area is one module in `crates/core` (domain logic), a repository in `crates/store` (SQLite, documents, printing), one file per command group in `crates/cli`, and a screen in `crates/ui`. `cargo test` runs the default crates; the desktop crate is built separately with `-p auden-ui`. Open an issue for the item you want or for a mismatch you found, add tests beside the code you change, and keep the interface Hebrew and right-to-left.
 
 ---
 
@@ -302,7 +373,7 @@ tools/       brand_check.py, brand_render.py, brand_trace.py: artwork checks and
 | `AUDEN_EXPORT_DIR` | Exports | Folder the UI writes CSV files to | `exports/` beside the registry |
 | `GPUI_SYSROOT` | Build | Unpacked dev-package sysroot used by `screenshot.sh` | `~/.cache/gpui-sysroot` |
 
-The CLI has two global flags: `--db <file>` (default `auden.db`) and `--book <number>`.
+The CLI has two global data flags: `--db <file>` (default `auden.db`) and `--book <number>`.
 
 ---
 
