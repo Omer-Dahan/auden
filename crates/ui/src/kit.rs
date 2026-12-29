@@ -1128,6 +1128,20 @@ pub fn empty(text: SharedString) -> Div {
 /// Table in its own card. `widths[i]` = flex weight of column i. Columns mirror in RTL; an empty
 /// last header is the actions column and hugs the end side.
 pub fn table(headers: Vec<SharedString>, widths: &[f32], rows: Vec<Vec<AnyElement>>) -> Div {
+    build_table(headers, widths, rows, false)
+}
+
+/// `table` whose row under the pointer is tinted.
+pub fn hover_table(headers: Vec<SharedString>, widths: &[f32], rows: Vec<Vec<AnyElement>>) -> Div {
+    build_table(headers, widths, rows, true)
+}
+
+fn build_table(
+    headers: Vec<SharedString>,
+    widths: &[f32],
+    rows: Vec<Vec<AnyElement>>,
+    hover: bool,
+) -> Div {
     let actions = headers
         .last()
         .is_some_and(|h| h.is_empty())
@@ -1169,6 +1183,7 @@ pub fn table(headers: Vec<SharedString>, widths: &[f32], rows: Vec<Vec<AnyElemen
             .py(px(6.))
             .items_center()
             .when(n > 0, |d| d.border_t_1().border_color(th::line()))
+            .when(hover, |d| d.hover(|s| s.bg(th::surface_hover())))
             .children(cells.into_iter().enumerate().map(|(i, c)| {
                 // A long name ends in "…" inside its column; the actions are never cut.
                 if Some(i) == actions {

@@ -35,7 +35,7 @@ pub(crate) fn parse_day(text: &str) -> Result<Option<NaiveDate>, String> {
 }
 
 /// Issued documents of the wanted types within the range, newest first.
-fn find(
+pub(crate) fn find(
     book: &BookDb,
     kind: Option<DocumentKind>,
     from: Option<NaiveDate>,

@@ -1,39 +1,99 @@
-//! The first page inside a business: how it stands in one sentence, its details, and the figures
-//! of the current period, read from the registry and the book on every visit.
+//! The first page inside a business: the four figures of the current period and the latest
+//! documents, read from the registry and the book on every visit.
 
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::path::Path;
 
-use auden_core::aging::{Bucket, aging};
-use auden_core::business::{Business, BusinessNumber, VatStatus};
+use auden_core::aging::{Bucket, OpenEntry, aging, due_documents};
+use auden_core::business::{BusinessNumber, VatStatus};
+use auden_core::document::DocumentKind;
 use auden_core::report::Period;
 use auden_core::sales;
 use auden_core::vat::vat_period;
-use auden_store::{BookDb, BusinessDb};
+use auden_store::{BookDb, BusinessDb, Document};
 use chrono::{Datelike, NaiveDate};
-use gpui::{Div, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, App, ClickEvent, Div, FontWeight, Hsla, Window, div, prelude::*, px};
 
-use crate::documents::{day, ils};
-use crate::kit::{self, Icon, Tone, ltr, t};
-use crate::reports::MONTHS;
+use crate::documents::{self, day, ils};
+use crate::kit::{self, Icon, Tone, Variant, ltr, t};
 use crate::theme as th;
 
 /// A figure, or why it could not be computed.
 type Figure<T> = Result<T, String>;
 
+/// How many documents the recent card lists.
+const RECENT: usize = 5;
+
 #[derive(Debug)]
 pub struct Data {
-    business: Business,
-    /// The year the current fiscal year started in.
-    year: i32,
     today: NaiveDate,
-    /// How many documents wait for money, and how much in agorot.
-    open: Figure<(usize, i64)>,
-    overdue: Figure<i64>,
+    /// What waits for money.
+    open: Figure<Open>,
+    overdue: Figure<Overdue>,
     /// Sales of the current month before VAT.
     income: Figure<i64>,
     /// VAT of the current month: positive is to be paid. `None` for an exempt dealer.
     vat: Figure<Option<i64>>,
+    /// The newest documents, newest first.
+    recent: Figure<Vec<Recent>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Open {
+    documents: usize,
+    customers: usize,
+    /// In agorot.
+    balance: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Overdue {
+    amount: i64,
+    /// Days since the due date of the oldest late document.
+    days: i64,
+}
+
+#[derive(Debug)]
+struct Recent {
+    kind: DocumentKind,
+    number: u32,
+    date: NaiveDate,
+    customer: String,
+    total: i64,
+    state: State,
+}
+
+/// Where a document stands.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum State {
+    Open,
+    Late,
+    Paid,
+    /// Asks for no money: a quote, a delivery note.
+    Issued,
+    Cancelled,
+}
+
+impl State {
+    fn label(self) -> &'static str {
+        match self {
+            State::Open => "פתוח",
+            State::Late => "באיחור",
+            State::Paid => "שולם",
+            State::Issued => "הופק",
+            State::Cancelled => "מבוטל",
+        }
+    }
+
+    fn color(self) -> Hsla {
+        match self {
+            State::Open => th::signal(),
+            State::Late => th::danger(),
+            State::Paid => th::ok(),
+            State::Issued | State::Cancelled => th::muted(),
+        }
+    }
 }
 
 pub fn load(db: &Path, book: Option<&str>, today: NaiveDate) -> Figure<Data> {
@@ -45,15 +105,29 @@ fn read(db: &Path, book: Option<&str>, today: NaiveDate) -> Result<Data, Box<dyn
     let registry = BusinessDb::open(db)?;
     let business = registry.find_business(&number)?;
     let book = registry.open_book(&number)?;
-    let start = book.profile()?.fiscal_start_month;
     let month = vat_period(today.year(), Some(today.month()))?;
-    let open = book
+    let entries = book
         .open_entries(None, Some(today))
-        .map(|open| {
-            let balance = open.iter().map(|entry| entry.item.balance).sum();
-            (open.len(), balance)
-        })
         .map_err(|error| error.to_string());
+    let open = entries.as_ref().map_err(Clone::clone).map(|open| {
+        let customers: HashSet<i64> = open.iter().map(|entry| entry.item.customer).collect();
+        Open {
+            documents: open.len(),
+            customers: customers.len(),
+            balance: open.iter().map(|entry| entry.item.balance).sum(),
+        }
+    });
+    let late = entries.map(|open| {
+        let mut late = due_documents(&open, today);
+        late.retain(|&(_, days)| days > 0);
+        late
+    });
+    let overdue = overdue(&book, today).and_then(|amount| {
+        let late = late.as_ref().map_err(Clone::clone)?;
+        let days = late.first().map_or(0, |&(_, days)| days);
+        Ok(Overdue { amount, days })
+    });
+    let recent = late.and_then(|late| recent(&book, &late).map_err(|error| error.to_string()));
     let income = book
         .sales(month)
         .map_err(|error| error.to_string())
@@ -67,14 +141,65 @@ fn read(db: &Path, book: Option<&str>, today: NaiveDate) -> Result<Data, Box<dyn
         VatStatus::Liable => vat_due(&book, month).map(Some),
     };
     Ok(Data {
-        year: today.year() - i32::from(today.month() < start),
-        overdue: overdue(&book, today),
-        business,
         today,
         open,
+        overdue,
         income,
         vat,
+        recent,
     })
+}
+
+/// The newest documents with their customers; `late` are the open ones past their due date.
+fn recent(book: &BookDb, late: &[(OpenEntry, i64)]) -> Result<Vec<Recent>, Box<dyn Error>> {
+    let names: HashMap<i64, String> = book
+        .list_customers()?
+        .into_iter()
+        .map(|card| (card.id, card.customer.name))
+        .collect();
+    let open = book.open_entries(None, None)?;
+    let found = documents::find(book, None, None, None)?;
+    Ok(found
+        .into_iter()
+        .take(RECENT)
+        .map(|document| {
+            let number = document.number.unwrap_or_default();
+            let kind = document.content.kind;
+            let same = |entry: &OpenEntry| entry.kind == kind && entry.number == number;
+            Recent {
+                kind,
+                number,
+                date: document.content.date,
+                customer: names
+                    .get(&document.content.customer)
+                    .cloned()
+                    .unwrap_or_default(),
+                total: document.totals.total,
+                state: state(
+                    &document,
+                    open.iter().any(same),
+                    late.iter().any(|(entry, _)| same(entry)),
+                ),
+            }
+        })
+        .collect())
+}
+
+fn state(document: &Document, open: bool, late: bool) -> State {
+    let asks_money = matches!(
+        document.content.kind,
+        DocumentKind::TaxInvoice
+            | DocumentKind::InvoiceReceipt
+            | DocumentKind::Proforma
+            | DocumentKind::PadInvoice
+    );
+    match () {
+        () if document.is_cancelled() => State::Cancelled,
+        () if late => State::Late,
+        () if open => State::Open,
+        () if asks_money => State::Paid,
+        () => State::Issued,
+    }
 }
 
 fn vat_due(book: &BookDb, month: Period) -> Figure<i64> {
@@ -100,115 +225,182 @@ fn amount(agorot: i64) -> String {
     ltr(ils(agorot))
 }
 
-/// The business's situation in one sentence, and the tone it is said in.
-fn sentence(data: &Data) -> (Tone, String) {
-    let (count, balance) = match data.open {
-        Ok(open) => open,
-        Err(_) => {
-            return (Tone::Bad, "לא ניתן לחשב את המסמכים הפתוחים".to_owned());
+/// The VAT report of a month is due on the 15th of the next one.
+fn vat_due_date(today: NaiveDate) -> Option<NaiveDate> {
+    let (year, month) = match today.month() {
+        12 => (today.year() + 1, 1),
+        month => (today.year(), month + 1),
+    };
+    NaiveDate::from_ymd_opt(year, month, 15)
+}
+
+/// What one card says.
+struct Kpi {
+    icon: Icon,
+    label: &'static str,
+    figure: String,
+    sub: String,
+    /// The figure and its sub-line are a problem to deal with.
+    alarm: bool,
+}
+
+impl Kpi {
+    /// A card whose figure may have failed; then the card says why.
+    fn new<T>(
+        icon: Icon,
+        label: &'static str,
+        value: &Figure<T>,
+        show: impl FnOnce(&T) -> (String, String),
+    ) -> Self {
+        let (figure, sub) = match value {
+            Ok(value) => show(value),
+            Err(why) => ("לא חושב".to_owned(), why.clone()),
+        };
+        Kpi {
+            icon,
+            label,
+            figure,
+            sub,
+            alarm: false,
         }
-    };
-    let documents = match count {
-        0 => return (Tone::Ok, "אין מסמכים שמחכים לתשלום".to_owned()),
-        1 => "מסמך פתוח אחד".to_owned(),
-        n => format!("{n} מסמכים פתוחים"),
-    };
-    let text = format!("{documents} בסך {}", amount(balance));
-    match data.overdue {
-        Ok(late) if late > 0 => (Tone::Warn, format!("{text}, מתוכם {} בפיגור", amount(late))),
-        _ => (Tone::Accent, text),
     }
 }
 
-/// One line of the summary: what it is, the period it was computed for, and the number. A figure
-/// that could not be computed says why in place of the period.
-fn figure(title: &str, period: String, value: Figure<Option<String>>) -> Div {
-    let row = kit::setting(t(title));
-    let (row, value) = match value {
-        Ok(Some(value)) => (row.sub(t(&period)), kit::value(value)),
-        Ok(None) => (row.sub(t(&period)), kit::para(t("אין דוח"))),
-        Err(why) => (
-            row.err(Some(t(&format!("{period}: {why}")))),
-            kit::para(t("לא חושב")),
-        ),
-    };
-    row.end(value)
-}
-
-fn summary_rows(data: &Data) -> Vec<Div> {
-    let month = format!(
-        "{} {}",
-        MONTHS[data.today.month() as usize],
-        data.today.year()
+fn kpis(data: &Data) -> [Kpi; 4] {
+    let open = Kpi::new(Icon::Wallet, "פתוח לגבייה", &data.open, |open| {
+        let sub = format!("מסמכים: {} · לקוחות: {}", open.documents, open.customers);
+        (amount(open.balance), sub)
+    });
+    let mut overdue = Kpi::new(Icon::Clock, "חוב בפיגור", &data.overdue, |late| {
+        let sub = match late.days {
+            _ if late.amount <= 0 => "אין חוב בפיגור".to_owned(),
+            1 => "הוותיק ביותר: יום אחד".to_owned(),
+            days => format!("הוותיק ביותר: {days} ימים"),
+        };
+        (amount(late.amount), sub)
+    });
+    overdue.alarm = data.overdue.as_ref().is_ok_and(|late| late.amount > 0);
+    let income = Kpi::new(
+        Icon::Chart,
+        "הכנסות החודש",
+        &data.income,
+        |income| (amount(*income), "לפני מע\"מ".to_owned()),
     );
-    let as_of = format!("נכון ל-{}", ltr(day(data.today)));
-    let vat_title = match data.vat {
-        Ok(Some(net)) if net > 0 => "מע\"מ לתשלום",
+    let vat_label = match data.vat {
         Ok(Some(net)) if net < 0 => "מע\"מ להחזר",
-        _ => "מע\"מ",
+        _ => "מע\"מ לתשלום",
     };
-    let vat_period = match data.vat {
-        Ok(None) => format!("{month}: עוסק פטור לא מדווח"),
-        _ => month.clone(),
-    };
-    let open_period = match data.open {
-        Ok((count, _)) => format!("{as_of}, מסמכים: {count}"),
-        Err(_) => as_of.clone(),
-    };
-    let money = |value: &Figure<i64>| value.clone().map(|v| Some(amount(v)));
-    vec![
-        figure(
-            "יתרה פתוחה",
-            open_period,
-            data.open.clone().map(|(_, balance)| Some(amount(balance))),
-        ),
-        figure("חוב בפיגור", as_of, money(&data.overdue)),
-        figure(
-            "הכנסות החודש",
-            format!("{month}, לפני מע\"מ"),
-            money(&data.income),
-        ),
-        figure(
-            vat_title,
-            vat_period,
-            data.vat
-                .clone()
-                .map(|net| net.map(|net| amount(net.saturating_abs()))),
-        ),
-    ]
+    let vat = Kpi::new(Icon::Tag, vat_label, &data.vat, |net| match net {
+        None => ("אין דוח".to_owned(), "עוסק פטור לא מדווח".to_owned()),
+        Some(net) => {
+            let due = vat_due_date(data.today).map(day).unwrap_or_default();
+            let sub = format!("להגשה עד {}", ltr(due));
+            (amount(net.saturating_abs()), sub)
+        }
+    });
+    [open, overdue, income, vat]
 }
 
-fn detail_rows(data: &Data) -> Vec<Div> {
-    let business = &data.business;
-    let vat = match business.vat_status {
-        VatStatus::Liable => "חייב במע\"מ",
-        VatStatus::Exempt => "פטור ממע\"מ",
+fn kpi_card(kpi: Kpi) -> Div {
+    let (ink, quiet) = if kpi.alarm {
+        (th::danger(), th::danger())
+    } else {
+        (th::ink(), th::muted())
     };
-    [
-        ("שם", business.name.clone()),
-        ("מספר", ltr(business.number.as_str())),
-        ("סוג", business.kind.label().to_owned()),
-        ("כתובת", business.address.clone()),
-        ("טלפון", ltr(&business.phone)),
-        ("דוא\"ל", ltr(&business.email)),
-        ("מצב מע\"מ", vat.to_owned()),
-        ("שנת מס", data.year.to_string()),
-    ]
-    .into_iter()
-    .map(|(label, value)| {
-        // An LTR wrapper around nothing is still nothing to read.
-        let blank = value.chars().all(|c| matches!(c, '\u{202A}' | '\u{202C}'));
-        let value: SharedString = t(if blank { "לא הוזן" } else { &value });
-        let value = kit::para(value)
-            .truncate()
-            .when(!blank, |d| d.text_color(th::ink()));
-        kit::setting(t(label)).end(value)
-    })
-    .collect()
+    let head = kit::row()
+        .items_center()
+        .gap(px(th::S_8))
+        .child(kit::icon(kpi.icon, 18., th::muted()))
+        .child(kit::para(t(kpi.label)));
+    // No minimum of zero: a very long figure moves its card to a second line instead of being cut.
+    kit::card()
+        .flex_grow(1.)
+        .flex_basis(px(180.))
+        .gap(px(th::S_4))
+        .shadow(th::lift())
+        .child(head)
+        .child(
+            kit::fill(div())
+                .text_size(px(th::FS_28))
+                .line_height(px(36.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(ink)
+                .child(ltr(kpi.figure)),
+        )
+        .child(kit::fill(kit::small(t(&kpi.sub))).text_color(quiet))
 }
 
-/// The hero over the summary and the details, side by side.
-pub fn body(data: &Figure<Data>) -> Div {
+fn state_mark(state: State) -> Div {
+    kit::row()
+        .items_center()
+        .gap(px(th::S_8))
+        .child(
+            div()
+                .size(px(8.))
+                .flex_none()
+                .rounded_full()
+                .bg(state.color()),
+        )
+        .child(div().text_color(state.color()).child(t(state.label())))
+}
+
+fn recent_rows(recent: &[Recent]) -> Vec<Vec<AnyElement>> {
+    recent
+        .iter()
+        .map(|document| {
+            vec![
+                div().child(t(document.kind.label())).into_any_element(),
+                div()
+                    .child(ltr(document.number.to_string()))
+                    .into_any_element(),
+                div().child(ltr(day(document.date))).into_any_element(),
+                div().child(t(&document.customer)).into_any_element(),
+                div().child(amount(document.total)).into_any_element(),
+                state_mark(document.state).into_any_element(),
+            ]
+        })
+        .collect()
+}
+
+fn recent_section(
+    recent: &Figure<Vec<Recent>>,
+    all: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    let link = kit::button("home-all-documents", t("לכל המסמכים"), Variant::Subtle).on_click(all);
+    let head = kit::row()
+        .items_center()
+        .justify_between()
+        .child(kit::strong(t("מסמכים אחרונים")))
+        .child(link);
+    let list = match recent {
+        Err(why) => kit::banner(Tone::Bad, t("לא הצלחנו לקרוא את המסמכים"), Some(t(why))),
+        Ok(recent) if recent.is_empty() => kit::card().child(kit::empty_state(
+            Icon::Document,
+            t("עדיין לא הופקו מסמכים"),
+            t("המסמך הראשון יופיע כאן אחרי ההפקה"),
+        )),
+        Ok(recent) => {
+            let headers = ["סוג", "מספר", "תאריך", "לקוח", "סכום", "סטטוס"].map(t);
+            kit::hover_table(
+                headers.to_vec(),
+                &[1.3, 0.7, 1.1, 2., 1.2, 0.9],
+                recent_rows(recent),
+            )
+        }
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(th::S_4))
+        .child(head)
+        .child(list)
+}
+
+/// The four figures over the latest documents; `all` goes to the documents page.
+pub fn body(
+    data: &Figure<Data>,
+    all: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
     let data = match data {
         Ok(data) => data,
         Err(error) => {
@@ -220,31 +412,14 @@ pub fn body(data: &Figure<Data>) -> Div {
             ));
         }
     };
-    let (tone, title) = sentence(data);
-    let column = |title: &str, rows| {
-        div()
-            .flex_1()
-            .min_w(px(0.))
-            .child(kit::group(t(title)).child(kit::stack(rows)))
-    };
+    let cards = kit::row()
+        .flex_wrap()
+        .items_stretch()
+        .gap(px(th::S_12))
+        .children(kpis(data).map(kpi_card));
     kit::groups()
-        .child(kit::hero(
-            Icon::Page,
-            tone,
-            t(&title),
-            t(&format!(
-                "נכון לתאריך {} · {}",
-                ltr(day(data.today)),
-                data.business.name
-            )),
-        ))
-        .child(
-            kit::row()
-                .items_start()
-                .gap(px(th::S_20))
-                .child(column("סיכום", summary_rows(data)))
-                .child(column("פרטי העסק", detail_rows(data))),
-        )
+        .child(cards)
+        .child(recent_section(&data.recent, all))
 }
 
 #[cfg(test)]
@@ -264,15 +439,20 @@ mod tests {
     fn the_figures_come_from_the_book() {
         let dir = tempfile::tempdir().unwrap();
         let data = demo(dir.path());
-        assert_eq!(data.year, 2026);
-        assert_eq!(data.open.as_ref().unwrap().0, 3);
+        let open = data.open.as_ref().unwrap();
+        assert_eq!((open.documents, open.customers), (3, 1));
         // The tax invoice of 10/12: 9,270 before VAT. The older proforma is past its 30 days.
         assert_eq!(data.income, Ok(927_000));
         assert_eq!(data.vat, Ok(Some(166_860)));
-        assert_eq!(data.overdue, Ok(991_200));
-        let (tone, text) = sentence(&data);
-        assert!(tone == Tone::Warn);
-        assert!(text.starts_with("3 מסמכים פתוחים בסך "));
+        // 40 days old on 30 days of credit.
+        let overdue = Overdue {
+            amount: 991_200,
+            days: 10,
+        };
+        assert_eq!(data.overdue, Ok(overdue));
+        let states: Vec<State> = data.recent.unwrap().iter().map(|d| d.state).collect();
+        assert_eq!(states, [State::Open, State::Open, State::Late]);
+        assert_eq!(vat_due_date(today()), NaiveDate::from_ymd_opt(2027, 1, 15));
     }
 
     #[test]

@@ -471,7 +471,8 @@ impl Render for Shell {
         let body = match self.page {
             Page::Home => {
                 actions = self.quick_actions(cx);
-                dashboard::body(&self.dashboard)
+                let all = cx.listener(|this, _, _, cx| this.show(Page::Documents, cx));
+                dashboard::body(&self.dashboard, all)
             }
             Page::Customers => {
                 let (buttons, body) = self.customers.update(cx, |view, cx| {
