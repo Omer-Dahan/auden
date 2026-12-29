@@ -1,0 +1,273 @@
+//! SQLite storage for auden. The registry file lists the businesses; the books of each
+//! business live in a file of their own.
+
+mod account;
+mod backup;
+mod bank;
+mod bank_recon;
+mod book;
+mod business;
+mod cash_book;
+mod cash_register;
+mod cheque;
+mod credit_note;
+mod customer;
+mod deferred_invoice;
+mod deposit;
+mod doc_admin;
+mod document;
+mod document_type;
+mod expense;
+mod export;
+mod item;
+mod journal;
+mod legacy;
+mod opening;
+mod pdf;
+mod print;
+mod profit;
+mod project;
+mod purchase;
+mod receipt;
+mod retainer;
+mod sales;
+mod settings;
+mod sort_code;
+mod user;
+
+use std::path::{Path, PathBuf};
+
+use auden_core::account::AccountError;
+use auden_core::bank::BankError;
+use auden_core::bank_recon::ReconError;
+use auden_core::business::{BusinessError, BusinessNumber};
+use auden_core::cash_book::CashError;
+use auden_core::cash_register::RegisterError;
+use auden_core::cheque::ChequeError;
+use auden_core::credit_note::CreditError;
+use auden_core::customer::CustomerError;
+use auden_core::deposit::DepositError;
+use auden_core::document::DocumentError;
+use auden_core::expense::ExpenseError;
+use auden_core::item::ItemError;
+use auden_core::journal::JournalError;
+use auden_core::opening::OpeningError;
+use auden_core::project::ProjectError;
+use auden_core::receipt::ReceiptError;
+use auden_core::retainer::RetainerError;
+use auden_core::user::UserError;
+use auden_core::vat::VatError;
+use rusqlite::{Connection, TransactionBehavior};
+
+pub use backup::{Backup, create_backup, restore_backup};
+pub use bank::{BankAccountCard, ImportReport, RejectedLine, StatementRow};
+pub use bank_recon::{BankMatch, MatchAuditRow};
+pub use book::BookDb;
+pub use cash_register::{CashAuditRow, CashEdit};
+pub use cheque::{ChequeAuditRow, ChequeSelector};
+pub use credit_note::{CreditNote, CreditScope};
+pub use customer::CustomerCard;
+pub use deposit::{BankAccount, Deposit, DepositLine, ReceiptLineRef};
+pub use doc_admin::{AdminError, AuditAction, AuditRow, CloseSource};
+pub use document::{BookSettings, Document};
+pub use document_type::DocumentType;
+pub use expense::{ExpenseAccounts, ExpenseInvoice, SupplierBalance};
+pub use export::{Cell, ReportPeriod, ReportRow, ReportTable};
+pub use journal::{PostOutcome, Posted};
+pub use print::{PrintFiles, PrintSource};
+pub use purchase::{ImportDeclaration, Purchase, PurchaseKind, SelfInvoice};
+pub use receipt::{Allocation, OpenDocument, PaymentAccounts, Receipt};
+pub use retainer::{RetainerCard, RetainerCharge};
+pub use sales::SalesBy;
+pub use settings::{BookProfile, PrintHeader};
+pub use user::{NewUser, Role, SecurityAuditRow, User};
+
+type Migrations = &'static [(u32, &'static str)];
+
+/// Numbered migrations of the registry, in ascending order. Never edit one that has shipped.
+const MIGRATIONS: Migrations = &[
+    (1, include_str!("../migrations/0001_init.sql")),
+    (2, include_str!("../migrations/0002_business_details.sql")),
+];
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("שגיאת קובץ: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("שגיאת מסד נתונים: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("לא ניתן להפעיל מצב WAL, מצב היומן הנוכחי: {0}")]
+    WalUnavailable(String),
+    #[error("קובץ הנתונים נוצר בגרסה חדשה יותר (סכמה {found}, נתמכת עד {supported})")]
+    SchemaTooNew { found: u32, supported: u32 },
+    #[error("הקובץ לא נמצא: {}", .0.display())]
+    FileNotFound(PathBuf),
+    #[error("קובץ הגיבוי פגום: {}", .0.display())]
+    BackupCorrupt(PathBuf),
+    #[error("הקובץ אינו גיבוי של אודן: {}", .0.display())]
+    NotABackup(PathBuf),
+    #[error("אפשר להדפיס רק מסמך שהופק ויש לו מספר")]
+    PrintDraft,
+    #[error("לא נמצא זיכוי מספר {0}")]
+    CreditNoteNotFound(u32),
+    #[error("יצירת קובץ ה-PDF נכשלה: {0}")]
+    Pdf(String),
+    #[error("קובץ היעד כבר קיים: {}", .0.display())]
+    TargetExists(PathBuf),
+    #[error("נתיב שאינו טקסט תקין: {}", .0.display())]
+    PathNotUtf8(PathBuf),
+    #[error(transparent)]
+    Business(#[from] BusinessError),
+    #[error("כבר קיים עסק עם המספר {0}")]
+    DuplicateNumber(BusinessNumber),
+    #[error("לא נמצא עסק עם המספר {0}")]
+    BusinessNotFound(BusinessNumber),
+    #[error("לעסק כבר יש ספר חשבונות, לכן אי אפשר לשנות את מספרו")]
+    NumberHasBook,
+    #[error("בספר החשבונות של העסק כבר יש רשומות, ומחיקת העסק הייתה מאבדת אותן")]
+    BookNotEmpty,
+    #[error(transparent)]
+    Customer(#[from] CustomerError),
+    #[error("לא נמצא כרטיס מספר {0}")]
+    CustomerNotFound(i64),
+    #[error("לכרטיס {0} יש מסמכים, קבלות או ריטיינרים, לכן אי אפשר למחוק אותו")]
+    CustomerInUse(i64),
+    #[error(transparent)]
+    Account(#[from] AccountError),
+    #[error("כבר קיים חשבון עם הקוד {0}")]
+    DuplicateAccount(u32),
+    #[error("לא נמצא חשבון עם הקוד {0}")]
+    AccountNotFound(u32),
+    #[error(transparent)]
+    Item(#[from] ItemError),
+    #[error("כבר קיים פריט מספר {0}")]
+    DuplicateItem(u32),
+    #[error("לא נמצא פריט מספר {0}")]
+    ItemNotFound(u32),
+    #[error("לא נמצאה קבוצת פריטים מספר {0}")]
+    ItemGroupNotFound(u32),
+    #[error(transparent)]
+    Project(#[from] ProjectError),
+    #[error("כבר קיים פרויקט עם הקוד {0}")]
+    DuplicateProject(u32),
+    #[error("לא נמצא פרויקט עם הקוד {0}")]
+    ProjectNotFound(u32),
+    #[error(transparent)]
+    Vat(#[from] VatError),
+    #[error("כבר קיים קוד מיון {0}")]
+    DuplicateSortCode(u32),
+    #[error(transparent)]
+    Cash(#[from] CashError),
+    #[error(transparent)]
+    Register(#[from] RegisterError),
+    #[error(transparent)]
+    Cheque(#[from] ChequeError),
+    #[error(transparent)]
+    Journal(#[from] JournalError),
+    #[error(transparent)]
+    Opening(#[from] OpeningError),
+    #[error(transparent)]
+    Document(#[from] DocumentError),
+    #[error(transparent)]
+    Expense(#[from] ExpenseError),
+    #[error(transparent)]
+    Retainer(#[from] RetainerError),
+    #[error("לא נמצא ריטיינר מספר {0}")]
+    RetainerNotFound(i64),
+    #[error("חודש תחילת שנת המס חייב להיות בין 1 ל-12: {0}")]
+    FiscalMonth(u32),
+    #[error("שם העסק להדפסה הוא שדה חובה")]
+    EmptyPrintName,
+    #[error(transparent)]
+    Receipt(#[from] ReceiptError),
+    #[error(transparent)]
+    Credit(#[from] CreditError),
+    #[error(transparent)]
+    Admin(#[from] AdminError),
+    #[error(transparent)]
+    Deposit(#[from] DepositError),
+    #[error(transparent)]
+    Bank(#[from] BankError),
+    #[error(transparent)]
+    Recon(#[from] ReconError),
+    #[error(transparent)]
+    User(#[from] UserError),
+    #[error("לא נמצאה הפקדה מספר {0}")]
+    DepositNotFound(u32),
+    #[error("לא נמצאה קבלה מספר {0}")]
+    ReceiptNotFound(u32),
+    #[error("לא נמצא מסמך מזהה {0}")]
+    DocumentNotFound(i64),
+    #[error("לא נמצא מסמך {0} מספר {1}")]
+    DocumentNumberNotFound(&'static str, u32),
+    #[error("כבר נקלטה פקודה אחרת עם אסמכתא {reference} ומספר {number}")]
+    EntryConflict { reference: String, number: u32 },
+}
+
+/// The open, fully migrated businesses registry.
+#[derive(Debug)]
+pub struct BusinessDb {
+    conn: Connection,
+    path: PathBuf,
+}
+
+impl BusinessDb {
+    /// Opens the database at `path`, creating the file if needed, and applies pending migrations.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        let path = legacy::registry_path(path.as_ref());
+        let conn = open_migrated(&path, MIGRATIONS)?;
+        Ok(Self { conn, path })
+    }
+
+    pub fn connection(&self) -> &Connection {
+        &self.conn
+    }
+
+    pub fn schema_version(&self) -> Result<u32, StoreError> {
+        read_version(&self.conn)
+    }
+}
+
+fn open_migrated(path: &Path, migrations: Migrations) -> Result<Connection, StoreError> {
+    let mut conn = Connection::open(path)?;
+    conn.pragma_update(None, "foreign_keys", true)?;
+    let mode: String =
+        conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
+    if mode != "wal" {
+        return Err(StoreError::WalUnavailable(mode));
+    }
+    migrate(&mut conn, migrations)?;
+    Ok(conn)
+}
+
+fn read_version(conn: &Connection) -> Result<u32, StoreError> {
+    let version = conn.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_version",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(version)
+}
+
+fn migrate(conn: &mut Connection, migrations: Migrations) -> Result<(), StoreError> {
+    // Take the write lock before reading the version, so two processes cannot apply the same step.
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY)")?;
+    let current = read_version(&tx)?;
+    let supported = migrations.last().map_or(0, |&(version, _)| version);
+    if current > supported {
+        return Err(StoreError::SchemaTooNew {
+            found: current,
+            supported,
+        });
+    }
+    for &(version, sql) in migrations.iter().filter(|&&(version, _)| version > current) {
+        tx.execute_batch(sql)?;
+        tx.execute(
+            "INSERT INTO schema_version (version) VALUES (?1)",
+            [version],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}

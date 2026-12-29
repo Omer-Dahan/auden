@@ -1,0 +1,124 @@
+//! The `auden export` subcommands. They work on the book selected with `--book`.
+
+use std::path::{Path, PathBuf};
+
+use auden_core::journal::parse_date;
+use auden_core::vat::vat_period;
+use auden_store::{BusinessDb, StoreError};
+use clap::{Args, Subcommand};
+
+use crate::journal::CliError;
+use crate::report::PeriodArgs;
+
+const OPTIONS_TEMPLATE: &str = "{about}\n\nשימוש: {usage}\n\nאפשרויות:\n{options}";
+
+#[derive(Subcommand)]
+pub enum ExportCommand {
+    /// כרטסת חשבון לתקופה
+    #[command(
+        help_template = "{about}\n\nשימוש: {usage}\n\nארגומנטים:\n{positionals}\n\nאפשרויות:\n{options}",
+        override_usage = "auden --book <מספר עסק> export ledger <קוד חשבון> --from <תאריך> --to <תאריך> --csv <קובץ>"
+    )]
+    Ledger {
+        /// קוד החשבון
+        #[arg(value_name = "קוד")]
+        account_code: u32,
+        #[command(flatten)]
+        period: PeriodArgs,
+        #[command(flatten)]
+        output: CsvArgs,
+    },
+    /// מאזן בוחן לתקופה
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> export trial-balance --from <תאריך> --to <תאריך> --csv <קובץ>"
+    )]
+    TrialBalance {
+        #[command(flatten)]
+        period: PeriodArgs,
+        #[command(flatten)]
+        output: CsvArgs,
+    },
+    /// רשימת הלקוחות והספקים
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> export customers --csv <קובץ>"
+    )]
+    Customers(CsvArgs),
+    /// דוח רווח והפסד לתקופה
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> export pnl --from <תאריך> --to <תאריך> --csv <קובץ>"
+    )]
+    Pnl {
+        #[command(flatten)]
+        period: PeriodArgs,
+        #[command(flatten)]
+        output: CsvArgs,
+    },
+    /// דוח מע"מ לחודש או לשנה
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> export vat --year <שנה> [--month <1-12>] --csv <קובץ>"
+    )]
+    Vat {
+        /// שנה
+        #[arg(long, value_name = "שנה")]
+        year: i32,
+        /// חודש 1-12 (ללא חודש: כל השנה)
+        #[arg(long, value_name = "חודש")]
+        month: Option<u32>,
+        #[command(flatten)]
+        output: CsvArgs,
+    },
+    /// דוח גיול יתרות לתאריך
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> export aging --to <תאריך> --csv <קובץ>"
+    )]
+    Aging {
+        /// נכון לתאריך (YYYY-MM-DD)
+        #[arg(long, value_name = "תאריך")]
+        to: String,
+        #[command(flatten)]
+        output: CsvArgs,
+    },
+}
+
+#[derive(Args)]
+pub struct CsvArgs {
+    /// קובץ ה-CSV לכתיבה
+    #[arg(long, value_name = "קובץ")]
+    csv: PathBuf,
+}
+
+pub fn run(command: ExportCommand, db_path: &Path, business: &str) -> Result<(), CliError> {
+    let number = business.parse().map_err(StoreError::from)?;
+    let book = BusinessDb::open(db_path)?.open_book(&number)?;
+    let (content, output) = match command {
+        ExportCommand::Ledger {
+            account_code,
+            period,
+            output,
+        } => (book.ledger_csv(account_code, period.period()?)?, output),
+        ExportCommand::TrialBalance { period, output } => {
+            (book.trial_balance_csv(period.period()?)?, output)
+        }
+        ExportCommand::Customers(output) => (book.customers_csv()?, output),
+        ExportCommand::Pnl { period, output } => {
+            (book.profit_and_loss_csv(period.period()?)?, output)
+        }
+        ExportCommand::Vat {
+            year,
+            month,
+            output,
+        } => {
+            let period = vat_period(year, month).map_err(StoreError::from)?;
+            (book.vat_csv(period)?, output)
+        }
+        ExportCommand::Aging { to, output } => (book.aging_csv(parse_date(&to)?)?, output),
+    };
+    std::fs::write(&output.csv, content)?;
+    println!("הדוח נכתב אל {}", output.csv.display());
+    Ok(())
+}

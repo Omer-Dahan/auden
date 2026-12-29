@@ -1,0 +1,1 @@
+-- Baseline of a business's book. Book-scoped tables arrive in later migrations.

@@ -1,0 +1,1013 @@
+//! The `auden report` subcommands. They work on the book selected with `--book`.
+
+use std::path::Path;
+
+use auden_core::account::Side;
+use auden_core::aging::{
+    AgedAmounts, Bucket, OpenEntry, aging, balance, due_documents, monthly_aging,
+};
+use auden_core::document::format_quantity;
+use auden_core::journal::{JournalEntry, parse_date};
+use auden_core::money::format_agorot;
+use auden_core::profit::{self, Profit, ProfitReport};
+use auden_core::report::{Period, balance_side, trial_balance};
+use auden_core::sales::{Sale, by_customer, by_item, by_month, totals};
+use auden_core::statements::{Section, balance_sheet, profit_and_loss};
+use auden_core::vat::{Against, VatReport, compare_vat, vat_period, vat_report, vat_summary};
+use auden_store::{BookDb, BusinessDb, StoreError};
+use chrono::NaiveDate;
+use clap::{Args, Subcommand, ValueEnum};
+
+use crate::deposit::parse_bank_account;
+use crate::journal::CliError;
+
+const OPTIONS_TEMPLATE: &str = "{about}\n\nשימוש: {usage}\n\nאפשרויות:\n{options}";
+const LEDGER_TEMPLATE: &str =
+    "{about}\n\nשימוש: {usage}\n\nארגומנטים:\n{positionals}\n\nאפשרויות:\n{options}";
+
+#[derive(Subcommand)]
+pub enum ReportCommand {
+    /// כרטסת חשבון לתקופה
+    #[command(
+        help_template = LEDGER_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report ledger <קוד חשבון> --from <תאריך> --to <תאריך>"
+    )]
+    Ledger {
+        /// קוד החשבון
+        #[arg(value_name = "קוד")]
+        account_code: u32,
+        #[command(flatten)]
+        period: PeriodArgs,
+    },
+    /// מאזן בוחן לתקופה
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report trial-balance --from <תאריך> --to <תאריך> [--opening]"
+    )]
+    TrialBalance {
+        #[command(flatten)]
+        period: PeriodArgs,
+        /// כולל יתרות פתיחה, ולא רק תנועות התקופה
+        #[arg(long)]
+        opening: bool,
+    },
+    /// דוח רווח והפסד לתקופה
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report pnl --from <תאריך> --to <תאריך>"
+    )]
+    Pnl(PeriodArgs),
+    /// מאזן לתאריך
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report balance-sheet --to <תאריך>"
+    )]
+    BalanceSheet {
+        /// נכון לתאריך (YYYY-MM-DD)
+        #[arg(long, value_name = "תאריך")]
+        to: String,
+    },
+    /// התאמת בנק: יתרות, הפרש ותנועות לא מותאמות לתאריך
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report bank-recon --account <בנק|סניף|מספר> --to <תאריך>"
+    )]
+    BankRecon {
+        /// בנק|סניף|מספר חשבון
+        #[arg(long, value_name = "חשבון בנק")]
+        account: String,
+        /// נכון לתאריך (YYYY-MM-DD)
+        #[arg(long, value_name = "תאריך")]
+        to: String,
+    },
+    /// יתרת לקוח
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report customer-balance --customer <מספר כרטיס>"
+    )]
+    CustomerBalance {
+        /// מספר כרטיס הלקוח
+        #[arg(long, value_name = "מספר כרטיס")]
+        customer: i64,
+    },
+    /// יתרות ספקים: חשבוניות הוצאה פתוחות
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report supplier-balance [--to <תאריך>]"
+    )]
+    SupplierBalance {
+        /// נכון לתאריך (YYYY-MM-DD, ברירת מחדל: היום)
+        #[arg(long, value_name = "תאריך")]
+        to: Option<String>,
+    },
+    /// דוח גיול יתרות לתאריך
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report aging --to <תאריך>"
+    )]
+    Aging {
+        /// נכון לתאריך (YYYY-MM-DD)
+        #[arg(long, value_name = "תאריך")]
+        to: String,
+    },
+    /// מסמכים פתוחים של לקוח או של כל הלקוחות
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report open-docs [--customer <מספר כרטיס>]"
+    )]
+    OpenDocs {
+        /// מספר כרטיס הלקוח (ללא לקוח: כל הלקוחות)
+        #[arg(long, value_name = "מספר כרטיס")]
+        customer: Option<i64>,
+    },
+    /// מסמכים לתשלום לפי מועד פירעון
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report due-docs --to <תאריך>"
+    )]
+    DueDocs {
+        /// מועד פירעון עד תאריך (YYYY-MM-DD)
+        #[arg(long, value_name = "תאריך")]
+        to: String,
+    },
+    /// גיול חובות לפי חודשים
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report debt-aging --to <תאריך>"
+    )]
+    DebtAging {
+        /// נכון לתאריך (YYYY-MM-DD)
+        #[arg(long, value_name = "תאריך")]
+        to: String,
+    },
+    /// דוח מע"מ לחודש או לשנה
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report vat --year <שנה> [--month <1-12>]"
+    )]
+    Vat {
+        /// שנה
+        #[arg(long, value_name = "שנה")]
+        year: i32,
+        /// חודש 1-12 (ללא חודש: כל השנה)
+        #[arg(long, value_name = "חודש")]
+        month: Option<u32>,
+    },
+    /// דוח מע"מ השוואתי: חודש מול החודש הקודם או אשתקד
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report vat-comparative --year <שנה> --month <1-12> --against prev|last-year"
+    )]
+    VatComparative {
+        /// שנה
+        #[arg(long, value_name = "שנה")]
+        year: i32,
+        /// חודש 1-12
+        #[arg(long, value_name = "חודש")]
+        month: u32,
+        /// השוואה מול: prev (החודש הקודם), last-year (אותו חודש אשתקד)
+        #[arg(long, value_name = "תקופה", hide_possible_values = true)]
+        against: VatAgainst,
+    },
+    /// דוח יתרות מע"מ מצטבר מתחילת השנה
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report vat-summary --year <שנה> --month <1-12>"
+    )]
+    VatSummary {
+        /// שנה
+        #[arg(long, value_name = "שנה")]
+        year: i32,
+        /// עד חודש 1-12, כולל
+        #[arg(long, value_name = "חודש")]
+        month: u32,
+    },
+    /// דוח מכירות לפי חודש, לקוח או פריט
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report sales --by month|customer|item --from <תאריך> --to <תאריך>"
+    )]
+    Sales {
+        /// חלוקה: month (חודש), customer (לקוח), item (פריט)
+        #[arg(long, value_name = "חלוקה", hide_possible_values = true)]
+        by: SalesBy,
+        #[command(flatten)]
+        period: PeriodArgs,
+    },
+    /// דוח רווח למסמכים, לפי פריטים או לפי לקוחות
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report profit --by doc|item|customer --from <תאריך> --to <תאריך>"
+    )]
+    Profit {
+        /// חלוקה: doc (מסמך), item (פריט), customer (לקוח)
+        #[arg(long, value_name = "חלוקה", hide_possible_values = true)]
+        by: ProfitBy,
+        #[command(flatten)]
+        period: PeriodArgs,
+    },
+    /// הכנסות והוצאות של פרויקט בתקופה, ותנועות שלא שויכו
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report project --code <קוד> --from <תאריך> --to <תאריך>"
+    )]
+    Project {
+        /// קוד הפרויקט
+        #[arg(long, value_name = "קוד")]
+        code: u32,
+        #[command(flatten)]
+        period: PeriodArgs,
+    },
+    /// צ'קים לפי תאריך פרעון
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report checks --from <תאריך> --to <תאריך>"
+    )]
+    Checks(PeriodArgs),
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum VatAgainst {
+    Prev,
+    LastYear,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum SalesBy {
+    Month,
+    Customer,
+    Item,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum ProfitBy {
+    Doc,
+    Item,
+    Customer,
+}
+
+#[derive(Args)]
+pub struct PeriodArgs {
+    /// מתאריך (YYYY-MM-DD)
+    #[arg(long, value_name = "תאריך")]
+    from: String,
+    /// עד תאריך (YYYY-MM-DD)
+    #[arg(long, value_name = "תאריך")]
+    to: String,
+}
+
+impl PeriodArgs {
+    pub(crate) fn period(&self) -> Result<Period, CliError> {
+        Ok(Period::new(parse_date(&self.from)?, parse_date(&self.to)?)?)
+    }
+}
+
+pub fn run(command: ReportCommand, db_path: &Path, business: &str) -> Result<(), CliError> {
+    let number = business.parse().map_err(StoreError::from)?;
+    let book = BusinessDb::open(db_path)?.open_book(&number)?;
+    match command {
+        ReportCommand::Ledger {
+            account_code,
+            period,
+        } => print_ledger(&book, account_code, period.period()?),
+        ReportCommand::TrialBalance { period, opening } => {
+            if opening {
+                print_opened_trial_balance(&book, period.period()?)
+            } else {
+                print_trial_balance(&book, period.period()?)
+            }
+        }
+        ReportCommand::Pnl(period) => print_profit_and_loss(&book, period.period()?),
+        ReportCommand::BalanceSheet { to } => print_balance_sheet(&book, parse_date(&to)?),
+        ReportCommand::BankRecon { account, to } => {
+            print_bank_recon(&book, &account, parse_date(&to)?)
+        }
+        ReportCommand::CustomerBalance { customer } => print_customer_balance(&book, customer),
+        ReportCommand::SupplierBalance { to } => {
+            let as_of = match to {
+                Some(text) => parse_date(&text)?,
+                None => chrono::Local::now().date_naive(),
+            };
+            print_supplier_balance(&book, as_of)
+        }
+        ReportCommand::Aging { to } => print_aging(&book, parse_date(&to)?),
+        ReportCommand::OpenDocs { customer } => print_open_docs(&book, customer),
+        ReportCommand::DueDocs { to } => print_due_docs(&book, parse_date(&to)?),
+        ReportCommand::DebtAging { to } => print_debt_aging(&book, parse_date(&to)?),
+        ReportCommand::Vat { year, month } => {
+            let period = vat_period(year, month).map_err(StoreError::from)?;
+            print_vat(&book, period)
+        }
+        ReportCommand::VatComparative {
+            year,
+            month,
+            against,
+        } => {
+            let against = match against {
+                VatAgainst::Prev => Against::PreviousMonth,
+                VatAgainst::LastYear => Against::SameMonthLastYear,
+            };
+            print_vat_comparative(&book, year, month, against)
+        }
+        ReportCommand::VatSummary { year, month } => print_vat_summary(&book, year, month),
+        ReportCommand::Sales { by, period } => print_sales(&book, by, period.period()?),
+        ReportCommand::Profit { by, period } => print_profit(&book, by, period.period()?),
+        ReportCommand::Project { code, period } => print_project(&book, code, period.period()?),
+        ReportCommand::Checks(period) => print_checks(&book, period.period()?),
+    }
+}
+
+fn print_project(book: &BookDb, code: u32, period: Period) -> Result<(), CliError> {
+    let project = book.find_project(code)?;
+    let report = book.project_report(code, period)?;
+
+    println!(
+        "דוח פרויקט {code} {} לתקופה {} עד {}",
+        project.name,
+        period.from(),
+        period.to()
+    );
+    println!("סה\"כ הכנסות: {}", ils(report.income));
+    println!("סה\"כ הוצאות: {}", ils(report.expense));
+    println!("נטו: {}", ils(report.net()));
+    if report.unassigned.is_empty() {
+        return Ok(());
+    }
+    println!("תנועות ללא פרויקט:");
+    println!("תאריך | אסמכתא | מספר | חשבון | סוג | סכום");
+    for line in report.unassigned {
+        println!(
+            "{} | {} | {} | {} | {} | {}",
+            line.date,
+            line.reference,
+            line.number,
+            line.account,
+            if line.income {
+                "הכנסה"
+            } else {
+                "הוצאה"
+            },
+            ils(line.amount),
+        );
+    }
+    Ok(())
+}
+
+/// The whole history up to the end of the period, needed for opening balances.
+fn entries_until(book: &BookDb, period: Period) -> Result<Vec<JournalEntry>, StoreError> {
+    book.list_entries(NaiveDate::MIN, period.to())
+}
+
+fn print_ledger(book: &BookDb, code: u32, period: Period) -> Result<(), CliError> {
+    let account = book
+        .list_accounts()?
+        .into_iter()
+        .find(|account| account.code == code)
+        .ok_or(StoreError::AccountNotFound(code))?;
+    let report = book.ledger(code, period)?;
+
+    println!(
+        "כרטסת חשבון {code} {} לתקופה {} עד {}",
+        account.name,
+        period.from(),
+        period.to()
+    );
+    println!("יתרת פתיחה: {}", balance_text(report.opening));
+    println!("תאריך | אסמכתא | מספר | תיאור | חובה | זכות | יתרה");
+    for line in report.lines {
+        let (debit, credit) = match line.side {
+            Side::Debit => (ils(line.amount), String::new()),
+            Side::Credit => (String::new(), ils(line.amount)),
+        };
+        println!(
+            "{} | {} | {} | {} | {debit} | {credit} | {}",
+            line.date,
+            line.reference,
+            line.number,
+            line.description,
+            balance_text(line.balance),
+        );
+    }
+    println!("יתרת סגירה: {}", balance_text(report.closing));
+    Ok(())
+}
+
+fn print_trial_balance(book: &BookDb, period: Period) -> Result<(), CliError> {
+    let accounts = book.list_accounts()?;
+    let report = trial_balance(&accounts, &entries_until(book, period)?, period)?;
+
+    println!("מאזן בוחן לתקופה {} עד {}", period.from(), period.to());
+    println!("חשבון | שם החשבון | חובה | זכות | יתרה");
+    for row in report.rows {
+        println!(
+            "{} | {} | {} | {} | {}",
+            row.code,
+            row.name,
+            ils(row.totals.debit),
+            ils(row.totals.credit),
+            balance_text(row.balance),
+        );
+    }
+    println!(
+        "סה\"כ | | {} | {} |",
+        ils(report.totals.debit),
+        ils(report.totals.credit)
+    );
+    Ok(())
+}
+
+fn print_opened_trial_balance(book: &BookDb, period: Period) -> Result<(), CliError> {
+    let report = book.opened_trial_balance(period)?;
+
+    println!(
+        "מאזן בוחן כולל יתרות פתיחה לתקופה {} עד {}",
+        period.from(),
+        period.to()
+    );
+    println!("חשבון | שם החשבון | פתיחה | חובה | זכות | יתרה");
+    for (brought, row) in report.rows {
+        println!(
+            "{} | {} | {} | {} | {} | {}",
+            row.code,
+            row.name,
+            balance_text(brought),
+            ils(row.totals.debit),
+            ils(row.totals.credit),
+            balance_text(row.balance),
+        );
+    }
+    println!(
+        "סה\"כ יתרות פתיחה: חובה {}, זכות {}",
+        ils(report.opening.debit),
+        ils(report.opening.credit)
+    );
+    println!(
+        "סה\"כ תנועות: חובה {}, זכות {}",
+        ils(report.totals.debit),
+        ils(report.totals.credit)
+    );
+    Ok(())
+}
+
+fn print_profit_and_loss(book: &BookDb, period: Period) -> Result<(), CliError> {
+    let entries = book.list_entries(period.from(), period.to())?;
+    let report = profit_and_loss(&book.list_accounts()?, &entries, period)?;
+
+    println!("דוח רווח והפסד לתקופה {} עד {}", period.from(), period.to());
+    println!("חשבון | שם החשבון | סכום");
+    for (number, section) in &report.sections {
+        print_section(&format!("סעיף {number}"), section);
+    }
+    println!("רווח (הפסד) נקי: {}", ils(report.net));
+    print_unclassified(&report.unclassified);
+    Ok(())
+}
+
+fn print_balance_sheet(book: &BookDb, to: NaiveDate) -> Result<(), CliError> {
+    let entries = book.list_entries(NaiveDate::MIN, to)?;
+    let report = balance_sheet(&book.list_accounts()?, &entries, to)?;
+
+    println!("מאזן נכון לתאריך {to}");
+    println!("חשבון | שם החשבון | סכום");
+    print_section("נכסים", &report.assets);
+    print_section("התחייבויות", &report.liabilities);
+    print_section("הון", &report.equity);
+    println!("רווח (הפסד) שטרם נסגר להון: {}", ils(report.profit));
+    print_unclassified(&report.unclassified);
+    println!("סה\"כ נכסים: {}", ils(report.assets.total));
+    println!(
+        "סה\"כ התחייבויות והון: {}",
+        ils(report.liabilities_and_equity)
+    );
+    if report.gap == 0 {
+        println!("המאזן מאוזן");
+    } else {
+        println!(
+            "המאזן אינו מאוזן, הפרש (נכסים פחות התחייבויות והון): {}",
+            ils(report.gap)
+        );
+    }
+    Ok(())
+}
+
+fn print_section(title: &str, section: &Section) {
+    println!("{title}");
+    for row in &section.rows {
+        println!("{} | {} | {}", row.code, row.name, ils(row.amount));
+    }
+    println!("סה\"כ {title}: {}", ils(section.total));
+}
+
+fn print_unclassified(section: &Section) {
+    if section.rows.is_empty() {
+        return;
+    }
+    println!("חשבונות לא מסווגים (ללא סעיף דוח, אינם נכללים בסיכומים)");
+    for row in &section.rows {
+        println!("{} | {} | {}", row.code, row.name, balance_text(row.amount));
+    }
+}
+
+fn print_customer_balance(book: &BookDb, customer: i64) -> Result<(), CliError> {
+    let name = book.find_customer(customer)?.customer.name;
+    let items = book.open_items(Some(customer), None)?;
+    let credits = book.credits(Some(customer), None)?;
+    let total = balance(&items, &credits)?;
+    println!("יתרת לקוח {name}, לפי כל המסמכים והקבלות שנקלטו");
+    for credit in credits {
+        println!("מסמכים פתוחים: {}", ils(balance(&items, &[])?));
+        println!("זיכוי לקוח: {}", ils(-credit.amount));
+    }
+    println!("יתרה פתוחה: {}", ils(total));
+    Ok(())
+}
+
+fn print_supplier_balance(book: &BookDb, as_of: NaiveDate) -> Result<(), CliError> {
+    let balances = book.supplier_balances(as_of)?;
+    println!("יתרות ספקים נכון לתאריך {as_of}");
+    if balances.is_empty() {
+        println!("לא נמצאו חשבוניות פתוחות");
+    }
+    for supplier in balances {
+        println!("{} | יתרה {}", supplier.name, ils(supplier.balance));
+        for invoice in supplier.invoices {
+            println!(
+                "    {} מספר {} | {} | {}",
+                auden_core::expense::LABEL,
+                invoice.number,
+                invoice.content.date,
+                ils(invoice.totals.total),
+            );
+        }
+        for purchase in supplier.purchases {
+            println!(
+                "    {} מספר {} | {} | {}",
+                purchase.kind.label(),
+                purchase.number,
+                purchase.date,
+                ils(purchase.total),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn print_aging(book: &BookDb, as_of: NaiveDate) -> Result<(), CliError> {
+    let items = book.open_items(None, Some(as_of))?;
+    let report = aging(&items, &book.credits(None, Some(as_of))?, as_of)?;
+
+    println!("דוח גיול יתרות נכון לתאריך {as_of}");
+    let headers: Vec<&str> = Bucket::ALL.iter().map(|bucket| bucket.label()).collect();
+    println!("לקוח | {} | סה\"כ", headers.join(" | "));
+    for (customer, amounts) in report.rows {
+        let name = book.find_customer(customer)?.customer.name;
+        println!("{name} | {}", aged_columns(amounts));
+    }
+    for credit in report.credits {
+        let name = book.find_customer(credit.customer)?.customer.name;
+        let empty = " |".repeat(Bucket::ALL.len());
+        println!("{name} - זיכוי לקוח{empty} | {}", ils(-credit.amount));
+    }
+    let net = AgedAmounts {
+        total: report.balance,
+        ..report.totals
+    };
+    println!("סה\"כ | {}", aged_columns(net));
+    Ok(())
+}
+
+fn print_checks(book: &BookDb, period: Period) -> Result<(), CliError> {
+    let report = book.cheque_report(period.from(), period.to())?;
+    println!(
+        "צ'קים לפי תאריך פרעון לתקופה {} עד {}",
+        period.from(),
+        period.to()
+    );
+    println!("צ'קים שחזרו או בוטלו אינם נכללים בסיכומים");
+    for month in &report.months {
+        println!(
+            "{} - {:02}/{}",
+            month.direction.label(),
+            month.month,
+            month.year
+        );
+        println!("תאריך פרעון | מספר | בנק | סניף | לקוח/מוטב | סכום | מצב");
+        for cheque in &month.cheques {
+            println!(
+                "{} | {} | {} | {} | {} | {} | {}",
+                cheque.due,
+                cheque.number,
+                cheque.bank,
+                cheque.branch,
+                cheque.party,
+                ils(cheque.amount),
+                cheque.status.label(),
+            );
+        }
+        println!("סה\"כ לחודש: {}", ils(month.total));
+    }
+    println!("סה\"כ צ'קים שהתקבלו: {}", ils(report.received_total));
+    println!("סה\"כ צ'קים שהונפקו: {}", ils(report.issued_total));
+    Ok(())
+}
+
+fn print_open_docs(book: &BookDb, customer: Option<i64>) -> Result<(), CliError> {
+    let entries = book.open_entries(customer, None)?;
+    println!("מסמכים פתוחים, לפי כל המסמכים והקבלות שנקלטו");
+    println!("לקוח | מסמך | תאריך | סה\"כ | שולם | זוכה | יתרה פתוחה");
+    for entry in &entries {
+        let name = book.find_customer(entry.item.customer)?.customer.name;
+        println!(
+            "{name} | {} {} | {} | {}",
+            entry.kind.label(),
+            entry.number,
+            entry.item.date,
+            open_columns(entry)
+        );
+    }
+    let items: Vec<_> = entries.iter().map(|entry| entry.item).collect();
+    println!("סה\"כ יתרה פתוחה: {}", ils(balance(&items, &[])?));
+    Ok(())
+}
+
+fn print_due_docs(book: &BookDb, as_of: NaiveDate) -> Result<(), CliError> {
+    let due = due_documents(&book.open_entries(None, Some(as_of))?, as_of);
+    println!("מסמכים לתשלום, מועד פירעון עד {as_of}");
+    println!("מועד פירעון | ימי פיגור | לקוח | מסמך | תאריך | סה\"כ | שולם | זוכה | יתרה פתוחה");
+    for (entry, days) in &due {
+        let name = book.find_customer(entry.item.customer)?.customer.name;
+        println!(
+            "{} | {days} | {name} | {} {} | {} | {}",
+            entry.item.due_date(),
+            entry.kind.label(),
+            entry.number,
+            entry.item.date,
+            open_columns(entry)
+        );
+    }
+    let items: Vec<_> = due.iter().map(|(entry, _)| entry.item).collect();
+    println!("סה\"כ לתשלום: {}", ils(balance(&items, &[])?));
+    Ok(())
+}
+
+fn open_columns(entry: &OpenEntry) -> String {
+    [entry.total, entry.paid, entry.credited, entry.item.balance]
+        .map(ils)
+        .join(" | ")
+}
+
+fn print_debt_aging(book: &BookDb, as_of: NaiveDate) -> Result<(), CliError> {
+    let items = book.open_items(None, Some(as_of))?;
+    let report = monthly_aging(&items, &book.credits(None, Some(as_of))?, as_of)
+        .map_err(StoreError::from)?;
+
+    println!("גיול חובות לפי חודשים נכון לתאריך {as_of}");
+    let headers: Vec<&str> = Bucket::ALL.iter().map(|bucket| bucket.label()).collect();
+    println!("חודש המסמך | {} | סה\"כ", headers.join(" | "));
+    for ((year, month), amounts) in report.rows {
+        println!("{year:04}-{month:02} | {}", aged_columns(amounts));
+    }
+    println!("סה\"כ חובות | {}", aged_columns(report.totals));
+    println!("זיכוי לקוחות: {}", ils(-report.credit));
+    println!("סה\"כ יתרות לקוחות: {}", ils(report.balance));
+    Ok(())
+}
+
+fn print_vat(book: &BookDb, period: Period) -> Result<(), CliError> {
+    let entries = book.list_entries(period.from(), period.to())?;
+    let report = vat_report(
+        &book.list_accounts()?,
+        &book.list_sort_codes()?,
+        &entries,
+        period,
+    )
+    .map_err(StoreError::from)?;
+
+    println!("דוח מע\"מ לתקופה {} עד {}", period.from(), period.to());
+    println!("עסקאות חייבות: {}", ils(report.taxable_sales));
+    println!("מע\"מ עסקאות: {}", ils(report.output_vat));
+    println!("עסקאות פטורות: {}", ils(report.exempt_sales));
+    println!("תשומות: {}", ils(report.inputs));
+    println!("מע\"מ תשומות: {}", ils(report.input_vat));
+    println!("תשומות ציוד: {}", ils(report.equipment_inputs));
+    println!("מע\"מ תשומות ציוד: {}", ils(report.equipment_input_vat));
+    if report.net < 0 {
+        let refund = format_agorot(report.net);
+        println!("מע\"מ להחזר: {} ₪", refund.trim_start_matches('-'));
+    } else {
+        println!("מע\"מ לתשלום: {}", ils(report.net));
+    }
+    Ok(())
+}
+
+fn month_report(book: &BookDb, year: i32, month: u32) -> Result<(Period, VatReport), CliError> {
+    let period = vat_period(year, Some(month)).map_err(StoreError::from)?;
+    let report = vat_report(
+        &book.list_accounts()?,
+        &book.list_sort_codes()?,
+        &book.list_entries(period.from(), period.to())?,
+        period,
+    )
+    .map_err(StoreError::from)?;
+    Ok((period, report))
+}
+
+fn print_vat_comparative(
+    book: &BookDb,
+    year: i32,
+    month: u32,
+    against: Against,
+) -> Result<(), CliError> {
+    let (other_year, other_month) = against.of(year, month).map_err(StoreError::from)?;
+    let (period, current) = month_report(book, year, month)?;
+    let (other_period, compared) = month_report(book, other_year, other_month)?;
+    let columns = compare_vat(&current, &compared).map_err(StoreError::from)?;
+
+    println!(
+        "דוח מע\"מ השוואתי לתקופה {} עד {} מול {} עד {}",
+        period.from(),
+        period.to(),
+        other_period.from(),
+        other_period.to()
+    );
+    let labels = columns.map(|column| column.label).join(" | ");
+    println!("שורה | {labels}");
+    println!(
+        "תקופה נוכחית | {}",
+        columns.map(|column| ils(column.current)).join(" | ")
+    );
+    println!(
+        "תקופת השוואה | {}",
+        columns.map(|column| ils(column.compared)).join(" | ")
+    );
+    println!(
+        "הפרש | {}",
+        columns
+            .map(|column| signed_ils(column.difference))
+            .join(" | ")
+    );
+    Ok(())
+}
+
+fn signed_ils(agorot: i64) -> String {
+    let plus = if agorot > 0 { "+" } else { "" };
+    format!("{plus}{}", ils(agorot))
+}
+
+fn print_vat_summary(book: &BookDb, year: i32, month: u32) -> Result<(), CliError> {
+    let to = vat_period(year, Some(month))
+        .map_err(StoreError::from)?
+        .to();
+    let from = vat_period(year, Some(1)).map_err(StoreError::from)?.from();
+    let summary = vat_summary(
+        &book.list_accounts()?,
+        &book.list_sort_codes()?,
+        &book.list_entries(from, to)?,
+        year,
+        month,
+    )
+    .map_err(StoreError::from)?;
+
+    println!("דוח יתרות מע\"מ מצטבר לתקופה {from} עד {to}");
+    println!("חודש | עסקאות חייבות | מע\"מ עסקאות | מע\"מ תשומות | מע\"מ תשומות ציוד | יתרת מע\"מ");
+    let row = |report: &VatReport| {
+        [
+            report.taxable_sales,
+            report.output_vat,
+            report.input_vat,
+            report.equipment_input_vat,
+            report.net,
+        ]
+        .map(ils)
+        .join(" | ")
+    };
+    for (month, report) in &summary.months {
+        println!("{year:04}-{month:02} | {}", row(report));
+    }
+    println!("מצטבר | {}", row(&summary.total));
+    Ok(())
+}
+
+fn print_sales(book: &BookDb, by: SalesBy, period: Period) -> Result<(), CliError> {
+    let sales = book.sales(period)?;
+    let title = match by {
+        SalesBy::Month => "חודש",
+        SalesBy::Customer => "לקוח",
+        SalesBy::Item => "פריט",
+    };
+    println!(
+        "דוח מכירות לפי {title} לתקופה {} עד {}",
+        period.from(),
+        period.to()
+    );
+    match by {
+        SalesBy::Month => print_sales_by_month(&sales),
+        SalesBy::Customer => print_sales_by_customer(book, &sales)?,
+        SalesBy::Item => print_sales_by_item(book, &sales)?,
+    }
+    Ok(())
+}
+
+fn print_sales_by_month(sales: &[Sale]) {
+    println!("חודש | מספר מסמכים | סה\"כ לפני מע\"מ | מע\"מ | סה\"כ");
+    for row in by_month(sales) {
+        println!(
+            "{:04}-{:02} | {} | {} | {} | {}",
+            row.year,
+            row.month,
+            row.totals.documents,
+            ils(row.totals.net),
+            ils(row.totals.vat),
+            ils(row.totals.total),
+        );
+    }
+    let all = totals(sales);
+    println!(
+        "סה\"כ | {} | {} | {} | {}",
+        all.documents,
+        ils(all.net),
+        ils(all.vat),
+        ils(all.total)
+    );
+}
+
+fn print_sales_by_customer(book: &BookDb, sales: &[Sale]) -> Result<(), CliError> {
+    println!("לקוח | סה\"כ כולל מע\"מ | אחוז מהמכירות");
+    for row in by_customer(sales) {
+        let name = book.find_customer(row.customer)?.customer.name;
+        let share = row.share.map_or_else(|| "-".to_owned(), percent);
+        println!("{name} | {} | {share}", ils(row.total));
+    }
+    println!("סה\"כ | {} |", ils(totals(sales).total));
+    Ok(())
+}
+
+fn print_sales_by_item(book: &BookDb, sales: &[Sale]) -> Result<(), CliError> {
+    let report = by_item(sales);
+    println!("מספר פריט | שם הפריט | כמות | סכום לפני מע\"מ");
+    for row in report.rows {
+        let (number, name) = match row.item {
+            Some(number) => (number.to_string(), book.find_item(number)?.name),
+            None => (String::new(), "ללא כרטיס פריט".to_owned()),
+        };
+        // A period may hold more returns by credit note than sales.
+        let sign = if row.quantity < 0 { "-" } else { "" };
+        let quantity = format_quantity(row.quantity.abs());
+        println!("{number} | {name} | {sign}{quantity} | {}", ils(row.amount));
+    }
+    if report.unallocated != 0 {
+        println!(
+            " | זיכויים לפי סכום, ללא שיוך לפריט | | {}",
+            ils(report.unallocated)
+        );
+    }
+    println!("סה\"כ | | | {}", ils(report.total));
+    Ok(())
+}
+
+fn print_profit(book: &BookDb, by: ProfitBy, period: Period) -> Result<(), CliError> {
+    let documents = book.profit_documents(period)?;
+    let title = match by {
+        ProfitBy::Doc => "למסמכים",
+        ProfitBy::Item => "לפי פריטים",
+        ProfitBy::Customer => "לפי לקוחות",
+    };
+    println!(
+        "דוח רווח {title} לתקופה {} עד {}",
+        period.from(),
+        period.to()
+    );
+    match by {
+        ProfitBy::Doc => {
+            println!("תאריך | מסמך | הכנסה | עלות | רווח");
+            let report = profit::by_document(&documents);
+            for ((date, label, number), row) in &report.rows {
+                println!("{date} | {label} {number} | {}", profit_columns(*row));
+            }
+            print_profit_total("סה\"כ | ", &report);
+        }
+        ProfitBy::Item => {
+            println!("מספר פריט | שם הפריט | הכנסה | עלות | רווח");
+            let report = profit::by_item(&documents);
+            for &(number, row) in &report.rows {
+                let name = book.find_item(number)?.name;
+                println!("{number} | {name} | {}", profit_columns(row));
+            }
+            if report.unallocated != 0 {
+                println!(
+                    " | זיכויים לפי סכום, ללא שיוך לפריט | {} | |",
+                    ils(report.unallocated)
+                );
+            }
+            print_profit_total("סה\"כ | ", &report);
+        }
+        ProfitBy::Customer => {
+            println!("לקוח | הכנסה | עלות | רווח");
+            let report = profit::by_customer(&documents);
+            for &(customer, row) in &report.rows {
+                let name = book.find_customer(customer)?.customer.name;
+                println!("{name} | {}", profit_columns(row));
+            }
+            print_profit_total("סה\"כ", &report);
+        }
+    }
+    Ok(())
+}
+
+fn print_profit_total<K>(label: &str, report: &ProfitReport<K>) {
+    println!("{label} | {}", profit_columns(report.total));
+    if report.missing.is_empty() {
+        return;
+    }
+    println!("שורות ללא עלות (אינן נכללות בסיכומים)");
+    println!("מסמך | שורה | הכנסה");
+    for line in &report.missing {
+        println!(
+            "{} {} | {} | {}",
+            line.label,
+            line.number,
+            line.line_no,
+            ils(line.revenue)
+        );
+    }
+}
+
+fn profit_columns(row: Profit) -> String {
+    format!(
+        "{} | {} | {}",
+        ils(row.revenue),
+        ils(row.cost),
+        ils(row.profit())
+    )
+}
+
+/// Basis points as a percentage with two decimals.
+fn percent(basis_points: i64) -> String {
+    let sign = if basis_points < 0 { "-" } else { "" };
+    let value = basis_points.unsigned_abs();
+    format!("{sign}{}.{:02}%", value / 100, value % 100)
+}
+
+fn aged_columns(amounts: AgedAmounts) -> String {
+    let columns: Vec<String> = Bucket::ALL
+        .iter()
+        .map(|&bucket| amounts.get(bucket))
+        .chain([amounts.total])
+        .map(ils)
+        .collect();
+    columns.join(" | ")
+}
+
+fn ils(agorot: i64) -> String {
+    format!("{} ₪", format_agorot(agorot))
+}
+
+/// The amount without a sign, followed by its direction.
+fn balance_text(balance: i64) -> String {
+    let amount = format_agorot(balance).trim_start_matches('-').to_owned();
+    match balance_side(balance) {
+        Some(side) => format!("{amount} ₪ {}", side.label()),
+        None => format!("{amount} ₪"),
+    }
+}
+
+fn print_bank_recon(book: &BookDb, account: &str, to: NaiveDate) -> Result<(), CliError> {
+    let report = book.bank_reconciliation(parse_bank_account(account)?, to)?;
+    println!("התאמת בנק {account} נכון ל-{to}");
+    println!("יתרה בספרים: {}", format_agorot(report.book_balance));
+    println!("יתרה בדף הבנק: {}", format_agorot(report.statement_balance));
+    println!(
+        "הפרש (ספרים פחות בנק): {}",
+        format_agorot(report.difference().map_err(StoreError::from)?)
+    );
+    println!(
+        "מתוכו לא מוסבר בתנועות הלא מותאמות: {}",
+        format_agorot(report.unexplained().map_err(StoreError::from)?)
+    );
+    println!("תנועות בספרים שלא הותאמו: {}", report.unmatched_book.len());
+    for line in &report.unmatched_book {
+        println!(
+            "{} | {} | {} | {} | {}",
+            line.id,
+            line.date,
+            format_agorot(line.amount),
+            line.reference,
+            line.description,
+        );
+    }
+    println!(
+        "שורות בדף הבנק שלא הותאמו: {}",
+        report.unmatched_statement.len()
+    );
+    for row in &report.unmatched_statement {
+        println!(
+            "{} | {} | {} | {} | {}",
+            row.id,
+            row.date,
+            format_agorot(row.amount),
+            row.reference,
+            row.description,
+        );
+    }
+    Ok(())
+}

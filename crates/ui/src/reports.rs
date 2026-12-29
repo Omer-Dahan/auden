@@ -1,0 +1,516 @@
+//! Reports (דוחות): trial balance, profit and loss, the periodic VAT report and the aging of
+//! customer balances, on screen and as the CSV file the CLI writes.
+
+use std::path::{Path, PathBuf};
+
+use auden_core::report::Period;
+use auden_core::vat::vat_period;
+use auden_store::{BookDb, BusinessDb, Cell, ReportPeriod, ReportTable, StoreError};
+use chrono::{Datelike, NaiveDate};
+use gpui::{AnyElement, Context, Div, Entity, div, prelude::*, px};
+
+use crate::documents::{day, ils, parse_day};
+use crate::field::Field;
+use crate::kit::{self, Icon, Tone, Variant, ltr, t};
+use crate::theme as th;
+
+pub(crate) const MONTHS: [&str; 13] = [
+    "כל השנה",
+    "ינואר",
+    "פברואר",
+    "מרץ",
+    "אפריל",
+    "מאי",
+    "יוני",
+    "יולי",
+    "אוגוסט",
+    "ספטמבר",
+    "אוקטובר",
+    "נובמבר",
+    "דצמבר",
+];
+/// How many years back the VAT report offers: the period books are kept for.
+const YEARS: i32 = 8;
+/// The CSV's aging headings are too long for seven columns on screen.
+const AGING_HEADERS: [&str; 7] = [
+    "לקוח",
+    "טרם לפירעון",
+    "1-30 ימים",
+    "31-60 ימים",
+    "61-90 ימים",
+    "מעל 90 ימים",
+    "סה\"כ",
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    TrialBalance,
+    ProfitAndLoss,
+    Vat,
+    Aging,
+}
+
+impl Kind {
+    const ALL: [Self; 4] = [
+        Self::TrialBalance,
+        Self::ProfitAndLoss,
+        Self::Vat,
+        Self::Aging,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::TrialBalance => "מאזן בוחן",
+            Self::ProfitAndLoss => "רווח והפסד",
+            Self::Vat => "דוח מע\"מ תקופתי",
+            Self::Aging => "גיול יתרות לקוחות",
+        }
+    }
+
+    /// Names the report in the export file and in `AUDEN_DIALOG`.
+    fn slug(self) -> &'static str {
+        match self {
+            Self::TrialBalance => "trial-balance",
+            Self::ProfitAndLoss => "pnl",
+            Self::Vat => "vat",
+            Self::Aging => "aging",
+        }
+    }
+
+    /// What the report lists, said when there is nothing to list yet.
+    fn promise(self) -> &'static str {
+        match self {
+            Self::TrialBalance => "כאן יופיעו החשבונות עם סכומי החובה, הזכות והיתרה בתקופה",
+            Self::ProfitAndLoss => "כאן יופיעו ההכנסות וההוצאות לפי סעיפים והרווח או ההפסד",
+            Self::Vat => "כאן יופיעו העסקאות, התשומות והמע\"מ לתשלום או להחזר",
+            Self::Aging => "כאן יופיעו הלקוחות שחייבים כסף, לפי ותק הפיגור",
+        }
+    }
+
+    fn widths(self) -> &'static [f32] {
+        match self {
+            Self::TrialBalance => &[0.7, 1.8, 1.2, 1.2, 1.2, 0.8],
+            Self::ProfitAndLoss => &[1.4, 0.7, 1.8, 1.2],
+            Self::Vat => &[1.6, 1., 1.],
+            Self::Aging => &[1.5, 1.1, 1., 1., 1., 1., 1.1],
+        }
+    }
+}
+
+/// What was asked for, as typed.
+#[derive(Clone, PartialEq, Eq)]
+struct Query {
+    kind: Kind,
+    from: String,
+    to: String,
+    as_of: String,
+    year: i32,
+    /// 0 is the whole year, otherwise the month's number.
+    month: u32,
+}
+
+impl Query {
+    /// The period asked for, or what is wrong with the typed dates.
+    fn period(&self) -> Result<ReportPeriod, String> {
+        let typed = |text: &str| parse_day(text)?.ok_or_else(|| "יש למלא את התאריך".to_owned());
+        match self.kind {
+            Kind::TrialBalance | Kind::ProfitAndLoss => {
+                Period::new(typed(&self.from)?, typed(&self.to)?)
+                    .map(ReportPeriod::Range)
+                    .map_err(|e| e.to_string())
+            }
+            Kind::Vat => vat_period(self.year, (self.month > 0).then_some(self.month))
+                .map(ReportPeriod::Range)
+                .map_err(|e| e.to_string()),
+            Kind::Aging => typed(&self.as_of).map(ReportPeriod::AsOf),
+        }
+    }
+}
+
+pub(crate) fn open_book(db: &Path, book: &str) -> Result<BookDb, StoreError> {
+    BusinessDb::open(db)?.open_book(&book.parse()?)
+}
+
+fn read(book: &BookDb, kind: Kind, period: ReportPeriod) -> Result<ReportTable, StoreError> {
+    match (kind, period) {
+        (Kind::TrialBalance, ReportPeriod::Range(p)) => book.trial_balance_table(p),
+        (Kind::ProfitAndLoss, ReportPeriod::Range(p)) => book.profit_and_loss_table(p),
+        (Kind::Vat, ReportPeriod::Range(p)) => book.vat_table(p),
+        (_, ReportPeriod::AsOf(date)) => book.aging_table(date),
+        (Kind::Aging, ReportPeriod::Range(p)) => book.aging_table(p.to()),
+    }
+}
+
+/// The period in words, as shown above the table.
+pub(crate) fn period_text(period: ReportPeriod) -> String {
+    match period {
+        ReportPeriod::Range(p) => {
+            format!("לתקופה מ-{} עד {}", ltr(day(p.from())), ltr(day(p.to())))
+        }
+        ReportPeriod::AsOf(date) => format!("נכון לתאריך {}", ltr(day(date))),
+    }
+}
+
+fn file_name(book: &str, kind: Kind, period: ReportPeriod) -> String {
+    let dates = match period {
+        ReportPeriod::Range(p) => format!("{}_{}", p.from(), p.to()),
+        ReportPeriod::AsOf(date) => date.to_string(),
+    };
+    format!("{book}-{}-{dates}.csv", kind.slug())
+}
+
+/// `AUDEN_EXPORT_DIR`, or a folder beside the registry.
+pub(crate) fn export_dir(db: &Path) -> PathBuf {
+    std::env::var_os("AUDEN_EXPORT_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| db.with_file_name("exports"))
+}
+
+pub(crate) fn write_csv(dir: &Path, name: &str, table: &ReportTable) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(name);
+    std::fs::write(&path, table.csv())?;
+    Ok(path)
+}
+
+pub struct Reports {
+    db: PathBuf,
+    book: Option<String>,
+    kind: Kind,
+    from: Entity<Field>,
+    to: Entity<Field>,
+    as_of: Entity<Field>,
+    year: i32,
+    month: u32,
+    this_year: i32,
+    /// The query the table below was read for.
+    shown: Option<Query>,
+    table: Result<ReportTable, String>,
+    /// What the last export did.
+    exported: Option<Result<PathBuf, String>>,
+}
+
+fn date_field(date: NaiveDate, cx: &mut Context<Reports>) -> Entity<Field> {
+    let field = cx.new(|cx| Field::new(true, cx));
+    field.update(cx, |f, cx| f.set(&day(date), cx));
+    cx.observe(&field, |this, _, cx| this.refresh(cx)).detach();
+    field
+}
+
+impl Reports {
+    pub fn new(db: PathBuf, book: Option<String>, cx: &mut Context<Self>) -> Self {
+        let today = chrono::Local::now().date_naive();
+        let new_year = today.with_ordinal(1).unwrap_or(today);
+        let mut this = Reports {
+            db,
+            book,
+            kind: Kind::TrialBalance,
+            from: date_field(new_year, cx),
+            to: date_field(today, cx),
+            as_of: date_field(today, cx),
+            year: today.year(),
+            month: today.month(),
+            this_year: today.year(),
+            shown: None,
+            table: Err(String::new()),
+            exported: None,
+        };
+        this.refresh(cx);
+        this
+    }
+
+    fn query(&self, cx: &gpui::App) -> Query {
+        let text = |field: &Entity<Field>| field.read(cx).text().to_owned();
+        Query {
+            kind: self.kind,
+            from: text(&self.from),
+            to: text(&self.to),
+            as_of: text(&self.as_of),
+            year: self.year,
+            month: self.month,
+        }
+    }
+
+    /// Reads the report again when what was asked for has changed.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let query = self.query(cx);
+        if self.shown.as_ref() != Some(&query) {
+            self.exported = None;
+            self.table = match &self.book {
+                Some(book) => query.period().and_then(|period| {
+                    open_book(&self.db, book)
+                        .and_then(|book| read(&book, query.kind, period))
+                        .map_err(|e| e.to_string())
+                }),
+                None => Err(String::new()),
+            };
+            self.shown = Some(query);
+        }
+        cx.notify();
+    }
+
+    /// The book may have changed since the last visit.
+    pub fn visit(&mut self, cx: &mut Context<Self>) {
+        self.shown = None;
+        self.refresh(cx);
+    }
+
+    pub fn open_book(&mut self, book: Option<String>, cx: &mut Context<Self>) {
+        self.book = book;
+        self.visit(cx);
+    }
+
+    fn export(&mut self, cx: &mut Context<Self>) {
+        kit::close_menu();
+        let (Some(book), Ok(table)) = (&self.book, &self.table) else {
+            return;
+        };
+        let name = file_name(book, self.kind, table.period);
+        self.exported =
+            Some(write_csv(&export_dir(&self.db), &name, table).map_err(|e| e.to_string()));
+        cx.notify();
+    }
+
+    /// `AUDEN_DIALOG=<report>[-export]`, for example `vat-export`: picks the report and writes
+    /// its CSV file.
+    pub fn script(&mut self, step: &str, cx: &mut Context<Self>) {
+        let (slug, export) = match step.strip_suffix("-export") {
+            Some(slug) => (slug, true),
+            None => (step, false),
+        };
+        let Some(kind) = Kind::ALL.into_iter().find(|k| k.slug() == slug) else {
+            return;
+        };
+        self.kind = kind;
+        self.refresh(cx);
+        if export {
+            self.export(cx);
+        }
+    }
+
+    pub fn actions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.table.as_ref().ok().filter(|table| !table.empty)?;
+        let button = kit::button("report-export", t("ייצוא CSV"), Variant::Primary)
+            .on_click(cx.listener(|this, _, _, cx| this.export(cx)));
+        Some(button.into_any_element())
+    }
+
+    pub fn body(&self, cx: &mut Context<Self>) -> Div {
+        if self.book.is_none() {
+            return div().child(kit::empty_state(
+                Icon::Pulse,
+                t("לא נבחר עסק"),
+                t("אחרי בחירת עסק ברשימת העוסקים יופיעו כאן הדוחות שלו"),
+            ));
+        }
+        let groups = kit::groups().child(self.controls(cx));
+        let exported = self.exported.as_ref().map(|result| match result {
+            Ok(path) => kit::banner(
+                Tone::Ok,
+                t("קובץ ה-CSV נשמר"),
+                Some(ltr(path.display().to_string()).into()),
+            ),
+            Err(e) => kit::banner(Tone::Bad, t("קובץ ה-CSV לא נשמר"), Some(t(e))),
+        });
+        let groups = groups.children(exported);
+        match &self.table {
+            Err(e) => groups.child(kit::banner(
+                Tone::Bad,
+                t("אי אפשר להציג את הדוח"),
+                Some(t(e)),
+            )),
+            Ok(table) => {
+                let title = format!("{} {}", self.kind.name(), period_text(table.period));
+                let content = if table.empty {
+                    kit::card().child(kit::empty_state(
+                        Icon::Pulse,
+                        t("אין נתונים בתקופה הזו"),
+                        t(self.kind.promise()),
+                    ))
+                } else {
+                    grid(self.kind, table)
+                };
+                let note = match self.kind {
+                    Kind::TrialBalance => Some("תנועות התקופה בלבד, ללא יתרות פתיחה"),
+                    Kind::Aging => Some("הימים נספרים ממועד הפירעון"),
+                    _ => None,
+                }
+                .map(|text| kit::note(t(text)));
+                groups.child(kit::group(t(&title)).child(content).children(note))
+            }
+        }
+    }
+
+    fn controls(&self, cx: &mut Context<Self>) -> Div {
+        let view = cx.entity();
+        let selected = Kind::ALL.iter().position(|&k| k == self.kind).unwrap_or(0);
+        let kind = kit::combo(
+            "report-kind",
+            kit::choices(Kind::ALL.map(|k| t(k.name()))),
+            selected,
+            move |i, _, cx| {
+                view.update(cx, |this, cx| {
+                    this.kind = Kind::ALL[i];
+                    this.refresh(cx);
+                })
+            },
+        );
+        let row = kit::row()
+            .items_end()
+            .flex_wrap()
+            .gap(px(th::S_12))
+            .child(labelled("דוח", div().child(kind)));
+        let dated = |label: &str, field: &Entity<Field>| {
+            labelled(label, div().w(px(140.)).child(field.clone()))
+        };
+        let row = match self.kind {
+            Kind::TrialBalance | Kind::ProfitAndLoss => row
+                .child(dated("מתאריך", &self.from))
+                .child(dated("עד תאריך", &self.to)),
+            Kind::Aging => row.child(dated("נכון לתאריך", &self.as_of)),
+            Kind::Vat => {
+                let view = cx.entity();
+                let month = kit::combo(
+                    "report-month",
+                    kit::choices(MONTHS.map(t)),
+                    self.month as usize,
+                    move |i, _, cx| {
+                        view.update(cx, |this, cx| {
+                            this.month = i as u32;
+                            this.refresh(cx);
+                        })
+                    },
+                );
+                let view = cx.entity();
+                let newest = self.this_year;
+                let year = kit::combo(
+                    "report-year",
+                    kit::choices((0..YEARS).map(|back| ltr((newest - back).to_string()).into())),
+                    (newest - self.year) as usize,
+                    move |i, _, cx| {
+                        view.update(cx, |this, cx| {
+                            this.year = newest - i as i32;
+                            this.refresh(cx);
+                        })
+                    },
+                );
+                row.child(labelled("חודש", div().child(month)))
+                    .child(labelled("שנה", div().child(year)))
+            }
+        };
+        kit::card().child(row)
+    }
+}
+
+pub(crate) fn labelled(label: &str, control: Div) -> Div {
+    kit::col()
+        .gap(px(th::S_4))
+        .child(kit::small(t(label)))
+        .child(control)
+}
+
+pub(crate) fn cell_text(cell: &Cell) -> String {
+    match cell {
+        Cell::Text(value) if value.is_empty() => String::new(),
+        Cell::Text(value) => t(value).to_string(),
+        Cell::Code(value) => ltr(value),
+        Cell::Money(amount) => ltr(ils(*amount)),
+        Cell::Empty => String::new(),
+    }
+}
+
+fn grid(kind: Kind, table: &ReportTable) -> Div {
+    let headers = if kind == Kind::Aging {
+        AGING_HEADERS.iter().map(|h| t(h)).collect()
+    } else {
+        table.headers.iter().map(|h| t(h)).collect()
+    };
+    let rows = table
+        .rows
+        .iter()
+        .map(|row| {
+            row.cells
+                .iter()
+                .map(|cell| {
+                    let text = cell_text(cell);
+                    if row.summary {
+                        kit::strong(text).into_any_element()
+                    } else {
+                        div().child(text).into_any_element()
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    kit::table(headers, kind.widths(), rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table(book: &BookDb, kind: Kind, today: NaiveDate) -> ReportTable {
+        let query = Query {
+            kind,
+            from: "01/01/2026".to_owned(),
+            to: day(today),
+            as_of: day(today),
+            year: 2026,
+            month: 0,
+        };
+        read(book, kind, query.period().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn sample_data_fills_every_report_and_exports_what_the_cli_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+        let source = crate::demo::create(dir.path(), today).unwrap();
+        let book = open_book(&source.db, &source.book.unwrap()).unwrap();
+        for kind in Kind::ALL {
+            let report = table(&book, kind, today);
+            assert!(!report.empty, "{}", kind.slug());
+            assert_eq!(report.headers.len(), kind.widths().len());
+            for row in &report.rows {
+                assert_eq!(row.cells.len(), report.headers.len());
+            }
+            let path = write_csv(&dir.path().join("exports"), kind.slug(), &report).unwrap();
+            let written = std::fs::read_to_string(path).unwrap();
+            let cli = match report.period {
+                ReportPeriod::Range(p) if kind == Kind::TrialBalance => book.trial_balance_csv(p),
+                ReportPeriod::Range(p) if kind == Kind::ProfitAndLoss => {
+                    book.profit_and_loss_csv(p)
+                }
+                ReportPeriod::Range(p) => book.vat_csv(p),
+                ReportPeriod::AsOf(date) => book.aging_csv(date),
+            };
+            assert!(written.starts_with('\u{feff}'));
+            assert_eq!(written, cli.unwrap());
+        }
+        let vat = table(&book, Kind::Vat, today).csv();
+        assert!(vat.contains("עסקאות חייבות,9270.00,1668.60,2026-01-01,2026-12-31"));
+    }
+
+    #[test]
+    fn a_period_without_movements_is_empty_and_bad_dates_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+        let source = crate::demo::create(dir.path(), today).unwrap();
+        let book = open_book(&source.db, &source.book.unwrap()).unwrap();
+        let past = vat_period(2020, None).unwrap();
+        assert!(book.vat_table(past).unwrap().empty);
+        assert!(book.trial_balance_table(past).unwrap().empty);
+        assert!(book.profit_and_loss_table(past).unwrap().empty);
+        assert!(book.aging_table(past.to()).unwrap().empty);
+
+        let query = Query {
+            kind: Kind::TrialBalance,
+            from: "31/12/2026".to_owned(),
+            to: "01/01/2026".to_owned(),
+            as_of: String::new(),
+            year: 2026,
+            month: 1,
+        };
+        assert!(query.period().is_err());
+    }
+}

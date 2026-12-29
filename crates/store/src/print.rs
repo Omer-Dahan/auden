@@ -1,0 +1,170 @@
+//! Gathers what a printed document shows from the book, and writes it as HTML and PDF files.
+
+use std::path::{Path, PathBuf};
+
+use auden_core::document::DocumentTotals;
+use auden_core::journal::parse_date;
+use auden_core::print::{Heading, Mark, PrintPage, Recipient, Seller};
+use rusqlite::{OptionalExtension, params};
+
+use crate::{BookDb, StoreError, pdf};
+
+/// Which document to print.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrintSource {
+    /// An issued sales document, by id.
+    Document(i64),
+    Receipt(u32),
+    CreditNote(u32),
+}
+
+/// The files of one printout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrintFiles {
+    pub html: PathBuf,
+    pub pdf: PathBuf,
+}
+
+impl BookDb {
+    pub fn print_page(&self, source: PrintSource, mark: Mark) -> Result<PrintPage, StoreError> {
+        Ok(self.numbered_page(source, mark)?.1)
+    }
+
+    /// Writes the page into the folder, creating it if needed. Printing the same document with
+    /// the same mark again replaces its files.
+    pub fn export_print(
+        &self,
+        source: PrintSource,
+        mark: Mark,
+        folder: &Path,
+    ) -> Result<PrintFiles, StoreError> {
+        let (number, page) = self.numbered_page(source, mark)?;
+        // Documents of different types are numbered separately.
+        let kind = match source {
+            PrintSource::Document(id) => self.document(id)?.content.kind.code(),
+            PrintSource::Receipt(_) => "receipt",
+            PrintSource::CreditNote(_) => "credit",
+        };
+        let stem = format!("{kind}-{number}");
+        let files = PrintFiles {
+            html: folder.join(format!("{stem}-{}.html", mark.code())),
+            pdf: folder.join(format!("{stem}-{}.pdf", mark.code())),
+        };
+        let pdf = pdf::render(&page)?;
+        std::fs::create_dir_all(folder)?;
+        std::fs::write(&files.html, page.to_html())?;
+        std::fs::write(&files.pdf, pdf)?;
+        Ok(files)
+    }
+
+    /// The numbers of the credit notes issued against a document.
+    pub fn credit_numbers(&self, document_id: i64) -> Result<Vec<u32>, StoreError> {
+        let mut statement = self
+            .connection()
+            .prepare("SELECT number FROM credit_note WHERE document_id = ?1 ORDER BY number")?;
+        let numbers = statement
+            .query_map([document_id], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(numbers)
+    }
+
+    fn numbered_page(
+        &self,
+        source: PrintSource,
+        mark: Mark,
+    ) -> Result<(u32, PrintPage), StoreError> {
+        match source {
+            PrintSource::Document(id) => {
+                let document = self.document(id)?;
+                let number = document.number.ok_or(StoreError::PrintDraft)?;
+                let heading =
+                    self.heading(document.content.customer, mark, document.is_cancelled())?;
+                let page = PrintPage::sales(
+                    heading,
+                    number,
+                    &document.content,
+                    document.vat_rate,
+                    document.totals,
+                )?;
+                Ok((number, page))
+            }
+            PrintSource::Receipt(number) => {
+                let receipt = self.receipt(number)?;
+                let cancelled = receipt.cancelled_on.is_some();
+                let heading = self.heading(receipt.content.customer, mark, cancelled)?;
+                let page = PrintPage::receipt(heading, number, &receipt.content, receipt.total);
+                Ok((number, page))
+            }
+            PrintSource::CreditNote(number) => {
+                let (document_id, date, total, vat) = self
+                    .connection()
+                    .query_row(
+                        "SELECT document_id, date, amount, vat FROM credit_note WHERE number = ?1",
+                        params![number],
+                        |row| {
+                            Ok((
+                                row.get::<_, i64>(0)?,
+                                row.get::<_, String>(1)?,
+                                row.get::<_, i64>(2)?,
+                                row.get::<_, i64>(3)?,
+                            ))
+                        },
+                    )
+                    .optional()?
+                    .ok_or(StoreError::CreditNoteNotFound(number))?;
+                let original = self.document(document_id)?;
+                let name = format!(
+                    "{} מספר {}",
+                    original.content.kind.label(),
+                    original.number.ok_or(StoreError::PrintDraft)?
+                );
+                let heading = self.heading(original.content.customer, mark, false)?;
+                let totals = DocumentTotals {
+                    subtotal: total - vat,
+                    vat,
+                    total,
+                };
+                let page =
+                    PrintPage::credit_note(heading, number, parse_date(&date)?, &name, totals);
+                Ok((number, page))
+            }
+        }
+    }
+
+    fn heading(&self, customer: i64, mark: Mark, cancelled: bool) -> Result<Heading, StoreError> {
+        let header = self.profile()?.header;
+        let number_label = if self.vat_exempt() {
+            "עוסק פטור"
+        } else if self.single_entry() {
+            "עוסק מורשה"
+        } else {
+            "ח.פ"
+        };
+        let card = self.find_customer(customer)?.customer;
+        let address: Vec<&str> = [card.address.as_str(), card.city.as_str()]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect();
+        Ok(Heading {
+            seller: Seller {
+                name: header.name,
+                number_label: number_label.to_owned(),
+                number: header.number,
+                address: header.address,
+                phone: header.phone,
+                email: header.email,
+            },
+            recipient: Recipient {
+                name: card.name,
+                number: customer,
+                tax_id: card
+                    .tax_id
+                    .map(|id| id.as_str().to_owned())
+                    .unwrap_or_default(),
+                address: address.join(", "),
+            },
+            mark,
+            cancelled,
+        })
+    }
+}

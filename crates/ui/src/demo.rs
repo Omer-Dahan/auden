@@ -1,0 +1,232 @@
+//! `AUDEN_DEMO=1`: a throwaway registry and book with sample data, to look at and photograph.
+
+use std::error::Error;
+use std::path::Path;
+
+use auden_core::account::{Account, AccountType, Side};
+use auden_core::business::{Business, BusinessNumber, BusinessType};
+use auden_core::customer::{CardKind, Customer};
+use auden_core::document::{DocumentContent, DocumentKind, DocumentLine};
+use auden_core::item::Item;
+use auden_core::vat::{SortCode, VatClass};
+use auden_store::{BookSettings, BusinessDb, ExpenseAccounts, PaymentAccounts};
+use chrono::{Days, NaiveDate};
+
+use crate::home::Source;
+
+const NUMBER: &str = "513456780";
+const RECEIVABLE: u32 = 1100;
+const VAT: u32 = 2400;
+const INCOME: u32 = 4000;
+const CASH: u32 = 1000;
+const CHEQUES: u32 = 1010;
+const BANK: u32 = 1020;
+const PAYABLE: u32 = 2100;
+const INPUT_VAT: u32 = 1400;
+const MATERIALS: u32 = 5000;
+const UTILITIES: u32 = 5100;
+const CARDS: u32 = 1030;
+const SALES_SORT: u32 = 100;
+const OUTSIDE_SORT: u32 = 900;
+
+/// Creates the sample files in `dir`: two businesses, the first with three customers, a second
+/// supplier, the expense accounts, two unpaid proformas and one unpaid tax invoice.
+pub fn create(dir: &Path, today: NaiveDate) -> Result<Source, Box<dyn Error>> {
+    let db = dir.join("auden.db");
+    let registry = BusinessDb::open(&db)?;
+    let number: BusinessNumber = NUMBER.parse()?;
+    let kind = BusinessType::Licensed;
+    registry.add_business(&Business {
+        name: "נגרות אלון".to_owned(),
+        number: number.clone(),
+        kind,
+        address: "התעשייה 4, חולון".to_owned(),
+        phone: "03-5550100".to_owned(),
+        email: String::new(),
+        start_year: Some(2019),
+        active: true,
+        vat_status: kind.default_vat_status(),
+    })?;
+    let kind = BusinessType::Company;
+    registry.add_business(&Business {
+        name: "לוי ייעוץ בע\"מ".to_owned(),
+        number: "515327120".parse()?,
+        kind,
+        address: "דרך מנחם בגין 132, תל אביב".to_owned(),
+        phone: String::new(),
+        email: String::new(),
+        start_year: Some(2022),
+        active: true,
+        vat_status: kind.default_vat_status(),
+    })?;
+    let book = registry.open_book(&number)?;
+    let customer = book.add_customer(&Customer {
+        name: "משרד אדריכלים ברק".to_owned(),
+        kind: CardKind::Customer,
+        tax_id: None,
+        address: String::new(),
+        city: "תל אביב".to_owned(),
+        contact: String::new(),
+        phone: String::new(),
+        email: String::new(),
+        payment_days: 30,
+        withholding: Default::default(),
+        active: true,
+    })?;
+    book.add_customer(&Customer {
+        name: "קפה הגינה".to_owned(),
+        kind: CardKind::Customer,
+        tax_id: Some("514280957".parse()?),
+        address: "הרצל 12".to_owned(),
+        city: "ראשון לציון".to_owned(),
+        contact: "דנה כהן".to_owned(),
+        phone: "03-5550142".to_owned(),
+        email: "office@ginacafe.example".to_owned(),
+        payment_days: 45,
+        withholding: "5".parse()?,
+        active: true,
+    })?;
+    book.add_customer(&Customer {
+        name: "עצים ופרזול הדרום".to_owned(),
+        kind: CardKind::Supplier,
+        tax_id: None,
+        address: String::new(),
+        city: "באר שבע".to_owned(),
+        contact: String::new(),
+        phone: "08-5550177".to_owned(),
+        email: String::new(),
+        payment_days: 60,
+        withholding: Default::default(),
+        active: false,
+    })?;
+    book.add_customer(&Customer {
+        name: "פלדות הצפון".to_owned(),
+        kind: CardKind::Supplier,
+        tax_id: None,
+        address: String::new(),
+        city: "חיפה".to_owned(),
+        contact: String::new(),
+        phone: String::new(),
+        email: String::new(),
+        payment_days: 30,
+        withholding: Default::default(),
+        active: true,
+    })?;
+    // The accounts a tax invoice and an expense invoice are posted to.
+    for (code, name, class, vat_rate) in [
+        (SALES_SORT, "מכירות חייבות", VatClass::TaxableSales, 1800),
+        (OUTSIDE_SORT, "לא בדוח", VatClass::Outside, 0),
+    ] {
+        book.add_sort_code(&SortCode {
+            code,
+            name: name.to_owned(),
+            class,
+            vat_rate,
+        })?;
+    }
+    for (code, name, side, kind) in [
+        (RECEIVABLE, "לקוחות", Side::Debit, AccountType::Asset),
+        (VAT, "מע\"מ עסקאות", Side::Credit, AccountType::Liability),
+        (INCOME, "הכנסות", Side::Credit, AccountType::Income),
+        (CASH, "קופה", Side::Debit, AccountType::Asset),
+        (CHEQUES, "צ'קים לפרעון", Side::Debit, AccountType::Asset),
+        (BANK, "בנק", Side::Debit, AccountType::Asset),
+        (CARDS, "סליקת אשראי", Side::Debit, AccountType::Asset),
+        (PAYABLE, "ספקים", Side::Credit, AccountType::Liability),
+        (INPUT_VAT, "מע\"מ תשומות", Side::Debit, AccountType::Asset),
+        (MATERIALS, "חומרי גלם", Side::Debit, AccountType::Expense),
+        (UTILITIES, "חשמל ומים", Side::Debit, AccountType::Expense),
+    ] {
+        book.add_account(&Account {
+            code,
+            name: name.to_owned(),
+            side,
+            kind,
+            sort_code: Some(if code == INCOME {
+                SALES_SORT
+            } else {
+                OUTSIDE_SORT
+            }),
+            vat_code: None,
+            report_section: match kind {
+                AccountType::Income => "4",
+                AccountType::Liability => "2",
+                AccountType::Expense => "5",
+                _ => "1",
+            }
+            .to_owned(),
+        })?;
+    }
+    book.save_settings(&BookSettings {
+        receivable_account: Some(RECEIVABLE),
+        vat_account: Some(VAT),
+        income_account: Some(INCOME),
+        ..book.settings()?
+    })?;
+    book.save_payment_accounts(&PaymentAccounts {
+        cash: Some(CASH),
+        cheque: Some(CHEQUES),
+        bank: Some(BANK),
+        card: Some(CARDS),
+    })?;
+    book.save_expense_accounts(&ExpenseAccounts {
+        payable: Some(PAYABLE),
+        input_vat: Some(INPUT_VAT),
+    })?;
+    for (number, name, price) in [(1, "כיסא מרופד", 45_000), (2, "שולחן ישיבות", 512_000)]
+    {
+        book.add_item(&Item {
+            number,
+            name: name.to_owned(),
+            part_number: String::new(),
+            unit: "יחידה".to_owned(),
+            cost: 0,
+            price,
+            vat_code: None,
+            group: None,
+            active: true,
+        })?;
+    }
+    let line = |description: &str, quantity, unit_price| DocumentLine {
+        project: None,
+        item: None,
+        description: description.to_owned(),
+        quantity,
+        unit_price,
+        sort_code: None,
+    };
+    for (days_ago, kind, lines) in [
+        (
+            40,
+            DocumentKind::Proforma,
+            vec![line("ארון קיר מאלון", 1_000, 840_000)],
+        ),
+        (
+            18,
+            DocumentKind::TaxInvoice,
+            vec![
+                line("שולחן ישיבות", 1_000, 512_000),
+                line("כיסא מרופד", 8_000, 45_000),
+                line("שעות התקנה", 2_500, 22_000),
+            ],
+        ),
+        (
+            3,
+            DocumentKind::Proforma,
+            vec![line("מדפים לארכיון", 1_000, 96_000)],
+        ),
+    ] {
+        book.add_issued(&DocumentContent {
+            kind,
+            date: today - Days::new(days_ago),
+            due: None,
+            customer,
+            notes: String::new(),
+            lines,
+        })?;
+    }
+    Ok(Source {
+        db,
+        book: Some(NUMBER.to_owned()),
+    })
+}

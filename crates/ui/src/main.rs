@@ -1,0 +1,89 @@
+//! The desktop app. `--book <number>` (or `AUDEN_BOOK`) opens a book, `--db <file>` (or
+//! `AUDEN_DB`) picks the registry, and `AUDEN_DEMO=1` replaces both with sample data.
+//! `AUDEN_THEME=light|dark`, `AUDEN_DIR=rtl|ltr` pick the look and `AUDEN_PAGE` enters the
+//! book's workspace on that page; without it the app opens on the launcher of all businesses.
+//! `AUDEN_SIZE=<w>x<h>` sizes the window and `AUDEN_DIALOG=add|invalid` opens the add dialog of
+//! the launcher or the customers page, and `detail` the first customer card or the newest tax invoice.
+//! On the launcher `menu|edit|delete` opens the first card's menu, edit dialog or deletion question.
+//! On documents `new|new-filled|new-issued` opens the invoice form, fills it, and saves it.
+//! On receipts `new|new-filled|new-saved` does the same with the receipt form.
+//! On expenses `new|new-filled|new-saved` opens the invoice form, fills it, and saves it.
+//! On reports `trial-balance|pnl|vat|aging` picks the report and an `-export` suffix writes its
+//! CSV file to `AUDEN_EXPORT_DIR`.
+//! On sales `month|customer|item` picks the view, with the same `-export` suffix.
+//! On settings `changed|saved` types a new VAT rate (and saves it), `invalid` saves refused
+//! values and `month` opens the fiscal month list.
+
+mod brand;
+mod businesses;
+mod customers;
+mod dashboard;
+mod demo;
+mod doc_new;
+mod documents;
+mod expenses;
+mod field;
+mod home;
+mod kit;
+mod launcher;
+mod menubar;
+mod print_action;
+mod receipts;
+mod reports;
+mod sales_reports;
+mod settings;
+mod shell;
+mod theme;
+
+use gpui::{
+    App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, prelude::*, px, size,
+};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    theme::load_env();
+    let today = chrono::Local::now().date_naive();
+    // Held until the window closes: dropping it removes the demo files.
+    let mut demo_dir = None;
+    let source = if std::env::var("AUDEN_DEMO").is_ok_and(|v| v == "1") {
+        let dir = demo_dir.insert(tempfile::tempdir()?);
+        demo::create(dir.path(), today)?
+    } else {
+        home::Source::parse(std::env::args().skip(1), |name| std::env::var(name).ok())?
+    };
+    let page = std::env::var("AUDEN_PAGE").unwrap_or_default();
+    let dialog = std::env::var("AUDEN_DIALOG").unwrap_or_default();
+    let (width, height) = std::env::var("AUDEN_SIZE")
+        .ok()
+        .and_then(|s| {
+            let (w, h) = s.split_once('x')?;
+            Some((w.parse::<u16>().ok()?, h.parse::<u16>().ok()?))
+        })
+        .unwrap_or((1024, 700));
+    gpui_platform::application().run(move |cx: &mut App| {
+        kit::bind_keys(cx);
+        // GPUI's X11 backend opens a window 2 px right of its origin; without this the window's
+        // edge is cut off on a screen exactly as wide as the window.
+        let x = if cfg!(target_os = "linux") { -2. } else { 0. };
+        let bounds = Bounds::new(
+            point(px(x), px(0.)),
+            size(px(width.into()), px(height.into())),
+        );
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("אודן".into()),
+                ..Default::default()
+            }),
+            app_id: Some("auden".into()),
+            icon: brand::window_icon(),
+            window_min_size: Some(size(px(900.), px(600.))),
+            ..Default::default()
+        };
+        cx.open_window(options, move |window, cx| {
+            cx.new(|cx| shell::Shell::new(source, &page, &dialog, window, cx))
+        })
+        .detach_and_log_err(cx);
+        cx.activate(true);
+    });
+    Ok(())
+}

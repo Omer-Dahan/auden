@@ -1,0 +1,382 @@
+//! The printed form of a document: what goes on the page, already worded and formatted, and its
+//! HTML. The PDF is drawn from the same page, so both show the same text.
+
+use std::fmt::Write;
+
+use chrono::NaiveDate;
+
+use crate::document::{DocumentContent, DocumentError, DocumentTotals, format_quantity};
+use crate::money::format_ils;
+use crate::receipt::{PaymentMethod, ReceiptContent};
+
+/// Whether this printout is the original or a copy of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    Original,
+    Copy,
+}
+
+impl Mark {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Original => "מקור",
+            Self::Copy => "העתק",
+        }
+    }
+
+    /// For file names.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Original => "original",
+            Self::Copy => "copy",
+        }
+    }
+}
+
+/// The business as printed at the top of the page. Empty fields are left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Seller {
+    pub name: String,
+    /// What the number is, such as `עוסק מורשה` or `ח.פ`.
+    pub number_label: String,
+    pub number: String,
+    pub address: String,
+    pub phone: String,
+    pub email: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Recipient {
+    pub name: String,
+    /// Customer card number.
+    pub number: i64,
+    /// ת"ז, עוסק or ח.פ, empty when unknown.
+    pub tax_id: String,
+    pub address: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Column {
+    pub title: &'static str,
+    /// Share of the table width, in percent.
+    pub width: u8,
+    /// Numbers and amounts, which read left to right.
+    pub numeric: bool,
+}
+
+const fn column(title: &'static str, width: u8, numeric: bool) -> Column {
+    Column {
+        title,
+        width,
+        numeric,
+    }
+}
+
+const LINE_COLUMNS: &[Column] = &[
+    column("תיאור", 46, false),
+    column("כמות", 12, true),
+    column("מחיר ליחידה", 21, true),
+    column("סה\"כ שורה", 21, true),
+];
+
+const PAYMENT_COLUMNS: &[Column] = &[
+    column("אמצעי תשלום", 24, false),
+    column("פרטים", 55, false),
+    column("סכום", 21, true),
+];
+
+/// One printable page of a document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrintPage {
+    pub seller: Seller,
+    /// The type and number, such as `חשבונית מס מספר 12`.
+    pub title: String,
+    pub mark: Mark,
+    pub date: NaiveDate,
+    pub cancelled: bool,
+    pub recipient: Recipient,
+    pub columns: &'static [Column],
+    pub rows: Vec<Vec<String>>,
+    /// Label and amount. The last one is the amount of the document.
+    pub totals: Vec<(String, String)>,
+    pub notes: String,
+}
+
+/// What every kind of printout has, whatever its table holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Heading {
+    pub seller: Seller,
+    pub recipient: Recipient,
+    pub mark: Mark,
+    pub cancelled: bool,
+}
+
+pub fn day(date: NaiveDate) -> String {
+    date.format("%d/%m/%Y").to_string()
+}
+
+/// Basis points as a percentage, for example `17%`.
+fn percent(basis_points: u32) -> String {
+    let text = format!("{}.{:02}", basis_points / 100, basis_points % 100);
+    format!("{}%", text.trim_end_matches('0').trim_end_matches('.'))
+}
+
+fn vat_totals(totals: DocumentTotals, vat_rate: Option<u32>) -> Vec<(String, String)> {
+    let vat = match vat_rate {
+        Some(rate) => format!("מע\"מ {}", percent(rate)),
+        None => "מע\"מ".to_owned(),
+    };
+    vec![
+        ("סכום לפני מע\"מ".to_owned(), format_ils(totals.subtotal)),
+        (vat, format_ils(totals.vat)),
+        ("סה\"כ".to_owned(), format_ils(totals.total)),
+    ]
+}
+
+impl PrintPage {
+    fn new(
+        heading: Heading,
+        title: String,
+        date: NaiveDate,
+        columns: &'static [Column],
+        rows: Vec<Vec<String>>,
+        totals: Vec<(String, String)>,
+        notes: &str,
+    ) -> Self {
+        Self {
+            seller: heading.seller,
+            recipient: heading.recipient,
+            mark: heading.mark,
+            cancelled: heading.cancelled,
+            title,
+            date,
+            columns,
+            rows,
+            totals,
+            notes: notes.trim().to_owned(),
+        }
+    }
+
+    /// A sales document. The totals are the ones it was issued with.
+    pub fn sales(
+        heading: Heading,
+        number: u32,
+        content: &DocumentContent,
+        vat_rate: u32,
+        totals: DocumentTotals,
+    ) -> Result<Self, DocumentError> {
+        let rows = content
+            .lines
+            .iter()
+            .map(|line| {
+                Ok(vec![
+                    line.description.clone(),
+                    format_quantity(line.quantity),
+                    format_ils(line.unit_price),
+                    format_ils(line.total()?),
+                ])
+            })
+            .collect::<Result<_, DocumentError>>()?;
+        Ok(Self::new(
+            heading,
+            format!("{} מספר {number}", content.kind.label()),
+            content.date,
+            LINE_COLUMNS,
+            rows,
+            vat_totals(totals, Some(vat_rate)),
+            &content.notes,
+        ))
+    }
+
+    /// A credit note, with one line that names the document it reverses.
+    pub fn credit_note(
+        heading: Heading,
+        number: u32,
+        date: NaiveDate,
+        original: &str,
+        totals: DocumentTotals,
+    ) -> Self {
+        let row = vec![
+            format!("זיכוי עבור {original}"),
+            "1".to_owned(),
+            format_ils(totals.subtotal),
+            format_ils(totals.subtotal),
+        ];
+        Self::new(
+            heading,
+            format!("{} מספר {number}", crate::credit_note::LABEL),
+            date,
+            LINE_COLUMNS,
+            vec![row],
+            vat_totals(totals, None),
+            "",
+        )
+    }
+
+    /// A receipt: how the money was paid. `total` is the sum of the payments.
+    pub fn receipt(heading: Heading, number: u32, content: &ReceiptContent, total: i64) -> Self {
+        let rows = content
+            .payments
+            .iter()
+            .map(|payment| {
+                let details = match payment.method {
+                    PaymentMethod::Cheque(c) => format!(
+                        "צ'ק {}, בנק {}, סניף {}, פירעון {}",
+                        c.number,
+                        c.bank,
+                        c.branch,
+                        day(c.due)
+                    ),
+                    _ => String::new(),
+                };
+                vec![
+                    payment.method.label().to_owned(),
+                    details,
+                    format_ils(payment.amount),
+                ]
+            })
+            .collect();
+        Self::new(
+            heading,
+            format!("קבלה מספר {number}"),
+            content.date,
+            PAYMENT_COLUMNS,
+            rows,
+            vec![("סה\"כ התקבל".to_owned(), format_ils(total))],
+            &content.notes,
+        )
+    }
+
+    /// The business details under its name, one per line.
+    pub fn seller_lines(&self) -> Vec<String> {
+        let seller = &self.seller;
+        [
+            (seller.number_label.as_str(), &seller.number),
+            ("כתובת", &seller.address),
+            ("טלפון", &seller.phone),
+            ("דוא\"ל", &seller.email),
+        ]
+        .into_iter()
+        .filter(|(_, value)| !value.is_empty())
+        .map(|(label, value)| format!("{label}: {value}"))
+        .collect()
+    }
+
+    pub fn recipient_lines(&self) -> Vec<String> {
+        let recipient = &self.recipient;
+        let mut lines = vec![
+            format!("לכבוד: {}", recipient.name),
+            format!("מספר לקוח: {}", recipient.number),
+        ];
+        if !recipient.tax_id.is_empty() {
+            lines.push(format!("מספר מזהה: {}", recipient.tax_id));
+        }
+        if !recipient.address.is_empty() {
+            lines.push(format!("כתובת: {}", recipient.address));
+        }
+        lines
+    }
+
+    pub fn to_html(&self) -> String {
+        let title = escape(&self.title);
+        let mut html = format!(
+            "<!doctype html>\n<html lang=\"he\" dir=\"rtl\">\n<head>\n<meta charset=\"utf-8\">\n\
+             <title>{title}</title>\n<style>{STYLE}</style>\n</head>\n<body>\n<header>\n<div>\n\
+             <p class=\"seller\">{}</p>\n",
+            escape(&self.seller.name)
+        );
+        paragraphs(&mut html, &self.seller_lines());
+        let _ = write!(
+            html,
+            "</div>\n<p class=\"mark\">{}</p>\n</header>\n<h1>{title}</h1>\n\
+             <p>תאריך: <bdi dir=\"ltr\">{}</bdi></p>\n",
+            self.mark.label(),
+            day(self.date)
+        );
+        if self.cancelled {
+            html.push_str("<p class=\"cancelled\">מסמך מבוטל</p>\n");
+        }
+        html.push_str("<section>\n");
+        paragraphs(&mut html, &self.recipient_lines());
+        html.push_str("</section>\n<table class=\"lines\">\n<thead><tr>");
+        for column in self.columns {
+            let class = if column.numeric { " class=\"num\"" } else { "" };
+            let _ = write!(
+                html,
+                "<th{class} style=\"width:{}%\">{}</th>",
+                column.width,
+                escape(column.title)
+            );
+        }
+        html.push_str("</tr></thead>\n<tbody>\n");
+        for row in &self.rows {
+            html.push_str("<tr>");
+            for (cell, column) in row.iter().zip(self.columns) {
+                let cell = escape(cell);
+                let _ = if column.numeric {
+                    write!(html, "<td class=\"num\"><bdi dir=\"ltr\">{cell}</bdi></td>")
+                } else {
+                    write!(html, "<td>{cell}</td>")
+                };
+            }
+            html.push_str("</tr>\n");
+        }
+        html.push_str("</tbody>\n</table>\n<table class=\"totals\">\n");
+        for (label, amount) in &self.totals {
+            let _ = writeln!(
+                html,
+                "<tr><th>{}</th><td class=\"num\"><bdi dir=\"ltr\">{}</bdi></td></tr>",
+                escape(label),
+                escape(amount)
+            );
+        }
+        html.push_str("</table>\n");
+        if !self.notes.is_empty() {
+            let _ = writeln!(
+                html,
+                "<p class=\"notes\">הערות: {}</p>",
+                escape(&self.notes)
+            );
+        }
+        html.push_str("<p class=\"signature\">חתימה</p>\n</body>\n</html>\n");
+        html
+    }
+}
+
+const STYLE: &str = "
+@page { size: A4; margin: 16mm; }
+body { font-family: Assistant, Arial, sans-serif; color: #111; background: #fff;
+       max-width: 178mm; margin: 0 auto; padding: 8px; font-size: 11pt; }
+p { margin: 2px 0; }
+header { display: flex; justify-content: space-between; border-bottom: 2px solid #111;
+         padding-bottom: 12px; }
+.seller { font-size: 18pt; font-weight: 700; }
+.mark { font-size: 14pt; font-weight: 700; }
+h1 { font-size: 15pt; margin: 20px 0 4px; }
+.cancelled { font-weight: 700; color: #a00; }
+section { margin: 16px 0; }
+table { border-collapse: collapse; }
+.lines { width: 100%; }
+th, td { text-align: right; padding: 6px 4px; vertical-align: top; }
+.lines th { border-bottom: 1px solid #111; }
+.lines td { border-bottom: 1px solid #ccc; }
+.num { text-align: left; white-space: nowrap; }
+.totals { margin: 16px auto 0 0; min-width: 45%; }
+.totals th { font-weight: 400; }
+.totals tr:last-child > * { font-weight: 700; border-top: 1px solid #111; }
+.notes { margin-top: 16px; white-space: pre-wrap; }
+.signature { width: 60mm; margin: 72px auto 0 0; border-top: 1px solid #111; padding-top: 4px; }
+";
+
+fn paragraphs(html: &mut String, lines: &[String]) {
+    for line in lines {
+        let _ = writeln!(html, "<p>{}</p>", escape(line));
+    }
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}

@@ -1,0 +1,17 @@
+[package]
+name = "auden-store"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+chrono.workspace = true
+auden-core = { path = "../core" }
+krilla.workspace = true
+rusqlite.workspace = true
+rustybuzz.workspace = true
+thiserror.workspace = true
+unicode-bidi.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

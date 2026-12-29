@@ -1,0 +1,29 @@
+//! Pure domain logic for auden: no IO lives in this crate.
+
+pub mod account;
+pub mod aging;
+pub mod bank;
+pub mod bank_recon;
+pub mod business;
+pub mod cash_book;
+pub mod cash_register;
+pub mod cheque;
+pub mod credit_note;
+pub mod customer;
+pub mod deposit;
+pub mod document;
+pub mod expense;
+pub mod item;
+pub mod journal;
+pub mod money;
+pub mod opening;
+pub mod print;
+pub mod profit;
+pub mod project;
+pub mod receipt;
+pub mod report;
+pub mod retainer;
+pub mod sales;
+pub mod statements;
+pub mod user;
+pub mod vat;

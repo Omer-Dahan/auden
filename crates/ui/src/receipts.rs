@@ -1,0 +1,972 @@
+//! Receipts (קבלות): the list with what is still open for payment, a new receipt with its payment
+//! lines, and closing a receipt against the customer's open documents.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use auden_core::aging::OpenEntry;
+use auden_core::customer::CardKind;
+use auden_core::document::DocumentError;
+use auden_core::money::parse_agorot;
+use auden_core::print::Mark;
+use auden_core::receipt::{Cheque, Payment, PaymentMethod, ReceiptContent, ReceiptError};
+use auden_store::{Allocation, BookDb, BusinessDb, OpenDocument, PrintSource, Receipt, StoreError};
+use chrono::NaiveDate;
+use gpui::{AnyElement, Context, Div, Entity, Stateful, div, prelude::*, px};
+
+use crate::documents::{day, ils, parse_day};
+use crate::field::Field;
+use crate::kit::{self, Icon, Tone, Variant, ltr, t};
+use crate::print_action;
+use crate::theme as th;
+
+const METHODS: [&str; 4] = ["מזומן", "צ'ק", "העברה בנקאית", "כרטיס אשראי"];
+const CHEQUE: usize = 1;
+/// How many customers are offered under the search box.
+const OFFERED: usize = 5;
+
+/// One payment line as typed.
+#[derive(Clone, Default)]
+struct PayText {
+    /// An index into `METHODS`.
+    method: usize,
+    amount: String,
+    bank: String,
+    branch: String,
+    number: String,
+    due: String,
+}
+
+impl PayText {
+    fn parse(&self) -> Result<Payment, String> {
+        let amount = parse_agorot(&self.amount).map_err(|e| e.to_string())?;
+        if amount <= 0 {
+            return Err(ReceiptError::NotPositive.to_string());
+        }
+        let method = match self.method {
+            CHEQUE => {
+                let cheque = || ReceiptError::ChequeDetails.to_string();
+                let bank = self.bank.trim().parse().map_err(|_| cheque())?;
+                let branch = self.branch.trim().parse().map_err(|_| cheque())?;
+                let number = self.number.trim().parse().map_err(|_| cheque())?;
+                if bank == 0 || branch == 0 || number == 0 {
+                    return Err(cheque());
+                }
+                let due = parse_day(&self.due)?.ok_or("תאריך הפירעון הוא שדה חובה")?;
+                PaymentMethod::Cheque(Cheque {
+                    bank,
+                    branch,
+                    number,
+                    due,
+                })
+            }
+            2 => PaymentMethod::BankTransfer,
+            3 => PaymentMethod::CreditCard,
+            _ => PaymentMethod::Cash,
+        };
+        Ok(Payment { method, amount })
+    }
+}
+
+/// What the typed closing amounts add up to, checked against the documents and the money.
+struct Closing {
+    allocations: Vec<Allocation>,
+    /// One entry for every open document.
+    errors: Vec<Option<String>>,
+    sum: i64,
+    /// The receipt asks to close more than it holds.
+    over: Option<String>,
+}
+
+impl Closing {
+    /// `typed` holds the text of every document's amount; empty leaves it as it is.
+    fn check(open: &[OpenDocument], typed: &[String], available: i64) -> Self {
+        let mut closing = Closing {
+            allocations: Vec::new(),
+            errors: Vec::new(),
+            sum: 0,
+            over: None,
+        };
+        for (document, text) in open.iter().zip(typed) {
+            let amount =
+                match text.trim() {
+                    "" => Ok(None),
+                    text => parse_agorot(text)
+                        .map_err(|e| e.to_string())
+                        .and_then(|amount| match amount {
+                            a if a <= 0 => Err(ReceiptError::NotPositive.to_string()),
+                            a if a > document.balance => Err(ReceiptError::ExceedsBalance {
+                                amount: ils(a),
+                                balance: ils(document.balance),
+                            }
+                            .to_string()),
+                            a => Ok(Some(a)),
+                        }),
+                };
+            match amount {
+                Ok(Some(amount)) => {
+                    closing.sum = closing.sum.saturating_add(amount);
+                    closing.allocations.push(Allocation {
+                        kind: document.kind,
+                        number: document.number,
+                        amount,
+                    });
+                    closing.errors.push(None);
+                }
+                Ok(None) => closing.errors.push(None),
+                Err(e) => closing.errors.push(Some(e)),
+            }
+        }
+        if closing.sum > available {
+            closing.over = Some(
+                ReceiptError::ExceedsReceipt {
+                    amount: ils(closing.sum),
+                    available: ils(available),
+                }
+                .to_string(),
+            );
+        }
+        closing
+    }
+
+    fn is_valid(&self) -> bool {
+        self.over.is_none() && self.errors.iter().all(Option::is_none)
+    }
+}
+
+/// The receipts, the open documents and the customers' names, as read from the book.
+#[derive(Default)]
+struct Loaded {
+    /// Newest first.
+    receipts: Vec<Receipt>,
+    open: Vec<OpenEntry>,
+    /// Cards a receipt may be written for, ordered by name.
+    customers: Vec<(i64, String)>,
+    names: HashMap<i64, String>,
+}
+
+impl Loaded {
+    fn name(&self, id: i64) -> &str {
+        self.names.get(&id).map_or("", String::as_str)
+    }
+}
+
+fn open_book(db: &PathBuf, book: &str) -> Result<BookDb, StoreError> {
+    BusinessDb::open(db)?.open_book(&book.parse()?)
+}
+
+fn read(book: &BookDb) -> Result<Loaded, StoreError> {
+    // The store compares ISO text, so the ends stay within four digit years.
+    let from = NaiveDate::from_ymd_opt(0, 1, 1).unwrap_or_default();
+    let to = NaiveDate::from_ymd_opt(9999, 12, 31).unwrap_or_default();
+    let mut receipts = book.list_receipts(from, to)?;
+    receipts.sort_by_key(|r| std::cmp::Reverse((r.content.date, r.number)));
+    let cards = book.list_customers()?;
+    Ok(Loaded {
+        receipts,
+        open: book.open_entries(None, None)?,
+        names: cards
+            .iter()
+            .map(|c| (c.id, c.customer.name.clone()))
+            .collect(),
+        customers: cards
+            .into_iter()
+            .filter(|c| c.customer.active && c.customer.kind != CardKind::Supplier)
+            .map(|c| (c.id, c.customer.name))
+            .collect(),
+    })
+}
+
+struct PayFields {
+    /// Keeps element ids stable when a line above is removed.
+    id: u64,
+    method: usize,
+    amount: Entity<Field>,
+    bank: Entity<Field>,
+    branch: Entity<Field>,
+    number: Entity<Field>,
+    due: Entity<Field>,
+}
+
+impl PayFields {
+    fn text(&self, cx: &gpui::App) -> PayText {
+        let text = |field: &Entity<Field>| field.read(cx).text().to_owned();
+        PayText {
+            method: self.method,
+            amount: text(&self.amount),
+            bank: text(&self.bank),
+            branch: text(&self.branch),
+            number: text(&self.number),
+            due: text(&self.due),
+        }
+    }
+}
+
+/// A receipt being written, or a stored one that still has money to close documents with.
+struct Form {
+    existing: Option<Receipt>,
+    date: Entity<Field>,
+    search: Entity<Field>,
+    customer: Option<i64>,
+    payments: Vec<PayFields>,
+    next_line: u64,
+    /// The customer's open documents, each with the amount to close.
+    open: Vec<(OpenDocument, Entity<Field>)>,
+    /// A save was attempted, so every error is shown.
+    tried: bool,
+    failed: Option<String>,
+}
+
+impl Form {
+    /// The money the receipt can close documents with, from the payment lines that can be read.
+    fn available(&self, cx: &gpui::App) -> i64 {
+        match &self.existing {
+            Some(receipt) => receipt.unallocated,
+            None => self
+                .payments
+                .iter()
+                .filter_map(|p| p.text(cx).parse().ok())
+                .fold(0, |sum, p| sum.saturating_add(p.amount)),
+        }
+    }
+
+    fn closing(&self, cx: &gpui::App) -> Closing {
+        let (documents, typed): (Vec<_>, Vec<_>) = self
+            .open
+            .iter()
+            .map(|(d, field)| (d.clone(), field.read(cx).text().to_owned()))
+            .unzip();
+        Closing::check(&documents, &typed, self.available(cx))
+    }
+
+    fn content(&self, cx: &gpui::App) -> Option<ReceiptContent> {
+        let payments = self
+            .payments
+            .iter()
+            .map(|p| p.text(cx).parse().ok())
+            .collect::<Option<Vec<_>>>()?;
+        let content = ReceiptContent {
+            date: parse_day(self.date.read(cx).text()).ok()??,
+            customer: self.customer?,
+            notes: String::new(),
+            payments,
+        };
+        content.total().ok()?;
+        Some(content)
+    }
+}
+
+pub struct Receipts {
+    db: PathBuf,
+    book: Option<String>,
+    loaded: Result<Loaded, String>,
+    form: Option<Form>,
+    /// What the last save did, shown above the list.
+    saved: Option<String>,
+    /// The outcome of saving a receipt for printing.
+    printed: Option<print_action::Outcome>,
+}
+
+fn new_field(latin: bool, cx: &mut Context<Receipts>) -> Entity<Field> {
+    let field = cx.new(|cx| Field::new(latin, cx));
+    // Typing changes the totals and what is left to close.
+    cx.observe(&field, |_, _, cx| cx.notify()).detach();
+    field
+}
+
+impl Receipts {
+    pub fn new(db: PathBuf, book: Option<String>) -> Self {
+        let mut this = Receipts {
+            db,
+            book,
+            loaded: Ok(Loaded::default()),
+            form: None,
+            saved: None,
+            printed: None,
+        };
+        this.reload();
+        this
+    }
+
+    fn reload(&mut self) {
+        self.loaded = match &self.book {
+            Some(book) => open_book(&self.db, book)
+                .and_then(|book| read(&book))
+                .map_err(|e| e.to_string()),
+            None => Ok(Loaded::default()),
+        };
+    }
+
+    /// Back to the list, read again.
+    pub fn visit(&mut self, cx: &mut Context<Self>) {
+        self.form = None;
+        self.saved = None;
+        self.printed = None;
+        self.reload();
+        cx.notify();
+    }
+
+    pub fn open_book(&mut self, book: Option<String>, cx: &mut Context<Self>) {
+        self.book = book;
+        self.visit(cx);
+    }
+
+    /// An empty form, or with `existing` the closing of a stored receipt.
+    fn start(&mut self, existing: Option<Receipt>, cx: &mut Context<Self>) {
+        if self.book.is_none() {
+            return;
+        }
+        kit::close_menu();
+        self.saved = None;
+        let date = new_field(true, cx);
+        let today = day(chrono::Local::now().date_naive());
+        date.update(cx, |f, cx| f.set(&today, cx));
+        let customer = existing.as_ref().map(|r| r.content.customer);
+        let new = existing.is_none();
+        self.form = Some(Form {
+            existing,
+            date,
+            search: new_field(false, cx),
+            customer: None,
+            payments: Vec::new(),
+            next_line: 0,
+            open: Vec::new(),
+            tried: false,
+            failed: None,
+        });
+        if new {
+            self.add_payment(cx);
+        }
+        self.choose(customer, cx);
+    }
+
+    pub fn start_new(&mut self, cx: &mut Context<Self>) {
+        self.start(None, cx);
+    }
+
+    fn add_payment(&mut self, cx: &mut Context<Self>) {
+        let line = PayFields {
+            id: self.form.as_ref().map_or(0, |f| f.next_line),
+            method: 0,
+            amount: new_field(true, cx),
+            bank: new_field(true, cx),
+            branch: new_field(true, cx),
+            number: new_field(true, cx),
+            due: new_field(true, cx),
+        };
+        if let Some(form) = &mut self.form {
+            form.next_line += 1;
+            form.payments.push(line);
+        }
+        cx.notify();
+    }
+
+    /// Picks the customer and lists what they still owe.
+    fn choose(&mut self, customer: Option<i64>, cx: &mut Context<Self>) {
+        let found = match (&self.book, customer) {
+            (Some(book), Some(id)) => {
+                open_book(&self.db, book).and_then(|book| book.open_documents(id))
+            }
+            _ => Ok(Vec::new()),
+        };
+        let (documents, failed) = match found {
+            Ok(documents) => (documents, None),
+            Err(e) => (Vec::new(), Some(e.to_string())),
+        };
+        let open = documents
+            .into_iter()
+            .map(|d| (d, new_field(true, cx)))
+            .collect();
+        if let Some(form) = &mut self.form {
+            form.customer = customer;
+            form.open = open;
+            form.failed = failed;
+        }
+        cx.notify();
+    }
+
+    /// Types into a document's amount all of it that the receipt still covers.
+    fn fill_balance(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(form) = &self.form else { return };
+        let Some((document, field)) = form.open.get(index) else {
+            return;
+        };
+        let others: i64 = {
+            let closing = form.closing(cx);
+            let typed = parse_agorot(field.read(cx).text()).unwrap_or(0);
+            let counted = closing
+                .allocations
+                .iter()
+                .any(|a| a.kind == document.kind && a.number == document.number);
+            closing.sum - if counted { typed } else { 0 }
+        };
+        let amount = document.balance.min(form.available(cx) - others);
+        if amount > 0 {
+            let text = auden_core::money::format_agorot(amount);
+            field.clone().update(cx, |f, cx| f.set(&text, cx));
+        }
+    }
+
+    pub fn save(&mut self, cx: &mut Context<Self>) {
+        kit::close_menu();
+        let (Some(form), Some(book)) = (&mut self.form, &self.book) else {
+            return;
+        };
+        form.tried = true;
+        form.failed = None;
+        let closing = form.closing(cx);
+        cx.notify();
+        if !closing.is_valid() {
+            return;
+        }
+        let stored = match &form.existing {
+            Some(receipt) => {
+                if closing.allocations.is_empty() {
+                    form.failed = Some("יש להקליד סכום לסגירה לפחות במסמך אחד".to_owned());
+                    return;
+                }
+                open_book(&self.db, book)
+                    .and_then(|b| b.close_documents(receipt.number, &closing.allocations))
+            }
+            None => {
+                let Some(content) = form.content(cx) else {
+                    return;
+                };
+                open_book(&self.db, book)
+                    .and_then(|b| b.add_receipt(&content, &closing.allocations))
+            }
+        };
+        match stored {
+            Ok(receipt) => {
+                self.visit(cx);
+                self.saved = Some(format!("קבלה {} נשמרה", ltr(receipt.number.to_string())));
+            }
+            Err(e) => form.failed = Some(e.to_string()),
+        }
+    }
+
+    /// `AUDEN_DIALOG=new-filled|new-saved`: cash and a cheque, partly closing the tax invoice.
+    pub fn fill_sample(&mut self, cx: &mut Context<Self>) {
+        let customer = self.loaded.as_ref().ok().and_then(|loaded| {
+            let mut open = loaded.open.iter();
+            open.find(|e| e.kind == auden_core::document::DocumentKind::TaxInvoice)
+                .map(|e| e.item.customer)
+        });
+        self.start_new(cx);
+        self.choose(customer, cx);
+        self.add_payment(cx);
+        let due = day(chrono::Local::now().date_naive() + chrono::Days::new(30));
+        let Some(form) = &mut self.form else { return };
+        let [cash, cheque] = &mut form.payments[..] else {
+            return;
+        };
+        cash.amount.update(cx, |f, cx| f.set("2000", cx));
+        cheque.method = CHEQUE;
+        for (field, text) in [
+            (&cheque.amount, "5000"),
+            (&cheque.bank, "12"),
+            (&cheque.branch, "640"),
+            (&cheque.number, "100482"),
+            (&cheque.due, due.as_str()),
+        ] {
+            field.update(cx, |f, cx| f.set(text, cx));
+        }
+        let invoice = form
+            .open
+            .iter()
+            .find(|(d, _)| d.kind == auden_core::document::DocumentKind::TaxInvoice);
+        if let Some((_, field)) = invoice {
+            field.update(cx, |f, cx| f.set("6000", cx));
+        }
+    }
+
+    pub fn scroll_id(&self) -> &'static str {
+        match self.form {
+            Some(_) => "receipt-form",
+            None => "receipts",
+        }
+    }
+
+    /// The buttons beside the page title.
+    pub fn actions(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.book.as_ref()?;
+        if self.form.is_none() {
+            let new = kit::button("receipts-new", t("קבלה חדשה"), Variant::Primary)
+                .on_click(cx.listener(|this, _, _, cx| this.start_new(cx)));
+            return Some(new.into_any_element());
+        }
+        let cancel = kit::button("receipt-cancel", t("ביטול"), Variant::Standard).on_click(
+            cx.listener(|this, _, _, cx| {
+                kit::close_menu();
+                this.visit(cx);
+            }),
+        );
+        let save = kit::button("receipt-save", t("שמירה"), Variant::Primary)
+            .on_click(cx.listener(|this, _, _, cx| this.save(cx)));
+        let row = kit::row()
+            .items_center()
+            .gap(px(th::S_8))
+            .child(cancel)
+            .child(save);
+        Some(row.into_any_element())
+    }
+
+    /// The page body.
+    pub fn body(&mut self, cx: &mut Context<Self>) -> Div {
+        if self.book.is_none() {
+            return kit::empty_state(
+                Icon::Page,
+                t("לא נבחר עסק"),
+                t("אחרי בחירת עסק במסך העוסקים יופיעו כאן הקבלות שלו"),
+            );
+        }
+        let loaded = match &self.loaded {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                return kit::banner(Tone::Bad, t("לא הצלחנו לקרוא את הקבלות"), Some(t(error)));
+            }
+        };
+        match &self.form {
+            Some(form) => self.form_body(form, loaded, cx),
+            None => self.lists(loaded, cx),
+        }
+    }
+
+    fn lists(&self, loaded: &Loaded, cx: &mut Context<Self>) -> Div {
+        let saved = self
+            .saved
+            .as_ref()
+            .map(|text| kit::banner(Tone::Ok, t(text), None));
+        let rows: Vec<Vec<AnyElement>> = loaded
+            .receipts
+            .iter()
+            .map(|r| self.row(r, loaded.name(r.content.customer), cx))
+            .collect();
+        let receipts = if rows.is_empty() {
+            kit::empty_state(
+                Icon::Page,
+                t("עדיין אין קבלות"),
+                t("קבלה חדשה רושמת תשלום מלקוח וסוגרת את המסמכים שלו"),
+            )
+        } else {
+            let headers = ["מספר", "תאריך", "לקוח", "סכום", "הוקצה", "לא הוקצה"].map(t);
+            let mut headers = headers.to_vec();
+            headers.push("".into());
+            kit::table(headers, &[0.6, 1.1, 1.6, 1.1, 1.1, 1.1, 2.4], rows)
+        };
+        let open: Vec<Vec<AnyElement>> = loaded
+            .open
+            .iter()
+            .map(|e| {
+                let number = e.number.to_string();
+                vec![
+                    cell(t(e.kind.label())),
+                    cell(ltr(number)),
+                    cell(t(loaded.name(e.item.customer))),
+                    cell(ltr(ils(e.total))),
+                    cell(ltr(ils(e.item.balance))),
+                ]
+            })
+            .collect();
+        let open = (!open.is_empty()).then(|| {
+            kit::group(t("מסמכים פתוחים")).child(kit::table(
+                ["סוג", "מספר", "לקוח", "סה\"כ", "יתרה לתשלום"]
+                    .map(t)
+                    .to_vec(),
+                &[1.3, 0.6, 2., 1.2, 1.2],
+                open,
+            ))
+        });
+        let printed = self.printed.as_ref().map(print_action::banner);
+        kit::groups()
+            .children(saved)
+            .children(printed)
+            .child(receipts)
+            .children(open)
+    }
+
+    fn row(&self, receipt: &Receipt, customer: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let number = receipt.number;
+        let cancelled = receipt.cancelled_on.is_some();
+        let allocated = if cancelled {
+            0
+        } else {
+            receipt.total - receipt.unallocated
+        };
+        let title = kit::col()
+            .child(ltr(number.to_string()))
+            .children(cancelled.then(|| kit::small(t("מבוטלת")).text_color(th::danger())));
+        let close = (receipt.unallocated > 0).then(|| {
+            let receipt = receipt.clone();
+            kit::button(
+                ("receipt-close", u64::from(number)),
+                t("סגירה"),
+                Variant::Subtle,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.start(Some(receipt.clone()), cx)))
+        });
+        let print = self.book.clone().map(|book| {
+            [
+                ("receipt-original", "מקור", Mark::Original),
+                ("receipt-copy", "העתק", Mark::Copy),
+            ]
+            .map(|(id, label, mark)| {
+                let source = PrintSource::Receipt(number);
+                let target = (self.db.clone(), book.clone(), source, mark);
+                let done = |this: &mut Self, outcome| this.printed = Some(outcome);
+                print_action::button((id, u64::from(number)), label, target, done, cx)
+            })
+        });
+        let print = print.into_iter().flatten();
+        vec![
+            title.into_any_element(),
+            cell(ltr(day(receipt.content.date))),
+            cell(t(customer)),
+            cell(ltr(ils(receipt.total))),
+            cell(ltr(ils(allocated))),
+            cell(ltr(ils(receipt.unallocated))),
+            kit::row()
+                .gap(px(th::S_8))
+                .children(print)
+                .children(close)
+                .into_any_element(),
+        ]
+    }
+
+    fn form_body(&self, form: &Form, loaded: &Loaded, cx: &mut Context<Self>) -> Div {
+        let closing = form.closing(cx);
+        let failed = form
+            .failed
+            .as_ref()
+            .map(|e| kit::banner(Tone::Bad, t("הקבלה לא נשמרה"), Some(t(e))));
+        let mut groups = kit::groups().children(failed);
+        match &form.existing {
+            Some(receipt) => {
+                let title = format!("קבלה {}", ltr(receipt.number.to_string()));
+                groups = groups.child(kit::stack(vec![
+                    kit::setting(t(&title))
+                        .sub(t(loaded.name(receipt.content.customer)))
+                        .end(div().child(ltr(day(receipt.content.date)))),
+                ]));
+            }
+            None => {
+                groups = groups
+                    .child(self.header(form, loaded, cx))
+                    .child(self.payments_card(form, cx));
+            }
+        }
+        if form.customer.is_some() {
+            groups = groups.child(self.closing_card(form, &closing, cx));
+        }
+        let available = form.available(cx);
+        let total_label = match form.existing {
+            Some(_) => "יתרה לא מוקצית בקבלה",
+            None => "סה\"כ הקבלה",
+        };
+        let value =
+            |label: &str, amount: i64| kit::setting(t(label)).end(kit::strong(ltr(ils(amount))));
+        let over = closing
+            .over
+            .as_deref()
+            .map(|e| kit::banner(Tone::Bad, t(e), None));
+        groups
+            .child(kit::stack(vec![
+                value(total_label, available),
+                value("סוגר מסמכים", closing.sum),
+                value("נשאר ללא הקצאה", available.saturating_sub(closing.sum)),
+            ]))
+            .children(over)
+    }
+
+    fn header(&self, form: &Form, loaded: &Loaded, cx: &mut Context<Self>) -> Div {
+        let date_error = match parse_day(form.date.read(cx).text()) {
+            Err(e) => Some(e),
+            Ok(None) => Some("תאריך הקבלה הוא שדה חובה".to_owned()),
+            Ok(Some(_)) => None,
+        };
+        let mut rows = vec![
+            kit::setting(t("תאריך"))
+                .sub(t("יום/חודש/שנה"))
+                .err(date_error.map(|e| t(&e)))
+                .end(div().w(px(160.)).child(form.date.clone())),
+        ];
+        let missing = (form.tried && form.customer.is_none())
+            .then(|| t(&DocumentError::NoCustomer.to_string()));
+        let customer = kit::setting(t("לקוח")).err(missing);
+        if let Some(id) = form.customer {
+            let change = kit::button("receipt-customer-change", t("החלפה"), Variant::Subtle)
+                .on_click(cx.listener(|this, _, _, cx| this.choose(None, cx)));
+            let end = kit::row()
+                .items_center()
+                .gap(px(th::S_12))
+                .child(kit::strong(t(loaded.name(id))))
+                .child(change);
+            rows.push(customer.end(end));
+        } else {
+            rows.push(
+                customer
+                    .sub(t("הקלדה מסננת לפי שם"))
+                    .end(div().w(px(260.)).child(form.search.clone())),
+            );
+            let search = form.search.read(cx).text().trim().to_lowercase();
+            let found: Vec<Stateful<Div>> = loaded
+                .customers
+                .iter()
+                .filter(|c| c.1.to_lowercase().contains(&search))
+                .take(OFFERED)
+                .map(|(id, name)| {
+                    let id = *id;
+                    kit::button(("receipt-customer", id as u64), t(name), Variant::Subtle)
+                        .on_click(cx.listener(move |this, _, _, cx| this.choose(Some(id), cx)))
+                })
+                .collect();
+            let none = found
+                .is_empty()
+                .then(|| kit::small(t("לא נמצא לקוח בשם הזה")));
+            rows.push(
+                kit::col()
+                    .px(px(th::S_8))
+                    .py(px(th::S_4))
+                    .children(found)
+                    .children(none),
+            );
+        }
+        kit::stack(rows)
+    }
+
+    fn payments_card(&self, form: &Form, cx: &mut Context<Self>) -> Div {
+        let mut card = kit::card().child(kit::strong(t("אמצעי תשלום")));
+        for (index, line) in form.payments.iter().enumerate() {
+            let id = line.id;
+            let text = line.text(cx);
+            let view = cx.entity();
+            let method = kit::combo(
+                format!("receipt-method-{id}"),
+                kit::choices(METHODS.map(t)),
+                line.method,
+                move |i, _, cx| {
+                    view.update(cx, |this, cx| {
+                        if let Some(line) =
+                            this.form.as_mut().and_then(|f| f.payments.get_mut(index))
+                        {
+                            line.method = i;
+                        }
+                        cx.notify();
+                    })
+                },
+            );
+            let remove = (form.payments.len() > 1).then(|| {
+                kit::button(("receipt-line-remove", id), t("הסרה"), Variant::Subtle).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        if let Some(form) = &mut this.form {
+                            form.payments.retain(|p| p.id != id);
+                        }
+                        cx.notify();
+                    }),
+                )
+            });
+            let main = kit::row()
+                .items_end()
+                .gap(px(th::S_8))
+                .child(div().w(px(180.)).child(method))
+                .child(labelled("סכום ₪", 140., &line.amount))
+                .child(div().flex_1())
+                .children(remove);
+            let cheque = (line.method == CHEQUE).then(|| {
+                kit::row()
+                    .gap(px(th::S_8))
+                    .child(labelled("בנק", 80., &line.bank))
+                    .child(labelled("סניף", 80., &line.branch))
+                    .child(labelled("מספר צ'ק", 140., &line.number))
+                    .child(labelled("תאריך פירעון", 140., &line.due))
+            });
+            // Before the first save only an amount that is already wrong is pointed out.
+            let typed_wrong = !text.amount.is_empty() && parse_agorot(&text.amount).is_err();
+            let error = text
+                .parse()
+                .err()
+                .filter(|_| form.tried || typed_wrong)
+                .map(|e| kit::small(t(&e)).text_color(th::danger()));
+            card = card.child(
+                kit::col()
+                    .gap(px(th::S_8))
+                    .child(main)
+                    .children(cheque)
+                    .children(error),
+            );
+        }
+        let add = kit::button(
+            "receipt-line-add",
+            t("הוספת אמצעי תשלום"),
+            Variant::Standard,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.add_payment(cx)));
+        card.child(kit::row().child(add))
+    }
+
+    fn closing_card(&self, form: &Form, closing: &Closing, cx: &mut Context<Self>) -> Div {
+        let card = kit::card().child(kit::strong(t("סגירת מסמכים פתוחים")));
+        if form.open.is_empty() {
+            return card.child(kit::small(t("ללקוח אין מסמכים פתוחים, הסכום יירשם לזכותו")));
+        }
+        let header = closing_row(
+            kit::small(t("מסמך")),
+            kit::small(t("תאריך")),
+            kit::small(t("יתרה פתוחה")),
+            kit::small(t("סכום לסגירה ₪")),
+            kit::small(t("יתרה אחרי")),
+            div(),
+        );
+        let mut card = card.child(header);
+        for (index, ((document, field), error)) in form.open.iter().zip(&closing.errors).enumerate()
+        {
+            let typed = closing
+                .allocations
+                .iter()
+                .find(|a| a.kind == document.kind && a.number == document.number)
+                .map_or(0, |a| a.amount);
+            let name = format!(
+                "{} {}",
+                document.kind.label(),
+                ltr(document.number.to_string())
+            );
+            let all = kit::button(("receipt-all", index), t("כל היתרה"), Variant::Subtle)
+                .on_click(cx.listener(move |this, _, _, cx| this.fill_balance(index, cx)));
+            let row = closing_row(
+                div().child(t(&name)),
+                div().child(ltr(day(document.date))),
+                div().child(ltr(ils(document.balance))),
+                field.clone(),
+                div().child(ltr(ils(document.balance - typed))),
+                all,
+            );
+            let error = error
+                .as_deref()
+                .map(|e| kit::small(t(e)).text_color(th::danger()));
+            card = card.child(kit::col().gap(px(th::S_4)).child(row).children(error));
+        }
+        card
+    }
+}
+
+fn cell(content: impl Into<gpui::SharedString>) -> AnyElement {
+    div().child(content.into()).into_any_element()
+}
+
+fn labelled(label: &str, width: f32, field: &Entity<Field>) -> Div {
+    kit::col()
+        .w(px(width))
+        .gap(px(th::S_4))
+        .child(kit::small(t(label)))
+        .child(field.clone())
+}
+
+/// The columns shared by the open documents and their headings.
+fn closing_row(
+    name: impl IntoElement,
+    date: impl IntoElement,
+    balance: impl IntoElement,
+    amount: impl IntoElement,
+    after: impl IntoElement,
+    end: impl IntoElement,
+) -> Div {
+    kit::row()
+        .w_full()
+        .items_center()
+        .gap(px(th::S_8))
+        .child(div().flex_1().min_w(px(0.)).child(name))
+        .child(div().w(px(88.)).flex_none().child(date))
+        .child(div().w(px(100.)).flex_none().child(balance))
+        .child(div().w(px(112.)).flex_none().child(amount))
+        .child(div().w(px(100.)).flex_none().child(after))
+        .child(kit::row().w(px(96.)).flex_none().child(end))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use auden_core::document::DocumentKind;
+
+    fn invoice(book: &BookDb) -> OpenEntry {
+        read(book)
+            .unwrap()
+            .open
+            .into_iter()
+            .find(|e| e.kind == DocumentKind::TaxInvoice)
+            .unwrap()
+    }
+
+    #[test]
+    fn closing_more_than_is_due_or_held_is_refused() {
+        let open = [OpenDocument {
+            kind: DocumentKind::TaxInvoice,
+            number: 1,
+            date: NaiveDate::default(),
+            total: 10_000,
+            balance: 8_000,
+        }];
+        let check = |typed: &str, available| Closing::check(&open, &[typed.to_owned()], available);
+        let over_balance = check("90", 20_000);
+        assert!(!over_balance.is_valid());
+        assert!(
+            over_balance.errors[0]
+                .as_ref()
+                .unwrap()
+                .contains("היתרה הפתוחה")
+        );
+        let over_receipt = check("80", 5_000);
+        assert!(!over_receipt.is_valid());
+        assert!(over_receipt.over.unwrap().contains("הלא מוקצית"));
+        assert!(!check("0", 5_000).is_valid());
+        let fine = check("50", 5_000);
+        assert!(fine.is_valid());
+        assert_eq!(fine.allocations[0].amount, 5_000);
+        assert!(check("", 0).allocations.is_empty());
+    }
+
+    #[test]
+    fn each_method_takes_its_own_fields() {
+        let mut line = PayText {
+            method: CHEQUE,
+            amount: "10".to_owned(),
+            ..PayText::default()
+        };
+        assert_eq!(line.parse(), Err(ReceiptError::ChequeDetails.to_string()));
+        (line.bank, line.branch, line.number) = ("12".into(), "640".into(), "7".into());
+        assert!(line.parse().is_err());
+        line.due = "01/02/2027".into();
+        assert!(line.parse().is_ok());
+        line.method = 0;
+        assert_eq!(line.parse().unwrap().method, PaymentMethod::Cash);
+    }
+
+    #[test]
+    fn a_saved_receipt_is_listed_and_reduces_the_invoice() {
+        let dir = tempfile::tempdir().unwrap();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+        let source = crate::demo::create(dir.path(), today).unwrap();
+        let book = open_book(&source.db, &source.book.unwrap()).unwrap();
+        let before = invoice(&book);
+        let content = ReceiptContent {
+            date: today,
+            customer: before.item.customer,
+            notes: String::new(),
+            payments: vec![Payment {
+                method: PaymentMethod::Cash,
+                amount: 700_000,
+            }],
+        };
+        let allocation = Allocation {
+            kind: before.kind,
+            number: before.number,
+            amount: 600_000,
+        };
+        let receipt = book.add_receipt(&content, &[allocation]).unwrap();
+        assert_eq!(
+            read(&book).unwrap().receipts,
+            std::slice::from_ref(&receipt)
+        );
+        assert_eq!(receipt.unallocated, 100_000);
+        assert_eq!(invoice(&book).item.balance, before.item.balance - 600_000);
+    }
+}

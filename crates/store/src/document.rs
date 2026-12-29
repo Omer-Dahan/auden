@@ -1,0 +1,606 @@
+//! Repository for the sales documents of a book. A draft has no number and may be changed.
+//! Issuing gives the next number of its type and records the document in the journal.
+
+use auden_core::customer::CardKind;
+use auden_core::document::{
+    DocumentContent, DocumentError, DocumentKind, DocumentLine, DocumentTotals, check_return,
+    posting,
+};
+use auden_core::journal::{EntryStatus, JournalEntry, JournalError, parse_date};
+use chrono::NaiveDate;
+use rusqlite::types::Type;
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
+
+use crate::{AdminError, BookDb, StoreError, document_type, journal, project};
+
+const SELECT: &str = "SELECT id, kind, number, date, customer, notes, vat_rate, subtotal, vat, \
+                      total, due_date, \
+                      COALESCE((SELECT SUM(amount) FROM credit_note WHERE document_id = document.id), 0), \
+                      posted, \
+                      (SELECT kind FROM document s WHERE s.id = document.source_id), \
+                      (SELECT number FROM document s WHERE s.id = document.source_id), \
+                      (SELECT kind FROM document t WHERE t.source_id = document.id \
+                       AND t.kind <> 'return'), \
+                      (SELECT number FROM document t WHERE t.source_id = document.id \
+                       AND t.kind <> 'return'), \
+                      (SELECT date FROM document_cancellation WHERE document_id = document.id) \
+                      FROM document";
+
+/// The VAT rate and the accounts that issued documents are posted to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BookSettings {
+    /// In basis points.
+    pub vat_rate: u32,
+    pub receivable_account: Option<u32>,
+    pub vat_account: Option<u32>,
+    pub income_account: Option<u32>,
+}
+
+/// How the totals of an issued document are computed from its lines.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Pricing {
+    /// VAT at the book's rate is added to the lines.
+    BookRate,
+    /// The VAT-inclusive total of a document issued for money already paid.
+    Gross(i64),
+    VatFree,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Document {
+    pub id: i64,
+    /// Absent while the document is a draft.
+    pub number: Option<u32>,
+    pub vat_rate: u32,
+    pub totals: DocumentTotals,
+    /// Sum of the credit notes issued against the document, VAT included.
+    pub credited: i64,
+    /// Whether issuing recorded it in the journal.
+    pub posted: bool,
+    /// The quote or order it was converted from, or the delivery note it returns.
+    pub source: Option<(DocumentKind, u32)>,
+    /// The invoice a quote or an order was converted to.
+    pub converted_to: Option<(DocumentKind, u32)>,
+    /// The date it was cancelled on, if it was.
+    pub cancelled_on: Option<NaiveDate>,
+    pub content: DocumentContent,
+}
+
+impl Document {
+    /// Cancelled, or credited in full. It stays in the books but takes no more receipts.
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled_on.is_some() || (self.credited > 0 && self.credited >= self.totals.total)
+    }
+}
+
+impl BookDb {
+    pub fn settings(&self) -> Result<BookSettings, StoreError> {
+        read_settings(self.connection())
+    }
+
+    /// Stores the settings. Documents already issued keep the rate they were issued with.
+    pub fn save_settings(&self, settings: &BookSettings) -> Result<(), StoreError> {
+        DocumentContent::check_rate(settings.vat_rate)?;
+        let accounts = [
+            settings.receivable_account,
+            settings.vat_account,
+            settings.income_account,
+        ];
+        for code in accounts.into_iter().flatten() {
+            journal::require_account(self.connection(), code)?;
+        }
+        self.connection().execute(
+            "UPDATE book_settings SET vat_rate = ?1, receivable_account = ?2, \
+             vat_account = ?3, income_account = ?4",
+            params![
+                settings.vat_rate,
+                settings.receivable_account,
+                settings.vat_account,
+                settings.income_account,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Stores a new draft and returns its id.
+    pub fn add_draft(&self, content: &DocumentContent) -> Result<i64, StoreError> {
+        let tx = self.write()?;
+        let id = self.insert_draft(&tx, content)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Replaces the content of a draft.
+    pub fn update_draft(&self, id: i64, content: &DocumentContent) -> Result<(), StoreError> {
+        let tx = self.write()?;
+        require_draft(&tx, id)?;
+        let (rate, totals) = self.check(content)?;
+        tx.execute(
+            "UPDATE document SET kind = ?1, date = ?2, customer = ?3, notes = ?4, \
+             vat_rate = ?5, subtotal = ?6, vat = ?7, total = ?8, due_date = ?9 WHERE id = ?10",
+            params![
+                content.kind.code(),
+                content.date.to_string(),
+                content.customer,
+                content.notes.trim(),
+                rate,
+                totals.subtotal,
+                totals.vat,
+                totals.total,
+                content.due.map(|due| due.to_string()),
+                id,
+            ],
+        )?;
+        tx.execute("DELETE FROM document_line WHERE document_id = ?1", [id])?;
+        insert_lines(&tx, id, &content.lines)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn delete_draft(&self, id: i64) -> Result<(), StoreError> {
+        let tx = self.write()?;
+        require_draft(&tx, id)?;
+        tx.execute("DELETE FROM document WHERE id = ?1", [id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Issues a draft. A failure leaves it a draft and takes no number.
+    pub fn issue_document(&self, id: i64) -> Result<Document, StoreError> {
+        let tx = self.write()?;
+        let document = self.issue(&tx, id, Pricing::BookRate)?;
+        tx.commit()?;
+        Ok(document)
+    }
+
+    /// Stores and issues in one step, so that a failure leaves no draft behind.
+    pub fn add_issued(&self, content: &DocumentContent) -> Result<Document, StoreError> {
+        let tx = self.write()?;
+        let id = self.insert_draft(&tx, content)?;
+        let document = self.issue(&tx, id, Pricing::BookRate)?;
+        tx.commit()?;
+        Ok(document)
+    }
+
+    /// Issues a return of goods against the delivery note of the given number. It may not take
+    /// back more than was delivered and not returned yet.
+    pub fn add_return(
+        &self,
+        content: &DocumentContent,
+        delivery: u32,
+    ) -> Result<Document, StoreError> {
+        if content.kind != DocumentKind::Return {
+            return Err(DocumentError::NotAReturn(content.kind.label()).into());
+        }
+        let tx = self.write()?;
+        let source = self.find_document(DocumentKind::DeliveryNote, delivery)?;
+        if source.cancelled_on.is_some() {
+            return Err(AdminError::Cancelled.into());
+        }
+        if content.date < source.content.date {
+            return Err(DocumentError::BeforeSource.into());
+        }
+        if content.customer != source.content.customer {
+            return Err(DocumentError::NotACustomer(content.customer).into());
+        }
+        let mut statement = tx.prepare(
+            "SELECT id FROM document WHERE source_id = ?1 AND kind = 'return' \
+             AND number IS NOT NULL \
+             AND id NOT IN (SELECT document_id FROM document_cancellation)",
+        )?;
+        let ids = statement
+            .query_map([source.id], |row| row.get(0))?
+            .collect::<Result<Vec<i64>, _>>()?;
+        drop(statement);
+        let mut returned = Vec::new();
+        for id in ids {
+            returned.extend(read_document(&tx, id)?.content.lines);
+        }
+        check_return(&source.content.lines, &returned, &content.lines)?;
+        let id = self.insert_draft(&tx, content)?;
+        link(&tx, id, source.id)?;
+        let document = self.issue(&tx, id, Pricing::BookRate)?;
+        tx.commit()?;
+        Ok(document)
+    }
+
+    /// Issues a new document of type `target` with the lines of an issued quote or order.
+    pub fn convert_document(
+        &self,
+        kind: DocumentKind,
+        number: u32,
+        target: DocumentKind,
+        date: NaiveDate,
+    ) -> Result<Document, StoreError> {
+        if !kind.converts_to(target) {
+            return Err(DocumentError::NotConvertible(kind.label(), target.label()).into());
+        }
+        let tx = self.write()?;
+        let source = self.find_document(kind, number)?;
+        if source.cancelled_on.is_some() {
+            return Err(AdminError::Cancelled.into());
+        }
+        if let Some((kind, number)) = source.converted_to {
+            return Err(DocumentError::AlreadyConverted(kind.label(), number).into());
+        }
+        if source.posted {
+            return Err(DocumentError::SourcePosted.into());
+        }
+        if date < source.content.date {
+            return Err(DocumentError::BeforeSource.into());
+        }
+        let content = DocumentContent {
+            kind: target,
+            date,
+            due: None,
+            ..source.content
+        };
+        let id = self.insert_draft(&tx, &content)?;
+        link(&tx, id, source.id)?;
+        let document = self.issue(&tx, id, Pricing::BookRate)?;
+        tx.commit()?;
+        Ok(document)
+    }
+
+    pub fn document(&self, id: i64) -> Result<Document, StoreError> {
+        read_document(self.connection(), id)
+    }
+
+    /// An issued document by its type and number.
+    pub fn find_document(&self, kind: DocumentKind, number: u32) -> Result<Document, StoreError> {
+        let id = self
+            .connection()
+            .query_row(
+                "SELECT id FROM document WHERE kind = ?1 AND number = ?2",
+                params![kind.code(), number],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(StoreError::DocumentNumberNotFound(kind.label(), number))?;
+        self.document(id)
+    }
+
+    /// The number that issuing the next document of this type will give.
+    pub fn next_number(&self, kind: DocumentKind) -> Result<u32, StoreError> {
+        let last: Option<u32> = self
+            .connection()
+            .query_row(
+                "SELECT last FROM document_counter WHERE kind = ?1",
+                [kind.code()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(last.unwrap_or(0) + 1)
+    }
+
+    /// Issued documents of one type dated within the period, both ends included, by number.
+    pub fn list_documents(
+        &self,
+        kind: DocumentKind,
+        from: NaiveDate,
+        to: NaiveDate,
+    ) -> Result<Vec<Document>, StoreError> {
+        if from > to {
+            return Err(JournalError::InvalidPeriod { from, to }.into());
+        }
+        let mut statement = self.connection().prepare(
+            "SELECT id FROM document WHERE kind = ?1 AND number IS NOT NULL \
+             AND date BETWEEN ?2 AND ?3 ORDER BY number",
+        )?;
+        let ids = statement
+            .query_map(
+                params![kind.code(), from.to_string(), to.to_string()],
+                |row| row.get(0),
+            )?
+            .collect::<Result<Vec<i64>, _>>()?;
+        ids.into_iter().map(|id| self.document(id)).collect()
+    }
+
+    pub(crate) fn write(&self) -> Result<Transaction<'_>, StoreError> {
+        // Immediate, so that two processes cannot take the same number.
+        Ok(Transaction::new_unchecked(
+            self.connection(),
+            TransactionBehavior::Immediate,
+        )?)
+    }
+
+    /// Validates the content and returns the rate that applies to it with its totals.
+    fn check(&self, content: &DocumentContent) -> Result<(u32, DocumentTotals), StoreError> {
+        content.validate()?;
+        let card = self.find_customer(content.customer)?;
+        if card.customer.kind == CardKind::Supplier {
+            return Err(DocumentError::NotACustomer(card.id).into());
+        }
+        for number in content.lines.iter().filter_map(|line| line.item) {
+            self.find_item(number)?;
+        }
+        let rate = self.vat_rate()?;
+        Ok((rate, content.totals(rate)?))
+    }
+
+    pub(crate) fn insert_draft(
+        &self,
+        conn: &Connection,
+        content: &DocumentContent,
+    ) -> Result<i64, StoreError> {
+        let (rate, totals) = self.check(content)?;
+        conn.execute(
+            "INSERT INTO document (kind, date, customer, notes, vat_rate, subtotal, vat, total, \
+             due_date) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                content.kind.code(),
+                content.date.to_string(),
+                content.customer,
+                content.notes.trim(),
+                rate,
+                totals.subtotal,
+                totals.vat,
+                totals.total,
+                content.due.map(|due| due.to_string()),
+            ],
+        )?;
+        let id = conn.last_insert_rowid();
+        insert_lines(conn, id, &content.lines)?;
+        Ok(id)
+    }
+
+    pub(crate) fn issue(
+        &self,
+        conn: &Connection,
+        id: i64,
+        pricing: Pricing,
+    ) -> Result<Document, StoreError> {
+        require_draft(conn, id)?;
+        let draft = read_document(conn, id)?;
+        let content = draft.content;
+        if content.kind == DocumentKind::Return && draft.source.is_none() {
+            return Err(DocumentError::ReturnWithoutDelivery.into());
+        }
+        // The rate in force now, which may differ from the one the draft was saved with.
+        let (mut rate, mut totals) = self.check(&content)?;
+        match pricing {
+            Pricing::BookRate => {}
+            Pricing::Gross(gross) => totals = DocumentTotals::from_gross(gross, rate)?,
+            Pricing::VatFree => {
+                rate = 0;
+                totals = content.totals(rate)?;
+            }
+        }
+        let number: u32 = conn.query_row(
+            "INSERT INTO document_counter (kind, last) VALUES (?1, 1) \
+             ON CONFLICT (kind) DO UPDATE SET last = last + 1 RETURNING last",
+            [content.kind.code()],
+            |row| row.get(0),
+        )?;
+        let posts = document_type::read(conn, content.kind)?.posts_to_journal;
+        if posts {
+            record(conn, &content, number, totals)?;
+        }
+        // Before the number, after which the lines cannot change. A zero cost means none was set.
+        conn.execute(
+            "UPDATE document_line SET cost = (SELECT NULLIF(cost, 0) FROM item \
+             WHERE number = document_line.item) WHERE document_id = ?1",
+            [id],
+        )?;
+        conn.execute(
+            "UPDATE document SET number = ?1, vat_rate = ?2, subtotal = ?3, vat = ?4, \
+             total = ?5, posted = ?6 WHERE id = ?7",
+            params![
+                number,
+                rate,
+                totals.subtotal,
+                totals.vat,
+                totals.total,
+                posts,
+                id
+            ],
+        )?;
+        read_document(conn, id)
+    }
+}
+
+fn link(conn: &Connection, id: i64, source: i64) -> Result<(), StoreError> {
+    conn.execute(
+        "UPDATE document SET source_id = ?1 WHERE id = ?2",
+        params![source, id],
+    )?;
+    Ok(())
+}
+
+/// Posts the journal entry of an accounting document.
+fn record(
+    conn: &Connection,
+    content: &DocumentContent,
+    number: u32,
+    totals: DocumentTotals,
+) -> Result<(), StoreError> {
+    let settings = read_settings(conn)?;
+    let receivable = settings
+        .receivable_account
+        .ok_or(DocumentError::MissingSetting("חשבון לקוחות"))?;
+    let income = content
+        .lines
+        .iter()
+        .map(|line| {
+            let account = income_account(conn, line, &settings)?;
+            Ok(((account, line.project), line.total()?))
+        })
+        .collect::<Result<Vec<_>, StoreError>>()?;
+    let entry = JournalEntry {
+        date: content.date,
+        reference: content.kind.label().to_owned(),
+        number,
+        description: format!("{} {number}", content.kind.label()),
+        status: EntryStatus::Open,
+        lines: posting(totals, receivable, settings.vat_account, &income)?,
+    };
+    entry.validate()?;
+    require_free(conn, &entry)?;
+    journal::insert(conn, &entry)?;
+    Ok(())
+}
+
+/// A document never takes over an entry that was posted by hand under its number.
+pub(crate) fn require_free(conn: &Connection, entry: &JournalEntry) -> Result<(), StoreError> {
+    let taken: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM journal_entry WHERE reference = ?1 AND number = ?2)",
+        params![entry.reference, entry.number],
+        |row| row.get(0),
+    )?;
+    if taken {
+        return Err(StoreError::EntryConflict {
+            reference: entry.reference.clone(),
+            number: entry.number,
+        });
+    }
+    Ok(())
+}
+
+/// The income account of the line's sort code, or the book's default one.
+pub(crate) fn income_account(
+    conn: &Connection,
+    line: &DocumentLine,
+    settings: &BookSettings,
+) -> Result<u32, StoreError> {
+    let Some(sort_code) = line.sort_code else {
+        return Ok(settings
+            .income_account
+            .ok_or(DocumentError::MissingSetting("חשבון הכנסות"))?);
+    };
+    let code = conn
+        .query_row(
+            "SELECT code FROM account WHERE type = 'income' AND sort_code = ?1 \
+             ORDER BY code LIMIT 1",
+            [sort_code],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(code.ok_or(DocumentError::NoIncomeAccount(sort_code))?)
+}
+
+pub(crate) fn read_settings(conn: &Connection) -> Result<BookSettings, StoreError> {
+    let settings = conn.query_row(
+        "SELECT vat_rate, receivable_account, vat_account, income_account FROM book_settings",
+        [],
+        |row| {
+            Ok(BookSettings {
+                vat_rate: row.get(0)?,
+                receivable_account: row.get(1)?,
+                vat_account: row.get(2)?,
+                income_account: row.get(3)?,
+            })
+        },
+    )?;
+    Ok(settings)
+}
+
+fn require_draft(conn: &Connection, id: i64) -> Result<(), StoreError> {
+    let number: Option<u32> = conn
+        .query_row("SELECT number FROM document WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })
+        .optional()?
+        .ok_or(StoreError::DocumentNotFound(id))?;
+    match number {
+        Some(_) => Err(DocumentError::Issued.into()),
+        None => Ok(()),
+    }
+}
+
+fn insert_lines(conn: &Connection, id: i64, lines: &[DocumentLine]) -> Result<(), StoreError> {
+    for (line_no, line) in (1_i64..).zip(lines) {
+        if let Some(code) = line.project {
+            project::require(conn, code)?;
+        }
+        conn.execute(
+            "INSERT INTO document_line (document_id, line_no, description, quantity, \
+             unit_price, sort_code, total, item, project) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                id,
+                line_no,
+                line.description.trim(),
+                line.quantity,
+                line.unit_price,
+                line.sort_code,
+                line.total()?,
+                line.item,
+                line.project,
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn read_document(conn: &Connection, id: i64) -> Result<Document, StoreError> {
+    let mut document = conn
+        .query_row(&format!("{SELECT} WHERE id = ?1"), [id], from_row)
+        .optional()?
+        .ok_or(StoreError::DocumentNotFound(id))?;
+    let mut statement = conn.prepare_cached(
+        "SELECT description, quantity, unit_price, sort_code, item, project FROM document_line \
+         WHERE document_id = ?1 ORDER BY line_no",
+    )?;
+    let lines = statement.query_map([id], |row| {
+        Ok(DocumentLine {
+            description: row.get(0)?,
+            quantity: row.get(1)?,
+            unit_price: row.get(2)?,
+            sort_code: row.get(3)?,
+            item: row.get(4)?,
+            project: row.get(5)?,
+        })
+    })?;
+    document.content.lines = lines.collect::<Result<_, _>>()?;
+    Ok(document)
+}
+
+/// The document without its lines, which are read separately.
+fn from_row(row: &Row<'_>) -> rusqlite::Result<Document> {
+    let conversion = |column, err: Box<dyn std::error::Error + Send + Sync>| {
+        rusqlite::Error::FromSqlConversionFailure(column, Type::Text, err)
+    };
+    let linked = |column| -> rusqlite::Result<Option<(DocumentKind, u32)>> {
+        let kind: Option<String> = row.get(column)?;
+        let Some(kind) = kind else {
+            return Ok(None);
+        };
+        let kind = kind
+            .parse()
+            .map_err(|err: DocumentError| conversion(column, err.into()))?;
+        Ok(Some((kind, row.get(column + 1)?)))
+    };
+    Ok(Document {
+        posted: row.get(12)?,
+        cancelled_on: row
+            .get::<_, Option<String>>(17)?
+            .map(|text| parse_date(&text))
+            .transpose()
+            .map_err(|err| conversion(17, err.into()))?,
+        source: linked(13)?,
+        converted_to: linked(15)?,
+        id: row.get(0)?,
+        number: row.get(2)?,
+        vat_rate: row.get(6)?,
+        credited: row.get(11)?,
+        totals: DocumentTotals {
+            subtotal: row.get(7)?,
+            vat: row.get(8)?,
+            total: row.get(9)?,
+        },
+        content: DocumentContent {
+            kind: row
+                .get::<_, String>(1)?
+                .parse()
+                .map_err(|err: DocumentError| conversion(1, err.into()))?,
+            date: parse_date(&row.get::<_, String>(3)?).map_err(|err| conversion(3, err.into()))?,
+            due: row
+                .get::<_, Option<String>>(10)?
+                .map(|text| parse_date(&text))
+                .transpose()
+                .map_err(|err| conversion(10, err.into()))?,
+            customer: row.get(4)?,
+            notes: row.get(5)?,
+            lines: Vec::new(),
+        },
+    })
+}

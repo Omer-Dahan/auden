@@ -1,0 +1,66 @@
+#!/bin/sh
+# Renders the UI on a virtual X server and saves it as a PNG.
+#   crates/ui/tools/screenshot.sh [out.png] [light|dark] [page]
+# The page is launcher (all businesses) or a page id of the open book's workspace (home,
+# customers, documents, receipts, expenses, sales, reports, settings).
+# AUDEN_DEMO=1 fills it with sample data; AUDEN_DB and AUDEN_BOOK show real files.
+# AUDEN_SIZE=<w>x<h> sizes screen and window; AUDEN_DIALOG=add|invalid opens the add dialog,
+# detail the first customer card or, on documents, the newest tax invoice.
+# On the launcher menu|edit|delete opens the first card's menu, edit dialog or deletion question.
+# On documents new|new-filled|new-issued opens the invoice form, fills it, and saves it.
+# On receipts new|new-filled|new-saved does the same with the receipt form.
+# On expenses new|new-filled|new-saved opens the invoice form, fills it, and saves it.
+# On reports trial-balance|pnl|vat|aging picks the report; with an -export suffix its CSV file is
+# written to AUDEN_EXPORT_DIR.
+# On sales month|customer|item picks the view, with the same -export suffix.
+# On settings changed|saved types a new VAT rate (and saves it), invalid saves refused values and
+# month opens the fiscal month list.
+# The theme also comes from AUDEN_THEME; the direction from AUDEN_DIR=rtl|ltr.
+# Without system dev packages the sysroot in GPUI_SYSROOT is used, by default
+# ~/.cache/gpui-sysroot (docs/gpui-feasibility.md).
+set -eu
+
+size=${AUDEN_SIZE:-1024x700}
+: "${GPUI_SYSROOT=$HOME/.cache/gpui-sysroot}"
+
+if [ -d "$GPUI_SYSROOT" ]; then
+    lib=$GPUI_SYSROOT/usr/lib/x86_64-linux-gnu
+    export PATH="$GPUI_SYSROOT/usr/bin:$PATH"
+    export LD_LIBRARY_PATH="$lib"
+    export PKG_CONFIG_SYSROOT_DIR="$GPUI_SYSROOT"
+    export PKG_CONFIG_LIBDIR="$lib/pkgconfig:$GPUI_SYSROOT/usr/share/pkgconfig"
+    export RUSTFLAGS="-L native=$lib"
+fi
+
+# Second stage, inside xvfb-run.
+if [ "${1:-}" = --capture ]; then
+    out=$2
+    # The app is killed, so its temporary demo files are removed from here.
+    tmp=$(mktemp -d)
+    log=$tmp/log
+    TMPDIR=$tmp "$3" >"$log" 2>&1 &
+    app=$!
+    trap 'kill "$app" 2>/dev/null || true; rm -rf "$tmp"' EXIT
+    sleep "${SHOT_DELAY:-6}"
+    if ! kill -0 "$app" 2>/dev/null; then
+        echo "the app exited before the capture:" >&2
+        cat "$log" >&2
+        exit 1
+    fi
+    ffmpeg -loglevel error -y -f x11grab -draw_mouse 0 -video_size "$size" \
+        -i "$DISPLAY" -frames:v 1 -update 1 "$out"
+    exit 0
+fi
+
+export AUDEN_THEME="${2:-${AUDEN_THEME:-light}}"
+export AUDEN_PAGE="${3:-${AUDEN_PAGE:-launcher}}"
+out=${1:-target/ui-$AUDEN_PAGE-$AUDEN_THEME.png}
+root=$(cd "$(dirname "$0")/../../.." && pwd)
+self=$root/crates/ui/tools/screenshot.sh
+case $out in /*) ;; *) out=$PWD/$out ;; esac
+cd "$root"
+cargo build -q -p auden-ui
+mkdir -p "$(dirname "$out")"
+env -u WAYLAND_DISPLAY xvfb-run -a -s "-screen 0 ${size}x24" \
+    "$self" --capture "$out" "${CARGO_TARGET_DIR:-$root/target}/debug/auden-ui"
+echo "$out"

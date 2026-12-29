@@ -1,0 +1,17 @@
+[package]
+name = "auden-ui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui.workspace = true
+gpui_platform.workspace = true
+chrono.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"] }
+auden-core = { path = "../core" }
+auden-store = { path = "../store" }
+tempfile.workspace = true
+
+[build-dependencies]
+embed-resource = "3.0"
