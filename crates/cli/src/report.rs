@@ -6,12 +6,14 @@ use auden_core::account::Side;
 use auden_core::aging::{
     AgedAmounts, Bucket, OpenEntry, aging, balance, due_documents, monthly_aging,
 };
+use auden_core::deposit::DepositError;
 use auden_core::document::format_quantity;
 use auden_core::journal::{JournalEntry, parse_date};
-use auden_core::money::format_agorot;
+use auden_core::money::{format_agorot, parse_agorot};
 use auden_core::profit::{self, Profit, ProfitReport};
 use auden_core::report::{Period, balance_side, trial_balance};
 use auden_core::sales::{Sale, by_customer, by_item, by_month, totals};
+use auden_core::search::TextFilter;
 use auden_core::statements::{Section, balance_sheet, profit_and_loss};
 use auden_core::vat::{Against, VatReport, compare_vat, vat_period, vat_report, vat_summary};
 use auden_store::{BookDb, BusinessDb, StoreError};
@@ -224,6 +226,58 @@ pub enum ReportCommand {
         override_usage = "auden --book <מספר עסק> report checks --from <תאריך> --to <תאריך>"
     )]
     Checks(PeriodArgs),
+    /// איתור תנועות בהנהלת החשבונות
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report find-entries --from <תאריך> --to <תאריך> [--account <קוד חשבון>] [--sort-code <קוד>] [--ref <אסמכתא>] [--description <תיאור>] [--amount <סכום>]"
+    )]
+    FindEntries {
+        /// קוד החשבון
+        #[arg(long, value_name = "קוד חשבון")]
+        account: Option<u32>,
+        #[command(flatten)]
+        search: SearchArgs,
+    },
+    /// איתור תנועות בדפי הבנק לצורך התאמה
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report find-bank --from <תאריך> --to <תאריך> [--account <בנק|סניף|מספר>] [--sort-code <קוד>] [--ref <אסמכתא>] [--description <תיאור>] [--amount <סכום>]"
+    )]
+    FindBank {
+        /// בנק|סניף|מספר חשבון
+        #[arg(long, value_name = "חשבון בנק")]
+        account: Option<String>,
+        #[command(flatten)]
+        search: SearchArgs,
+    },
+}
+
+#[derive(Args)]
+pub struct SearchArgs {
+    #[command(flatten)]
+    period: PeriodArgs,
+    /// קוד מיון של החשבון
+    #[arg(long, value_name = "קוד")]
+    sort_code: Option<u32>,
+    /// חלק מהאסמכתא
+    #[arg(long = "ref", value_name = "אסמכתא")]
+    reference: Option<String>,
+    /// חלק מהתיאור
+    #[arg(long, value_name = "תיאור")]
+    description: Option<String>,
+    /// סכום מדויק בשקלים, ללא סימן
+    #[arg(long, value_name = "סכום")]
+    amount: Option<String>,
+}
+
+impl SearchArgs {
+    fn filter(&self) -> Result<TextFilter, CliError> {
+        Ok(TextFilter {
+            reference: self.reference.clone(),
+            description: self.description.clone(),
+            amount: self.amount.as_deref().map(parse_agorot).transpose()?,
+        })
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -314,6 +368,12 @@ pub fn run(command: ReportCommand, db_path: &Path, business: &str) -> Result<(),
         ReportCommand::Profit { by, period } => print_profit(&book, by, period.period()?),
         ReportCommand::Project { code, period } => print_project(&book, code, period.period()?),
         ReportCommand::Checks(period) => print_checks(&book, period.period()?),
+        ReportCommand::FindEntries { account, search } => {
+            print_found_entries(&book, account, &search)
+        }
+        ReportCommand::FindBank { account, search } => {
+            print_found_bank_rows(&book, account.as_deref(), &search)
+        }
     }
 }
 
@@ -1014,5 +1074,125 @@ fn print_bank_recon(book: &BookDb, account: &str, to: NaiveDate) -> Result<(), C
             row.description,
         );
     }
+    Ok(())
+}
+
+/// One row per journal line that matches. Drafts are searched too and marked by their status.
+fn print_found_entries(
+    book: &BookDb,
+    account: Option<u32>,
+    search: &SearchArgs,
+) -> Result<(), CliError> {
+    let period = search.period.period()?;
+    let filter = search.filter()?;
+    let accounts = book.list_accounts()?;
+    if let Some(code) = account
+        && !accounts.iter().any(|known| known.code == code)
+    {
+        return Err(StoreError::AccountNotFound(code).into());
+    }
+    let sorted: Option<Vec<u32>> = search.sort_code.map(|sort_code| {
+        accounts
+            .iter()
+            .filter(|known| known.sort_code == Some(sort_code))
+            .map(|known| known.code)
+            .collect()
+    });
+
+    println!("איתור תנועות לתקופה {} עד {}", period.from(), period.to());
+    println!("תאריך | אסמכתא | מספר | מצב | חשבון | תיאור | חובה | זכות");
+    let mut found = 0;
+    for entry in book.list_entries(period.from(), period.to())? {
+        for line in &entry.lines {
+            if account.is_some_and(|code| code != line.account)
+                || sorted
+                    .as_ref()
+                    .is_some_and(|codes| !codes.contains(&line.account))
+                || !filter.matches(&entry.reference, &entry.description, line.amount)
+            {
+                continue;
+            }
+            let (debit, credit) = match line.side {
+                Side::Debit => (ils(line.amount), String::new()),
+                Side::Credit => (String::new(), ils(line.amount)),
+            };
+            println!(
+                "{} | {} | {} | {} | {} | {} | {debit} | {credit}",
+                entry.date,
+                entry.reference,
+                entry.number,
+                entry.status.label(),
+                line.account,
+                entry.description,
+            );
+            found += 1;
+        }
+    }
+    println!("נמצאו {found} תנועות");
+    Ok(())
+}
+
+/// Statement rows of one bank account or of all of them. The sort code is that of the
+/// bookkeeping account of the bank account.
+fn print_found_bank_rows(
+    book: &BookDb,
+    account: Option<&str>,
+    search: &SearchArgs,
+) -> Result<(), CliError> {
+    let period = search.period.period()?;
+    let filter = search.filter()?;
+    let wanted = account.map(parse_bank_account).transpose()?;
+    let mut cards = book.list_bank_accounts()?;
+    if let Some(wanted) = wanted {
+        cards.retain(|card| card.account == wanted);
+        if cards.is_empty() {
+            return Err(StoreError::from(DepositError::UnknownBankAccount).into());
+        }
+    }
+    if let Some(sort_code) = search.sort_code {
+        let accounts = book.list_accounts()?;
+        cards.retain(|card| {
+            accounts
+                .iter()
+                .any(|known| known.code == card.ledger && known.sort_code == Some(sort_code))
+        });
+    }
+
+    println!(
+        "איתור תנועות בדפי הבנק לתקופה {} עד {}",
+        period.from(),
+        period.to()
+    );
+    println!("מזהה | תאריך | בנק | סניף | חשבון | אסמכתא | תיאור | חובה | זכות | מותאמת");
+    let mut found = 0;
+    for card in cards {
+        let bank = card.account;
+        for row in book.bank_page(bank, period.from(), period.to())? {
+            // One of the two is always zero.
+            if !filter.matches(&row.reference, &row.description, row.debit + row.credit) {
+                continue;
+            }
+            let [debit, credit] = [row.debit, row.credit].map(|amount| {
+                if amount == 0 {
+                    String::new()
+                } else {
+                    ils(amount)
+                }
+            });
+            println!(
+                "{} | {} | {} | {} | {} | {} | {} | {debit} | {credit} | {}",
+                row.id,
+                row.value_date,
+                bank.bank,
+                bank.branch,
+                bank.number,
+                row.reference,
+                row.description,
+                if row.matched { "כן" } else { "לא" },
+            );
+            found += 1;
+        }
+    }
+    println!("נמצאו {found} תנועות");
     Ok(())
 }

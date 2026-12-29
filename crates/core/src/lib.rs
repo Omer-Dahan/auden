@@ -24,6 +24,7 @@ pub mod receipt;
 pub mod report;
 pub mod retainer;
 pub mod sales;
+pub mod search;
 pub mod statements;
 pub mod user;
 pub mod vat;
