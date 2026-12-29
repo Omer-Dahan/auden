@@ -26,6 +26,7 @@ machine.
 ![SQLite](https://img.shields.io/badge/SQLite-bundled-003B57?style=flat-square&logo=sqlite&logoColor=white)
 ![Window](https://img.shields.io/badge/Window-GPUI-4B5563?style=flat-square)
 ![UI](https://img.shields.io/badge/UI-Hebrew_RTL-2E7D32?style=flat-square)
+[<img src="https://img.shields.io/badge/📖_README-in_Hebrew-4B5563?style=flat-square" alt="README in Hebrew">](README-he.md)
 
 </div>
 
