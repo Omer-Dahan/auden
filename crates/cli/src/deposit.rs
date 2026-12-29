@@ -71,6 +71,43 @@ pub enum DepositCommand {
         #[arg(long, value_name = "תאריך")]
         to: String,
     },
+    /// העתקת הפקדה: הפקדה חדשה עם אותן שורות, אחרי שהמקורית בוטלה
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> deposit copy <מספר> [--type <סוג>] \
+                          [--date <תאריך>] [--account <בנק|סניף|מספר>]"
+    )]
+    Copy {
+        /// מספר ההפקדה להעתקה
+        #[arg(value_name = "מספר")]
+        number: u32,
+        /// cash או cheque, חובה כשהמספר קיים בשני הסוגים
+        #[arg(long = "type", value_name = "סוג")]
+        kind: Option<String>,
+        /// תאריך ההפקדה החדשה (YYYY-MM-DD), ברירת המחדל היום
+        #[arg(long, value_name = "תאריך")]
+        date: Option<String>,
+        /// חשבון בנק אחר, ברירת המחדל זה של המקור
+        #[arg(long, value_name = "חשבון בנק")]
+        account: Option<String>,
+    },
+    /// דוח הפקדות עם סיכום
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> deposit report --from <תאריך> --to <תאריך> \
+                          [--type <סוג>]"
+    )]
+    Report {
+        /// מתאריך (YYYY-MM-DD)
+        #[arg(long, value_name = "תאריך")]
+        from: String,
+        /// עד תאריך (YYYY-MM-DD)
+        #[arg(long, value_name = "תאריך")]
+        to: String,
+        /// cash או cheque, בלעדיו שני הסוגים
+        #[arg(long = "type", value_name = "סוג")]
+        kind: Option<String>,
+    },
     /// פרטי הפקדה
     #[command(
         help_template = OPTIONS_TEMPLATE,
@@ -157,6 +194,45 @@ pub fn run(command: DepositCommand, db_path: &Path, business: &str) -> Result<()
             for deposit in deposits {
                 println!("{}", summary(&deposit));
             }
+        }
+        DepositCommand::Copy {
+            number,
+            kind,
+            date,
+            account,
+        } => {
+            let [original] = &find(&book, number, kind)?[..] else {
+                return Err(StoreError::from(AdminError::AmbiguousDeposit(number)).into());
+            };
+            let account = account.as_deref().map(parse_bank_account).transpose()?;
+            let deposit =
+                book.copy_deposit(original.kind, number, date_or_today(date)?, account)?;
+            println!("נרשמה {}", summary(&deposit));
+        }
+        DepositCommand::Report { from, to, kind } => {
+            let (from, to) = (parse_date(&from)?, parse_date(&to)?);
+            let kind: Option<DepositKind> = kind.map(|text| text.parse()).transpose()?;
+            let mut deposits = book.list_deposits(from, to)?;
+            deposits.retain(|d| kind.is_none_or(|kind| d.kind == kind));
+            println!("דוח הפקדות לתקופה {from} עד {to}");
+            println!("אסמכתא | מספר | תאריך | סכום");
+            let (mut count, mut total) = (0, 0);
+            for deposit in deposits {
+                let cancelled = deposit.cancelled_on.is_some();
+                println!(
+                    "הפקדת {} | {} | {} | {}{}",
+                    deposit.kind.label(),
+                    deposit.number,
+                    deposit.date,
+                    format_agorot(deposit.total),
+                    if cancelled { " | מבוטלת" } else { "" },
+                );
+                if !cancelled {
+                    count += 1;
+                    total += deposit.total;
+                }
+            }
+            println!("הפקדות: {count}, סה\"כ {}", format_agorot(total));
         }
         DepositCommand::Show { number, kind } => {
             for deposit in find(&book, number, kind)? {

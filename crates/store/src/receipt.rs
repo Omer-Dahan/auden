@@ -12,7 +12,7 @@ use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::document::{self, Document};
-use crate::{AdminError, BookDb, Posted, StoreError, journal};
+use crate::{AdminError, BookDb, Posted, StoreError, journal, register};
 
 /// The receipt counter shares the table of the document counters.
 const COUNTER: &str = "receipt";
@@ -118,6 +118,16 @@ impl BookDb {
         content: &ReceiptContent,
         allocations: &[Allocation],
     ) -> Result<Receipt, StoreError> {
+        self.add_typed_receipt(content, allocations, None)
+    }
+
+    /// [`Self::add_receipt`] for a receipt of one of the receipt types of the cash settings.
+    pub fn add_typed_receipt(
+        &self,
+        content: &ReceiptContent,
+        allocations: &[Allocation],
+        receipt_type: Option<u32>,
+    ) -> Result<Receipt, StoreError> {
         let total = content.total()?;
         let tx = self.write()?;
         let card = self.find_customer(content.customer)?;
@@ -142,6 +152,9 @@ impl BookDb {
             ],
         )?;
         insert_payments(&tx, number, &content.payments)?;
+        if let Some(code) = receipt_type {
+            register::set_receipt_type(&tx, number, code)?;
+        }
         for allocation in allocations {
             self.allocate(&tx, number, allocation)?;
         }

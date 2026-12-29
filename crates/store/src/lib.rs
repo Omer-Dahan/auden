@@ -31,6 +31,7 @@ mod profit;
 mod project;
 mod purchase;
 mod receipt;
+mod register;
 mod retainer;
 mod sales;
 mod settings;
@@ -81,6 +82,7 @@ pub use journal::{PostOutcome, Posted};
 pub use print::{PrintFiles, PrintSource};
 pub use purchase::{ImportDeclaration, Purchase, PurchaseKind, SelfInvoice};
 pub use receipt::{Allocation, OpenDocument, PaymentAccounts, Receipt};
+pub use register::{CodeList, Donor, RegisterCode};
 pub use retainer::{RetainerCard, RetainerCharge};
 pub use sales::SalesBy;
 pub use settings::{BookProfile, PrintHeader};
@@ -200,6 +202,12 @@ pub enum StoreError {
     Recon(#[from] ReconError),
     #[error(transparent)]
     User(#[from] UserError),
+    #[error("לא נמצא קוד {1} בטבלת {0}")]
+    CodeNotFound(&'static str, u32),
+    #[error("קוד חייב להיות מספר חיובי ושמו אינו יכול להיות ריק")]
+    InvalidCode,
+    #[error("סוג קבלה {0} משמש בקבלות, לכן אי אפשר למחוק אותו")]
+    CodeInUse(u32),
     #[error("לא נמצאה הפקדה מספר {0}")]
     DepositNotFound(u32),
     #[error("לא נמצאה קבלה מספר {0}")]

@@ -5,8 +5,8 @@ use std::path::Path;
 use auden_core::journal::parse_date;
 use auden_core::money::{format_agorot, parse_agorot};
 use auden_core::receipt::{Cheque, Payment, PaymentMethod, ReceiptContent};
-use auden_store::{Allocation, BusinessDb, StoreError};
-use clap::{Args, Subcommand};
+use auden_store::{Allocation, BookDb, BusinessDb, CodeList, RegisterCode, StoreError};
+use clap::{Args, Subcommand, ValueEnum};
 
 use crate::doc::{date_or_today, user};
 
@@ -43,6 +43,132 @@ pub enum ReceiptCommand {
         #[arg(long, value_name = "תאריך")]
         to: String,
     },
+    /// העתקת קבלה: קבלה חדשה עם אותן שורות תשלום, בלי לסגור מסמכים
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> receipt copy <מספר> [--date <תאריך>]"
+    )]
+    Copy {
+        /// מספר הקבלה להעתקה
+        #[arg(value_name = "מספר")]
+        number: u32,
+        /// תאריך הקבלה החדשה (YYYY-MM-DD), ברירת המחדל היום
+        #[arg(long, value_name = "תאריך")]
+        date: Option<String>,
+    },
+    /// דוח קבלות עם סיכומים
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> receipt report --from <תאריך> --to <תאריך> \
+                          [--customer <מספר כרטיס>]"
+    )]
+    Report {
+        /// מתאריך (YYYY-MM-DD)
+        #[arg(long, value_name = "תאריך")]
+        from: String,
+        /// עד תאריך (YYYY-MM-DD)
+        #[arg(long, value_name = "תאריך")]
+        to: String,
+        /// קבלות של לקוח אחד בלבד
+        #[arg(long, value_name = "מספר כרטיס")]
+        customer: Option<i64>,
+    },
+    /// ריכוז תרומות: קבלות מסוגי סעיף 46 לפי תורם
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> receipt donations --from <תאריך> --to <תאריך>"
+    )]
+    Donations {
+        /// מתאריך (YYYY-MM-DD)
+        #[arg(long, value_name = "תאריך")]
+        from: String,
+        /// עד תאריך (YYYY-MM-DD)
+        #[arg(long, value_name = "תאריך")]
+        to: String,
+    },
+    /// הגדרות קופה: סוגי קבלה, הפקדה ותקבול וקודי בנק
+    #[command(subcommand)]
+    Settings(SettingsCommand),
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum ListArg {
+    /// סוגי קבלה
+    ReceiptType,
+    /// סוגי הפקדה
+    DepositType,
+    /// קודי בנק
+    Bank,
+    /// סוגי תקבול
+    PaymentType,
+}
+
+impl From<ListArg> for CodeList {
+    fn from(list: ListArg) -> Self {
+        match list {
+            ListArg::ReceiptType => Self::ReceiptType,
+            ListArg::DepositType => Self::DepositType,
+            ListArg::Bank => Self::Bank,
+            ListArg::PaymentType => Self::PaymentType,
+        }
+    }
+}
+
+#[derive(Subcommand)]
+pub enum SettingsCommand {
+    /// הוספה או עדכון של קוד
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> receipt settings set <טבלה> <קוד> <שם> \
+                          [--section46]"
+    )]
+    Set {
+        /// טבלה
+        #[arg(value_name = "טבלה")]
+        list: ListArg,
+        /// מספר הקוד
+        #[arg(value_name = "קוד")]
+        code: u32,
+        /// שם
+        #[arg(value_name = "שם")]
+        name: String,
+        /// סוג קבלה של תרומות (סעיף 46)
+        #[arg(long)]
+        section46: bool,
+    },
+    /// ביטול שורה
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> receipt settings remove <טבלה> <קוד>"
+    )]
+    Remove {
+        /// טבלה
+        #[arg(value_name = "טבלה")]
+        list: ListArg,
+        /// מספר הקוד
+        #[arg(value_name = "קוד")]
+        code: u32,
+    },
+    /// הצגת טבלה
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> receipt settings list <טבלה>"
+    )]
+    List {
+        /// טבלה
+        #[arg(value_name = "טבלה")]
+        list: ListArg,
+    },
+    /// תוקף אישור סעיף 46 של המוסד
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> receipt settings section46-until <תאריך>"
+    )]
+    Section46Until {
+        /// תאריך (YYYY-MM-DD)
+        #[arg(value_name = "תאריך")]
+        date: String,
+    },
 }
 
 #[derive(Args)]
@@ -75,6 +201,9 @@ pub struct AddArgs {
     /// סגירת מסמך: סוג|מספר|סכום, אפשר לחזור על האפשרות
     #[arg(long = "close", value_name = "סגירה")]
     closings: Vec<String>,
+    /// סוג קבלה מהגדרות הקופה
+    #[arg(long = "type", value_name = "קוד")]
+    receipt_type: Option<u32>,
     /// הערות
     #[arg(
         long,
@@ -142,7 +271,7 @@ pub fn run(command: ReceiptCommand, db_path: &Path, business: &str) -> Result<()
                 .iter()
                 .map(|text| parse_closing(text))
                 .collect::<Result<Vec<_>, _>>()?;
-            let receipt = book.add_receipt(&content, &closings)?;
+            let receipt = book.add_typed_receipt(&content, &closings, args.receipt_type)?;
             println!(
                 "הופקה קבלה מספר {}, סה\"כ {}, יתרת זכות {}",
                 receipt.number,
@@ -187,6 +316,108 @@ pub fn run(command: ReceiptCommand, db_path: &Path, business: &str) -> Result<()
                     },
                 );
             }
+        }
+        ReceiptCommand::Copy { number, date } => {
+            let receipt = book.copy_receipt(number, date_or_today(date)?)?;
+            println!(
+                "קבלה {number} הועתקה לקבלה {}, סה\"כ {}",
+                receipt.number,
+                format_agorot(receipt.total),
+            );
+        }
+        ReceiptCommand::Report { from, to, customer } => {
+            report(&book, &from, &to, customer)?;
+        }
+        ReceiptCommand::Donations { from, to } => {
+            let (from, to) = (parse_date(&from)?, parse_date(&to)?);
+            let donors = book.donations(from, to)?;
+            println!("ריכוז תרומות לתקופה {from} עד {to}");
+            if let Some(until) = book.section46_until()? {
+                println!("אישור סעיף 46 בתוקף עד {until}");
+            }
+            println!("כרטיס | תורם | מספר זהות | קבלות | סה\"כ");
+            for donor in &donors {
+                println!(
+                    "{} | {} | {} | {} | {}",
+                    donor.customer,
+                    donor.name,
+                    donor.tax_id.as_deref().unwrap_or("-"),
+                    donor.receipts,
+                    format_agorot(donor.total),
+                );
+            }
+            println!(
+                "תורמים: {}, סה\"כ תרומות {}",
+                donors.len(),
+                format_agorot(donors.iter().map(|d| d.total).sum()),
+            );
+        }
+        ReceiptCommand::Settings(command) => settings(&book, command)?,
+    }
+    Ok(())
+}
+
+fn report(book: &BookDb, from: &str, to: &str, customer: Option<i64>) -> Result<(), CliError> {
+    let (from, to) = (parse_date(from)?, parse_date(to)?);
+    let mut receipts = book.list_receipts(from, to)?;
+    if let Some(customer) = customer {
+        book.find_customer(customer)?;
+        receipts.retain(|r| r.content.customer == customer);
+    }
+    println!("דוח קבלות לתקופה {from} עד {to}");
+    println!("מספר | תאריך | שם לקוח | סכום");
+    let (mut count, mut total) = (0, 0);
+    for receipt in receipts {
+        let cancelled = receipt.cancelled_on.is_some();
+        println!(
+            "{} | {} | {} | {}{}",
+            receipt.number,
+            receipt.content.date,
+            book.find_customer(receipt.content.customer)?.customer.name,
+            format_agorot(receipt.total),
+            if cancelled { " | מבוטלת" } else { "" },
+        );
+        if !cancelled {
+            count += 1;
+            total += receipt.total;
+        }
+    }
+    println!("קבלות: {count}, סה\"כ {}", format_agorot(total));
+    Ok(())
+}
+
+fn settings(book: &BookDb, command: SettingsCommand) -> Result<(), CliError> {
+    match command {
+        SettingsCommand::Set {
+            list,
+            code,
+            name,
+            section46,
+        } => {
+            let row = RegisterCode {
+                code,
+                name,
+                section46,
+            };
+            book.save_register_code(list.into(), &row)?;
+            println!("קוד {code} נשמר");
+        }
+        SettingsCommand::Remove { list, code } => {
+            book.remove_register_code(list.into(), code)?;
+            println!("קוד {code} נמחק");
+        }
+        SettingsCommand::List { list } => {
+            let list = CodeList::from(list);
+            println!("{}", list.label());
+            for row in book.register_codes(list)? {
+                let mark = if row.section46 { " | סעיף 46" } else { "" };
+                println!("{} | {}{mark}", row.code, row.name);
+            }
+        }
+        SettingsCommand::Section46Until { date } => {
+            let date = parse_date(&date)?;
+            book.save_section46_until(date)?;
+            println!("אישור סעיף 46 בתוקף עד {date}");
         }
     }
     Ok(())
