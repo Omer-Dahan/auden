@@ -48,7 +48,7 @@ fn collect(command: &Command, path: &mut Vec<String>, tools: &mut Vec<Tool>) {
 
 impl Tool {
     pub fn name(&self) -> String {
-        self.path.join(".")
+        self.path.join("_")
     }
 
     fn arguments(&self) -> impl Iterator<Item = &Arg> {

@@ -74,7 +74,7 @@ fn leaves(command: &clap::Command, prefix: &str, names: &mut Vec<String>) {
     for sub in command.get_subcommands() {
         let name = format!("{prefix}{}", sub.get_name());
         if sub.has_subcommands() {
-            leaves(sub, &format!("{name}."), names);
+            leaves(sub, &format!("{name}_"), names);
         } else {
             names.push(name);
         }
@@ -106,10 +106,10 @@ fn lists_one_typed_tool_per_leaf_command() {
     let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(names, expected);
     for name in [
-        "doc.add",
-        "report.vat",
-        "customer.edit",
-        "settings.code.list",
+        "doc_add",
+        "report_vat",
+        "customer_edit",
+        "settings_code_list",
     ] {
         assert!(names.contains(&name), "{name}");
     }
@@ -125,7 +125,7 @@ fn lists_one_typed_tool_per_leaf_command() {
             assert_typed(property, name);
         }
         let leaf = name
-            .split('.')
+            .split('_')
             .fold(&command, |at, part| at.find_subcommand(part).unwrap());
         let arguments = leaf
             .get_arguments()
@@ -138,7 +138,7 @@ fn lists_one_typed_tool_per_leaf_command() {
     }
 
     let tool = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap();
-    let credit = &tool("doc.credit")["inputSchema"];
+    let credit = &tool("doc_credit")["inputSchema"];
     assert_eq!(credit["properties"]["ref"]["minItems"], 2);
     assert_eq!(credit["properties"]["amount"]["type"], "integer");
     assert!(
@@ -150,49 +150,70 @@ fn lists_one_typed_tool_per_leaf_command() {
 }
 
 #[test]
+fn tool_names_are_plain_identifiers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = Server::start(&dir.path().join("auden.db"));
+
+    let list = server.request("tools/list", json!({}));
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert!(!tools.is_empty());
+    // ^[a-zA-Z0-9_-]{1,64}$
+    for tool in tools {
+        let name = tool["name"].as_str().unwrap();
+        assert!(
+            (1..=64).contains(&name.len())
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte)),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn calls_tools_on_a_temporary_book() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("auden.db");
     let mut server = Server::start(&db);
 
     let added = server.ok(
-        "business.add",
+        "business_add",
         json!({ "name": "נגריית אלון", "number": "513456780", "type": "company" }),
     );
     assert_eq!(added, "העסק נוסף, מספר 513456780\n");
 
     // `book` is left out: there is a single business.
     server.ok(
-        "customer.add",
+        "customer_add",
         json!({ "name": "-דנה לוי", "type": "customer", "payment-days": 30 }),
     );
-    let customers = server.ok("customer.list", json!({}));
+    let customers = server.ok("customer_list", json!({}));
     assert_eq!(customers, "1 | -דנה לוי | לקוח | פעיל\n");
     server.ok(
-        "customer.edit",
+        "customer_edit",
         json!({ "cell": ["1|city|חיפה"], "user": "u", "reason": "r" }),
     );
-    let card = server.ok("customer.show", json!({ "id": 1, "book": "513456780" }));
+    let card = server.ok("customer_show", json!({ "id": 1, "book": "513456780" }));
     assert!(card.contains("עיר: חיפה"), "{card}");
 
     let report = server.ok(
-        "report.trial-balance",
+        "report_trial-balance",
         json!({ "from": "2026-01-01", "to": "2026-12-31" }),
     );
     assert!(report.starts_with("מאזן בוחן לתקופה"), "{report}");
 
-    let (text, failed) = server.call("customer.show", json!({ "id": 99 }));
+    let (text, failed) = server.call("customer_show", json!({ "id": 99 }));
     assert!(failed && text.starts_with("שגיאה: "), "{text}");
-    let (text, failed) = server.call("customer.add", json!({}));
+    let (text, failed) = server.call("customer_add", json!({}));
     assert!(failed && text.contains("חסר שדה חובה"), "{text}");
-    let (text, failed) = server.call("customer.list", json!({ "nope": 1 }));
+    let (text, failed) = server.call("customer_list", json!({ "nope": 1 }));
     assert!(failed && text.contains("אפשרות לא מוכרת"), "{text}");
 
     let other = dir.path().join("other.db");
-    let listed = server.ok("business.list", json!({ "db": other }));
+    let listed = server.ok("business_list", json!({ "db": other }));
     assert_eq!(listed, "אין עסקים ברשימה\n");
 
-    let reply = server.request("tools/call", json!({ "name": "no.such" }));
+    let reply = server.request("tools/call", json!({ "name": "no_such" }));
     assert_eq!(reply["error"]["code"], -32602);
     server.send("not json");
     assert_eq!(server.reply()["error"]["code"], -32700);

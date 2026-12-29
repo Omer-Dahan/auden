@@ -232,7 +232,7 @@ auden --book 513456780 report trial-balance --from 2026-01-01 --to 2026-12-31 --
 ## 🔌 MCP Server
 
 `auden-mcp` speaks the Model Context Protocol over stdio (newline-delimited JSON-RPC 2.0) and exposes every runnable
-CLI command as a tool: `business.add`, `customer.list`, `doc.add`, `report.vat`, `settings.code.list` and so on. Tool
+CLI command as a tool: `business_add`, `customer_list`, `doc_add`, `report_vat`, `settings_code_list` and so on. Tool
 schemas are generated from the CLI's own argument definitions, and a call returns the same Hebrew text the CLI prints.
 A failed command returns `isError: true`.
 
