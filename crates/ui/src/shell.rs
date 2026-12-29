@@ -73,7 +73,7 @@ impl Page {
             Page::SupplierPayment => "רישום תשלום לספק".to_owned(),
             Page::Reports => "מאזן בוחן, רווח והפסד, מע\"מ וגיול חובות".to_owned(),
             Page::Sales => "מכירות לפי חודש, לקוח ופריט".to_owned(),
-            Page::Settings => "מע\"מ, שנת מס ופרטים להדפסה".to_owned(),
+            Page::Settings => "מע\"מ, שנת מס, פרטים להדפסה ומסך הבית".to_owned(),
         }
     }
 
@@ -319,31 +319,43 @@ impl Shell {
         }
     }
 
-    /// The dashboard's quick actions: each opens its page on a new form.
+    /// The dashboard's quick actions, as the book's home layout has them.
     fn quick_actions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         // Without a book there is nothing to write into.
-        self.dashboard.as_ref().ok()?;
-        let invoice = kit::button("home-invoice", t("חשבונית חדשה"), kit::Variant::Primary)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.page = Page::Documents;
-                this.documents.update(cx, |view, cx| {
-                    view.visit(cx);
-                    view.start_new(cx);
-                });
-                cx.notify();
-            }));
-        let receipt = kit::button("home-receipt", t("קבלה חדשה"), kit::Variant::Standard).on_click(
-            cx.listener(|this, _, _, cx| {
-                this.page = Page::Receipts;
-                this.receipts.update(cx, |view, cx| {
-                    view.visit(cx);
-                    view.start_new(cx);
-                });
-                cx.notify();
-            }),
-        );
-        let buttons = kit::row().gap(px(th::S_8)).child(invoice).child(receipt);
-        Some(buttons.into_any_element())
+        let data = self.dashboard.as_ref().ok()?;
+        let buttons = dashboard::action_buttons(&data.layout, Into::into);
+        if buttons.is_empty() {
+            return None;
+        }
+        let buttons = buttons.into_iter().map(|(id, button)| {
+            if !dashboard::action_built(id) {
+                return button;
+            }
+            button.on_click(cx.listener(move |this, _, _, cx| this.act(id, cx)))
+        });
+        let row = dashboard::action_row().children(buttons);
+        Some(row.into_any_element())
+    }
+
+    /// Follow a quick action: a new form where it has one, else its page.
+    fn act(&mut self, id: &str, cx: &mut Context<Self>) {
+        match id {
+            "new_invoice" => {
+                self.show(Page::Documents, cx);
+                self.documents.update(cx, |view, cx| view.start_new(cx));
+            }
+            "new_receipt" => {
+                self.show(Page::Receipts, cx);
+                self.receipts.update(cx, |view, cx| view.start_new(cx));
+            }
+            "new_expense" => {
+                self.show(Page::Expenses, cx);
+                self.expenses.update(cx, |view, cx| view.start_new(cx));
+            }
+            "reports" => self.show(Page::Reports, cx),
+            "customers" => self.show(Page::Customers, cx),
+            _ => {}
+        }
     }
 }
 

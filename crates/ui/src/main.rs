@@ -13,7 +13,8 @@
 //! CSV file to `AUDEN_EXPORT_DIR`.
 //! On sales `month|customer|item` picks the view, with the same `-export` suffix.
 //! On settings `changed|saved` types a new VAT rate (and saves it), `invalid` saves refused
-//! values and `month` opens the fiscal month list.
+//! values and `month` opens the fiscal month list; `home-changed|home-saved` edits the home screen
+//! layout (and saves it) and `home-off` saves it with everything turned off.
 
 mod brand;
 mod businesses;
@@ -25,6 +26,7 @@ mod documents;
 mod expenses;
 mod field;
 mod home;
+mod home_settings;
 mod kit;
 mod launcher;
 mod menubar;

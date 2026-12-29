@@ -1,19 +1,23 @@
-//! The first page inside a business: the four figures of the current period and the latest
-//! documents, read from the registry and the book on every visit.
+//! The first page inside a business: the cards and quick actions the book's home layout asks
+//! for, over the latest documents, read from the registry and the book on every visit.
 
-use std::collections::{HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::error::Error;
 use std::path::Path;
 
 use auden_core::aging::{Bucket, OpenEntry, aging, due_documents};
 use auden_core::business::{BusinessNumber, VatStatus};
+use auden_core::cheque::{ChequeDirection, ChequeStatus};
 use auden_core::document::DocumentKind;
 use auden_core::report::Period;
 use auden_core::sales;
 use auden_core::vat::vat_period;
-use auden_store::{BookDb, BusinessDb, Document};
-use chrono::{Datelike, NaiveDate};
-use gpui::{AnyElement, App, ClickEvent, Div, FontWeight, Window, div, prelude::*, px};
+use auden_store::{BookDb, BusinessDb, Document, HomeItem, HomeLayout};
+use chrono::{Datelike, Days, NaiveDate};
+use gpui::{
+    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Stateful, Window, div, prelude::*, px,
+};
 
 use crate::documents::{self, day, ils};
 use crate::kit::{self, Icon, Tone, Variant, ltr, t};
@@ -24,10 +28,21 @@ type Figure<T> = Result<T, String>;
 
 /// How many documents the recent card lists.
 const RECENT: usize = 5;
+/// How many customers the largest debts card names.
+const DEBTORS: usize = 3;
+/// How far ahead the cheques card looks, in days.
+const CHEQUE_DAYS: u64 = 30;
 
 #[derive(Debug)]
 pub struct Data {
     today: NaiveDate,
+    pub layout: HomeLayout,
+    /// The customers owing most, largest first: name and agorot.
+    debtors: Figure<Vec<(String, i64)>>,
+    /// Active received cheques falling due soon: how many and their sum.
+    cheques: Figure<(usize, i64)>,
+    /// Supplier invoices of the current month: how many and their sum before VAT.
+    expenses: Figure<(usize, i64)>,
     /// What waits for money.
     open: Figure<Open>,
     overdue: Figure<Overdue>,
@@ -117,6 +132,18 @@ fn read(db: &Path, book: Option<&str>, today: NaiveDate) -> Result<Data, Box<dyn
             balance: open.iter().map(|entry| entry.item.balance).sum(),
         }
     });
+    let debtors = entries
+        .as_ref()
+        .map_err(Clone::clone)
+        .and_then(|open| debtors(&book, open).map_err(|error| error.to_string()));
+    let cheques = cheques_due(&book, today);
+    let expenses = book
+        .list_expense_invoices(month.from(), month.to())
+        .map(|found| {
+            let sum = found.iter().map(|invoice| invoice.totals.subtotal).sum();
+            (found.len(), sum)
+        })
+        .map_err(|error| error.to_string());
     let late = entries.map(|open| {
         let mut late = due_documents(&open, today);
         late.retain(|&(_, days)| days > 0);
@@ -142,6 +169,10 @@ fn read(db: &Path, book: Option<&str>, today: NaiveDate) -> Result<Data, Box<dyn
     };
     Ok(Data {
         today,
+        layout: book.home_layout()?,
+        debtors,
+        cheques,
+        expenses,
         open,
         overdue,
         income,
@@ -150,13 +181,47 @@ fn read(db: &Path, book: Option<&str>, today: NaiveDate) -> Result<Data, Box<dyn
     })
 }
 
-/// The newest documents with their customers; `late` are the open ones past their due date.
-fn recent(book: &BookDb, late: &[(OpenEntry, i64)]) -> Result<Vec<Recent>, Box<dyn Error>> {
-    let names: HashMap<i64, String> = book
-        .list_customers()?
+fn names(book: &BookDb) -> Result<HashMap<i64, String>, auden_store::StoreError> {
+    let cards = book.list_customers()?;
+    Ok(cards
         .into_iter()
         .map(|card| (card.id, card.customer.name))
-        .collect();
+        .collect())
+}
+
+fn debtors(book: &BookDb, open: &[OpenEntry]) -> Result<Vec<(String, i64)>, Box<dyn Error>> {
+    let mut owed = BTreeMap::<i64, i64>::new();
+    for entry in open {
+        *owed.entry(entry.item.customer).or_default() += entry.item.balance;
+    }
+    let mut owed: Vec<(i64, i64)> = owed.into_iter().filter(|&(_, sum)| sum > 0).collect();
+    owed.sort_by_key(|&(_, sum)| Reverse(sum));
+    let names = names(book)?;
+    Ok(owed
+        .into_iter()
+        .take(DEBTORS)
+        .map(|(id, sum)| (names.get(&id).cloned().unwrap_or_default(), sum))
+        .collect())
+}
+
+fn cheques_due(book: &BookDb, today: NaiveDate) -> Figure<(usize, i64)> {
+    let until = today + Days::new(CHEQUE_DAYS);
+    let report = book
+        .cheque_report(today, until)
+        .map_err(|error| error.to_string())?;
+    let count = report
+        .months
+        .iter()
+        .filter(|month| month.direction == ChequeDirection::Received)
+        .flat_map(|month| &month.cheques)
+        .filter(|cheque| cheque.status == ChequeStatus::Active)
+        .count();
+    Ok((count, report.received_total))
+}
+
+/// The newest documents with their customers; `late` are the open ones past their due date.
+fn recent(book: &BookDb, late: &[(OpenEntry, i64)]) -> Result<Vec<Recent>, Box<dyn Error>> {
+    let names = names(book)?;
     let open = book.open_entries(None, None)?;
     let found = documents::find(book, None, None, None)?;
     Ok(found
@@ -234,12 +299,82 @@ fn vat_due_date(today: NaiveDate) -> Option<NaiveDate> {
     NaiveDate::from_ymd_opt(year, month, 15)
 }
 
+/// The name a card goes by in the settings.
+pub fn card_name(id: &str) -> &'static str {
+    match id {
+        "open_collect" => "פתוח לגבייה",
+        "overdue" => "חוב בפיגור",
+        "income_month" => "הכנסות החודש",
+        "vat_due" => "מע\"מ לתשלום",
+        "open_count" => "מסמכים פתוחים",
+        "top_debtors" => "החייבים הגדולים",
+        "cheques_due" => "צ'קים לפרעון",
+        "expenses_month" => "הוצאות החודש",
+        _ => "",
+    }
+}
+
+pub fn action_name(id: &str) -> &'static str {
+    match id {
+        "new_invoice" => "חשבונית חדשה",
+        "new_receipt" => "קבלה חדשה",
+        "new_quote" => "הצעת מחיר חדשה",
+        "new_expense" => "חשבונית הוצאה",
+        "new_deposit" => "הפקדה חדשה",
+        "reports" => "דוחות",
+        "customers" => "לקוחות",
+        _ => "",
+    }
+}
+
+/// Whether the screen an action leads to is built.
+pub fn action_built(id: &str) -> bool {
+    !matches!(id, "new_quote" | "new_deposit")
+}
+
+fn enabled(items: &[HomeItem]) -> impl Iterator<Item = &'static str> {
+    items.iter().filter(|item| item.enabled).map(|item| item.id)
+}
+
+/// The quick actions of `layout` in order, as buttons without a handler. The first one that leads
+/// somewhere is the page's suggested action.
+pub fn action_buttons(
+    layout: &HomeLayout,
+    element: impl Fn(&'static str) -> ElementId,
+) -> Vec<(&'static str, Stateful<Div>)> {
+    let first = enabled(&layout.actions).find(|id| action_built(id));
+    enabled(&layout.actions)
+        .map(|id| {
+            let label = t(action_name(id));
+            let button = if !action_built(id) {
+                kit::disabled_button(element(id), label)
+            } else if first == Some(id) {
+                kit::button(element(id), label, Variant::Primary)
+            } else {
+                kit::button(element(id), label, Variant::Standard)
+            };
+            (id, button)
+        })
+        .collect()
+}
+
+/// The row the quick actions sit in: it wraps rather than squeeze the page title.
+pub fn action_row() -> Div {
+    kit::row()
+        .flex_wrap()
+        .justify_end()
+        .max_w(px(600.))
+        .gap(px(th::S_8))
+}
+
 /// What one card says.
 struct Kpi {
     icon: Icon,
     label: &'static str,
     figure: String,
     sub: String,
+    /// Further lines under the sub-line.
+    more: Vec<String>,
     /// The figure and its sub-line are a problem to deal with.
     alarm: bool,
 }
@@ -248,7 +383,7 @@ impl Kpi {
     /// A card whose figure may have failed; then the card says why.
     fn new<T>(
         icon: Icon,
-        label: &'static str,
+        id: &'static str,
         value: &Figure<T>,
         show: impl FnOnce(&T) -> (String, String),
     ) -> Self {
@@ -258,47 +393,79 @@ impl Kpi {
         };
         Kpi {
             icon,
-            label,
+            label: card_name(id),
             figure,
             sub,
+            more: Vec::new(),
             alarm: false,
         }
     }
 }
 
-fn kpis(data: &Data) -> [Kpi; 4] {
-    let open = Kpi::new(Icon::Wallet, "פתוח לגבייה", &data.open, |open| {
-        let sub = format!("מסמכים: {} · לקוחות: {}", open.documents, open.customers);
-        (amount(open.balance), sub)
-    });
-    let mut overdue = Kpi::new(Icon::Clock, "חוב בפיגור", &data.overdue, |late| {
-        let sub = match late.days {
-            _ if late.amount <= 0 => "אין חוב בפיגור".to_owned(),
-            1 => "הוותיק ביותר: יום אחד".to_owned(),
-            days => format!("הוותיק ביותר: {days} ימים"),
-        };
-        (amount(late.amount), sub)
-    });
-    overdue.alarm = data.overdue.as_ref().is_ok_and(|late| late.amount > 0);
-    let income = Kpi::new(
-        Icon::Chart,
-        "הכנסות החודש",
-        &data.income,
-        |income| (amount(*income), "לפני מע\"מ".to_owned()),
-    );
-    let vat_label = match data.vat {
-        Ok(Some(net)) if net < 0 => "מע\"מ להחזר",
-        _ => "מע\"מ לתשלום",
-    };
-    let vat = Kpi::new(Icon::Tag, vat_label, &data.vat, |net| match net {
-        None => ("אין דוח".to_owned(), "עוסק פטור לא מדווח".to_owned()),
-        Some(net) => {
-            let due = vat_due_date(data.today).map(day).unwrap_or_default();
-            let sub = format!("להגשה עד {}", ltr(due));
-            (amount(net.saturating_abs()), sub)
+/// The card of the metric `id`.
+fn kpi(data: &Data, id: &'static str) -> Option<Kpi> {
+    Some(match id {
+        "open_collect" => Kpi::new(Icon::Wallet, id, &data.open, |open| {
+            let sub = format!("מסמכים: {} · לקוחות: {}", open.documents, open.customers);
+            (amount(open.balance), sub)
+        }),
+        "overdue" => {
+            let mut card = Kpi::new(Icon::Clock, id, &data.overdue, |late| {
+                let sub = match late.days {
+                    _ if late.amount <= 0 => "אין חוב בפיגור".to_owned(),
+                    1 => "הוותיק ביותר: יום אחד".to_owned(),
+                    days => format!("הוותיק ביותר: {days} ימים"),
+                };
+                (amount(late.amount), sub)
+            });
+            card.alarm = data.overdue.as_ref().is_ok_and(|late| late.amount > 0);
+            card
         }
-    });
-    [open, overdue, income, vat]
+        "income_month" => Kpi::new(Icon::Chart, id, &data.income, |income| {
+            (amount(*income), "לפני מע\"מ".to_owned())
+        }),
+        "vat_due" => {
+            let mut card = Kpi::new(Icon::Tag, id, &data.vat, |net| match net {
+                None => ("אין דוח".to_owned(), "עוסק פטור לא מדווח".to_owned()),
+                Some(net) => {
+                    let due = vat_due_date(data.today).map(day).unwrap_or_default();
+                    let sub = format!("להגשה עד {}", ltr(due));
+                    (amount(net.saturating_abs()), sub)
+                }
+            });
+            if matches!(data.vat, Ok(Some(net)) if net < 0) {
+                card.label = "מע\"מ להחזר";
+            }
+            card
+        }
+        "open_count" => Kpi::new(Icon::Document, id, &data.open, |open| {
+            let sub = format!("לקוחות: {}", open.customers);
+            (open.documents.to_string(), sub)
+        }),
+        "top_debtors" => {
+            let mut card = Kpi::new(Icon::People, id, &data.debtors, |owed| match owed.first() {
+                Some((name, sum)) => (amount(*sum), name.clone()),
+                None => (amount(0), "אין חובות פתוחים".to_owned()),
+            });
+            if let Ok(owed) = &data.debtors {
+                card.more = owed
+                    .iter()
+                    .skip(1)
+                    .map(|(name, sum)| format!("{name}: {}", amount(*sum)))
+                    .collect();
+            }
+            card
+        }
+        "cheques_due" => Kpi::new(Icon::Calendar, id, &data.cheques, |&(count, sum)| {
+            let sub = format!("צ'קים ב-{CHEQUE_DAYS} הימים הקרובים: {count}");
+            (amount(sum), sub)
+        }),
+        "expenses_month" => Kpi::new(Icon::Page, id, &data.expenses, |&(count, sum)| {
+            let sub = format!("חשבוניות ספקים: {count} · לפני מע\"מ");
+            (amount(sum), sub)
+        }),
+        _ => return None,
+    })
 }
 
 fn kpi_card(kpi: Kpi) -> Div {
@@ -312,6 +479,7 @@ fn kpi_card(kpi: Kpi) -> Div {
         .gap(px(th::S_8))
         .child(kit::icon(kpi.icon, 18., th::muted()))
         .child(kit::para(t(kpi.label)));
+    let line = |text: &str| kit::fill(kit::small(t(text))).text_color(quiet);
     // No minimum of zero: a very long figure moves its card to a second line instead of being cut.
     kit::card()
         .flex_grow(1.)
@@ -326,7 +494,27 @@ fn kpi_card(kpi: Kpi) -> Div {
                 .text_color(ink)
                 .child(ltr(kpi.figure)),
         )
-        .child(kit::fill(kit::small(t(&kpi.sub))).text_color(quiet))
+        .child(line(&kpi.sub))
+        .children(kpi.more.iter().map(|text| line(text)))
+}
+
+/// The cards of `layout` in order; an empty state when it shows neither a card nor an action, and
+/// nothing when it shows actions only.
+pub fn cards(data: &Data, layout: &HomeLayout) -> Option<Div> {
+    let shown: Vec<Kpi> = enabled(&layout.cards)
+        .filter_map(|id| kpi(data, id))
+        .collect();
+    if shown.is_empty() {
+        return enabled(&layout.actions).next().is_none().then(|| {
+            kit::empty_state(
+                Icon::Home,
+                t("כל הכרטיסים והפעולות כבויים"),
+                t("אפשר להפעיל אותם בהגדרות, תחת מסך הבית"),
+            )
+        });
+    }
+    let row = kit::row().flex_wrap().items_stretch().gap(px(th::S_12));
+    Some(row.children(shown.into_iter().map(kpi_card)))
 }
 
 fn recent_rows(recent: &[Recent]) -> Vec<Vec<AnyElement>> {
@@ -381,7 +569,7 @@ fn recent_section(
         .child(list)
 }
 
-/// The four figures over the latest documents; `all` goes to the documents page.
+/// The chosen cards over the latest documents; `all` goes to the documents page.
 pub fn body(
     data: &Figure<Data>,
     all: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -397,19 +585,15 @@ pub fn body(
             ));
         }
     };
-    let cards = kit::row()
-        .flex_wrap()
-        .items_stretch()
-        .gap(px(th::S_12))
-        .children(kpis(data).map(kpi_card));
     kit::groups()
-        .child(cards)
+        .children(cards(data, &data.layout))
         .child(recent_section(&data.recent, all))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use auden_store::{HomePreset, HomeSection};
 
     fn today() -> NaiveDate {
         NaiveDate::from_ymd_opt(2026, 12, 28).unwrap()
@@ -438,6 +622,45 @@ mod tests {
         let states: Vec<State> = data.recent.unwrap().iter().map(|d| d.state).collect();
         assert_eq!(states, [State::Open, State::Open, State::Late]);
         assert_eq!(vat_due_date(today()), NaiveDate::from_ymd_opt(2027, 1, 15));
+    }
+
+    #[test]
+    fn every_metric_and_action_of_the_catalog_is_drawn() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = demo(dir.path());
+        for &id in HomeSection::Card.catalog() {
+            let card = kpi(&data, id).unwrap();
+            assert!(!card.label.is_empty(), "{id}");
+            assert_ne!(card.figure, "לא חושב", "{id}: {}", card.sub);
+        }
+        for &id in HomeSection::Action.catalog() {
+            assert!(!action_name(id).is_empty(), "{id}");
+        }
+        let debtors = data.debtors.unwrap();
+        assert_eq!(debtors.len(), 1);
+        assert_eq!(debtors[0].1, data.open.unwrap().balance);
+    }
+
+    #[test]
+    fn the_saved_layout_is_the_one_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = crate::demo::create(dir.path(), today()).unwrap();
+        let number = source.book.as_deref().unwrap();
+        let mut layout = HomeLayout::preset(HomePreset::Accountant);
+        layout
+            .change(HomeSection::Card, "cheques_due", true, Some(1))
+            .unwrap();
+        let book = BusinessDb::open(&source.db)
+            .unwrap()
+            .open_book(&number.parse().unwrap())
+            .unwrap();
+        book.save_home_layout(&layout).unwrap();
+        let data = load(&source.db, Some(number), today()).unwrap();
+        let shown: Vec<&str> = enabled(&data.layout.cards).collect();
+        assert_eq!(
+            shown,
+            ["cheques_due", "open_collect", "vat_due", "income_month"]
+        );
     }
 
     #[test]

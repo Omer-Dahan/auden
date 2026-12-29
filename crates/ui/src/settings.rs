@@ -1,13 +1,15 @@
-//! The settings of the open book: VAT rate, fiscal year and what documents print about the
-//! business. One Save beside the title writes all of them or none.
+//! The settings of the open book: VAT rate, fiscal year, what documents print about the business
+//! and what the home screen shows. One Save beside the title writes everything that changed.
 
 use std::path::{Path, PathBuf};
 
 use auden_core::document::{DocumentContent, DocumentError};
-use auden_store::{BookDb, BookSettings, BusinessDb, StoreError};
+use auden_store::{BookDb, BookSettings, BusinessDb, HomeLayout, StoreError};
 use gpui::{AnyElement, Context, Div, Entity, KeyDownEvent, SharedString, div, prelude::*, px};
 
+use crate::dashboard;
 use crate::field::Field;
+use crate::home_settings;
 use crate::kit::{self, Icon, Tone, Variant, t};
 
 const MONTHS: [&str; 12] = [
@@ -36,6 +38,7 @@ struct Draft {
     address: String,
     phone: String,
     email: String,
+    home: HomeLayout,
 }
 
 /// Basis points as a percentage, without trailing zeros.
@@ -108,6 +111,7 @@ fn read(db: &Path, number: &str) -> Result<(Draft, bool), StoreError> {
         address: profile.header.address,
         phone: profile.header.phone,
         email: profile.header.email,
+        home: book.home_layout()?,
     };
     Ok((draft, book.vat_rate()? != stored))
 }
@@ -125,7 +129,8 @@ fn write(db: &Path, number: &str, draft: &Draft, vat_rate: u32) -> Result<(), St
     profile.header.address = draft.address.clone();
     profile.header.phone = draft.phone.clone();
     profile.header.email = draft.email.clone();
-    book.save_settings_and_profile(&settings, &profile)
+    book.save_settings_and_profile(&settings, &profile)?;
+    book.save_home_layout(&draft.home)
 }
 
 pub struct Settings {
@@ -135,6 +140,9 @@ pub struct Settings {
     stored: Result<Draft, String>,
     exempt: bool,
     month: u32,
+    home: HomeLayout,
+    /// The figures the home screen preview draws.
+    preview: Result<dashboard::Data, String>,
     vat: Entity<Field>,
     name: Entity<Field>,
     address: Entity<Field>,
@@ -158,6 +166,8 @@ impl Settings {
             stored: Err(String::new()),
             exempt: false,
             month: 1,
+            home: HomeLayout::default(),
+            preview: Err(String::new()),
             vat: field(true),
             name: field(false),
             address: field(false),
@@ -183,6 +193,9 @@ impl Settings {
         };
         let shown = stored.as_ref().cloned().unwrap_or_default();
         self.month = shown.month.max(1);
+        self.home = shown.home.clone();
+        let today = chrono::Local::now().date_naive();
+        self.preview = dashboard::load(&self.db, self.book.as_deref(), today);
         for (field, value) in [
             (&self.vat, &shown.vat),
             (&self.name, &shown.name),
@@ -213,7 +226,14 @@ impl Settings {
             address: text(&self.address),
             phone: text(&self.phone),
             email: text(&self.email),
+            home: self.home.clone(),
         }
+    }
+
+    /// The home screen as edited; Save stores it.
+    pub fn set_home(&mut self, home: HomeLayout, cx: &mut Context<Self>) {
+        self.home = home;
+        cx.notify();
     }
 
     fn dirty(&self, cx: &gpui::App) -> bool {
@@ -240,7 +260,8 @@ impl Settings {
         cx.notify();
     }
 
-    /// `AUDEN_DIALOG=changed|saved|invalid|month`: a scripted run, for screenshots and checks.
+    /// `AUDEN_DIALOG=changed|saved|invalid|month|home-changed|home-saved|home-off`: a scripted
+    /// run, for screenshots and checks.
     pub fn script(&mut self, step: &str, cx: &mut Context<Self>) {
         match step {
             "changed" | "saved" => {
@@ -255,6 +276,16 @@ impl Settings {
                 self.save(cx);
             }
             "month" => kit::open_menu(MONTH_MENU.into()),
+            "home-changed" | "home-saved" => {
+                self.set_home(home_settings::sample(), cx);
+                if step == "home-saved" {
+                    self.save(cx);
+                }
+            }
+            "home-off" => {
+                self.set_home(home_settings::nothing(&self.home), cx);
+                self.save(cx);
+            }
             _ => {}
         }
     }
@@ -333,7 +364,12 @@ impl Settings {
             .failed
             .as_ref()
             .map(|e| kit::banner(Tone::Bad, t(e), None));
-        kit::groups().children(failed).child(books).child(print)
+        let home = home_settings::section(&self.home, &self.preview, cx);
+        kit::groups()
+            .children(failed)
+            .child(books)
+            .child(print)
+            .child(home)
     }
 }
 
@@ -379,6 +415,7 @@ mod tests {
         draft.vat = "17".to_owned();
         draft.month = 4;
         draft.phone = "03-5550100".to_owned();
+        draft.home = home_settings::sample();
         write(&db, number, &draft, draft.check().unwrap()).unwrap();
         assert_eq!(read(&db, number).unwrap().0, draft);
         let header = open(&db, number).unwrap().profile().unwrap().header;
