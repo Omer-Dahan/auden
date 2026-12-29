@@ -11,10 +11,9 @@ use serde_json::{Map, Value, json};
 
 use crate::CLI_FLAG;
 
-/// Environment variable naming the registry used when a call gives no `db`.
-const DB_ENV: &str = "AUDEN_DB";
-/// Mirrors the default of the CLI's `--db`.
-const DEFAULT_DB: &str = "auden.db";
+/// The CLI's registry option, set by the server and never by a tool call.
+const DB_ARG: &str = "db";
+const PINNED_DB: &str = "מסד הנתונים נקבע בהפעלת השרת, אי אפשר לבחור אותו בקריאה (db)";
 
 const UNKNOWN_ARGUMENT: &str = "אפשרות לא מוכרת";
 const INVALID_VALUE: &str = "ערך לא תקין";
@@ -51,12 +50,17 @@ impl Tool {
         self.path.join("_")
     }
 
+    /// The arguments a tool call may set.
     fn arguments(&self) -> impl Iterator<Item = &Arg> {
         self.command.get_arguments().filter(|arg| {
-            !matches!(
-                arg.get_action(),
-                ArgAction::Help | ArgAction::HelpShort | ArgAction::HelpLong | ArgAction::Version
-            )
+            arg.get_id() != DB_ARG
+                && !matches!(
+                    arg.get_action(),
+                    ArgAction::Help
+                        | ArgAction::HelpShort
+                        | ArgAction::HelpLong
+                        | ArgAction::Version
+                )
         })
     }
 
@@ -82,28 +86,31 @@ impl Tool {
         })
     }
 
-    pub fn call(&self, arguments: &Value) -> Value {
-        match self.argv(arguments).and_then(|argv| execute(&argv)) {
+    pub fn call(&self, arguments: &Value, db: &Path) -> Value {
+        match self.argv(arguments, db).and_then(|argv| execute(&argv)) {
             Ok(output) => content(&output, false),
             Err(message) => content(&message, true),
         }
     }
 
     /// The CLI command line equivalent to `arguments`.
-    fn argv(&self, arguments: &Value) -> Result<Vec<OsString>, String> {
+    fn argv(&self, arguments: &Value, db: &Path) -> Result<Vec<OsString>, String> {
         let mut given = match arguments {
             Value::Null => Map::new(),
             Value::Object(map) => map.clone(),
             _ => return Err(usage_error(INVALID_VALUE)),
         };
         given.retain(|_, value| !value.is_null());
+        if given.contains_key(DB_ARG) {
+            return Err(usage_error(PINNED_DB));
+        }
         if let Some(unknown) = given
             .keys()
             .find(|name| self.arguments().all(|arg| key(arg) != name.as_str()))
         {
             return Err(usage_error(&format!("{UNKNOWN_ARGUMENT} ({unknown})")));
         }
-        self.fill_defaults(&mut given);
+        self.fill_book(&mut given, db);
 
         let mut options = Vec::new();
         let mut positionals = Vec::new();
@@ -134,7 +141,9 @@ impl Tool {
                     }
                     options.push(flag);
                     for item in items {
-                        options.push(scalar(item).ok_or_else(invalid)?);
+                        // Passed as a separate word, so it must not read as an option.
+                        let item = scalar(item).filter(|item| !item.starts_with("--"));
+                        options.push(item.ok_or_else(invalid)?);
                     }
                 }
                 ArgAction::Append => {
@@ -148,6 +157,9 @@ impl Tool {
         positionals.sort_by_key(|(index, _)| *index);
 
         let mut argv: Vec<OsString> = self.path.iter().map(OsString::from).collect();
+        let mut pinned = OsString::from("--db=");
+        pinned.push(db);
+        argv.push(pinned);
         argv.extend(options.into_iter().map(OsString::from));
         if !positionals.is_empty() {
             argv.push("--".into());
@@ -156,19 +168,13 @@ impl Tool {
         Ok(argv)
     }
 
-    /// Takes `db` from the environment, and `book` from the registry when it holds one business.
-    fn fill_defaults(&self, given: &mut Map<String, Value>) {
-        if !given.contains_key("db")
-            && let Ok(db) = std::env::var(DB_ENV)
-            && !db.is_empty()
+    /// Takes `book` from the registry when it holds one business.
+    fn fill_book(&self, given: &mut Map<String, Value>, db: &Path) {
+        if !given.contains_key("book")
+            && self.path[0] != "business"
+            && let Some(number) = only_business(db)
         {
-            given.insert("db".to_owned(), db.into());
-        }
-        if !given.contains_key("book") && self.path[0] != "business" {
-            let db = given.get("db").and_then(Value::as_str);
-            if let Some(number) = only_business(Path::new(db.unwrap_or(DEFAULT_DB))) {
-                given.insert("book".to_owned(), number.into());
-            }
+            given.insert("book".to_owned(), number.into());
         }
     }
 }

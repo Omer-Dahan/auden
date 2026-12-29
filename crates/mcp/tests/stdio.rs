@@ -11,8 +11,13 @@ struct Server {
 
 impl Server {
     fn start(db: &std::path::Path) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_auden-mcp"))
-            .env("AUDEN_DB", db)
+        let mut command = Command::new(env!("CARGO_BIN_EXE_auden-mcp"));
+        command.env("AUDEN_DB", db);
+        Self::spawn(command)
+    }
+
+    fn spawn(mut command: Command) -> Self {
+        let mut child = command
             .env("PATH", "")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -129,7 +134,8 @@ fn lists_one_typed_tool_per_leaf_command() {
             .fold(&command, |at, part| at.find_subcommand(part).unwrap());
         let arguments = leaf
             .get_arguments()
-            .filter(|arg| !["help", "version"].contains(&arg.get_id().as_str()));
+            .filter(|arg| !["help", "version", "db"].contains(&arg.get_id().as_str()));
+        assert!(!properties.contains_key("db"), "{name}");
         assert_eq!(
             properties.len(),
             arguments.count(),
@@ -209,12 +215,41 @@ fn calls_tools_on_a_temporary_book() {
     let (text, failed) = server.call("customer_list", json!({ "nope": 1 }));
     assert!(failed && text.contains("אפשרות לא מוכרת"), "{text}");
 
-    let other = dir.path().join("other.db");
-    let listed = server.ok("business_list", json!({ "db": other }));
-    assert_eq!(listed, "אין עסקים ברשימה\n");
-
     let reply = server.request("tools/call", json!({ "name": "no_such" }));
     assert_eq!(reply["error"]["code"], -32602);
     server.send("not json");
     assert_eq!(server.reply()["error"]["code"], -32700);
+}
+
+#[test]
+fn a_call_cannot_reach_another_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let pinned = dir.path().join("pinned.db");
+    let other = dir.path().join("other.db");
+    let business = json!({ "name": "אחר", "number": "513456780", "type": "company" });
+    Server::start(&other).ok("business_add", business.clone());
+    let before = std::fs::read(&other).unwrap();
+
+    // `--db` wins over `AUDEN_DB`.
+    let mut command = Command::new(env!("CARGO_BIN_EXE_auden-mcp"));
+    command.arg("--db").arg(&pinned).env("AUDEN_DB", &other);
+    let mut server = Server::spawn(command);
+
+    let (text, failed) = server.call("business_list", json!({ "db": other }));
+    assert!(failed && text.contains("נקבע בהפעלת השרת"), "{text}");
+    let mut with_db = business;
+    with_db["db"] = json!(other);
+    let (text, failed) = server.call("business_add", with_db);
+    assert!(failed && text.contains("נקבע בהפעלת השרת"), "{text}");
+
+    // Nor through the value of another argument.
+    let flag = format!("--db={}", other.display());
+    let (text, failed) = server.call(
+        "doc_credit",
+        json!({ "book": "513456780", "ref": [flag, "1"] }),
+    );
+    assert!(failed && text.contains("ערך לא תקין (ref)"), "{text}");
+
+    assert_eq!(server.ok("business_list", json!({})), "אין עסקים ברשימה\n");
+    assert_eq!(std::fs::read(&other).unwrap(), before);
 }

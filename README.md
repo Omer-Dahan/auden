@@ -238,7 +238,7 @@ A failed command returns `isError: true`.
 
 ```bash
 cargo build --release -p auden-mcp
-AUDEN_DB=/path/to/auden.db ./target/release/auden-mcp
+./target/release/auden-mcp --db /path/to/auden.db
 ```
 
 Client configuration:
@@ -248,14 +248,14 @@ Client configuration:
   "mcpServers": {
     "auden": {
       "command": "/path/to/auden/target/release/auden-mcp",
-      "args": [],
-      "env": { "AUDEN_DB": "/path/to/auden.db" }
+      "args": ["--db", "/path/to/auden.db"]
     }
   }
 }
 ```
 
-- `db` in a call overrides `AUDEN_DB`; without either, `auden.db` in the server's working directory is used.
+- The database is fixed when the server starts: `--db PATH`, else `AUDEN_DB`, else `auden.db` in the server's
+  working directory. No tool takes a `db` argument, and a call that sends one fails.
 - `book` is the business number. Unlike the CLI, the server fills it in when the registry holds exactly one business.
 - The server does not need the `auden` binary: it links the CLI and runs each call in a child copy of itself.
 - Tools include commands that change and delete data, so let the client ask before running them.

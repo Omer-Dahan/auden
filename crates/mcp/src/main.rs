@@ -1,8 +1,11 @@
 //! `auden-mcp`: the CLI as MCP tools over stdio, one JSON-RPC 2.0 message per line.
+//! The registry is fixed at startup (`--db`, else `AUDEN_DB`, else the CLI default).
 
 mod tools;
 
+use std::ffi::OsString;
 use std::io::{self, BufRead, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use serde_json::{Value, json};
@@ -18,12 +21,21 @@ const INVALID_PARAMS: i64 = -32602;
 /// First argument of the child process that runs a single CLI command.
 const CLI_FLAG: &str = "--cli";
 
+/// Environment variable naming the registry when `--db` is not given.
+const DB_ENV: &str = "AUDEN_DB";
+/// Mirrors the default of the CLI's `--db`.
+const DEFAULT_DB: &str = "auden.db";
+
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1).peekable();
     if args.next_if(|arg| arg == CLI_FLAG).is_some() {
         return auden_cli::run(std::iter::once("auden".into()).chain(args));
     }
-    match serve() {
+    let Some(db) = startup_db(args) else {
+        eprintln!("auden-mcp: שימוש: auden-mcp [--db קובץ]");
+        return ExitCode::from(2);
+    };
+    match serve(&db) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("auden-mcp: {err}");
@@ -32,7 +44,19 @@ fn main() -> ExitCode {
     }
 }
 
-fn serve() -> io::Result<()> {
+/// `None` when the command line is anything but an optional `--db PATH`.
+fn startup_db(mut args: impl Iterator<Item = OsString>) -> Option<PathBuf> {
+    let db = match args.next() {
+        None => std::env::var_os(DB_ENV)
+            .filter(|db| !db.is_empty())
+            .unwrap_or_else(|| DEFAULT_DB.into()),
+        Some(flag) if flag == "--db" => args.next()?,
+        Some(flag) => flag.to_str()?.strip_prefix("--db=")?.into(),
+    };
+    (!db.is_empty() && args.next().is_none()).then(|| db.into())
+}
+
+fn serve(db: &Path) -> io::Result<()> {
     let tools = tools::all();
     let mut stdout = io::stdout().lock();
     for line in io::stdin().lock().split(b'\n') {
@@ -40,7 +64,7 @@ fn serve() -> io::Result<()> {
         if line.trim_ascii().is_empty() {
             continue;
         }
-        if let Some(reply) = handle(&line, &tools) {
+        if let Some(reply) = handle(&line, &tools, db) {
             writeln!(stdout, "{reply}")?;
             stdout.flush()?;
         }
@@ -49,7 +73,7 @@ fn serve() -> io::Result<()> {
 }
 
 /// Returns `None` for notifications and for responses sent by the client.
-fn handle(line: &[u8], tools: &[tools::Tool]) -> Option<Value> {
+fn handle(line: &[u8], tools: &[tools::Tool], db: &Path) -> Option<Value> {
     let Ok(message) = serde_json::from_slice::<Value>(line) else {
         return Some(failure(&Value::Null, PARSE_ERROR, "Parse error"));
     };
@@ -75,7 +99,7 @@ fn handle(line: &[u8], tools: &[tools::Tool]) -> Option<Value> {
             let Some(tool) = tools.iter().find(|tool| tool.name() == name) else {
                 return Some(failure(id, INVALID_PARAMS, "Unknown tool"));
             };
-            tool.call(&params["arguments"])
+            tool.call(&params["arguments"], db)
         }
         _ => return Some(failure(id, METHOD_NOT_FOUND, "Method not found")),
     };
