@@ -51,6 +51,10 @@ impl BookDb {
                 entry.reference.trim().to_owned(),
             ));
         }
+        if posted.outcome != PostOutcome::Unchanged {
+            let subject = format!("{} {} {}", entry.reference.trim(), entry.number, entry.date);
+            self.audit(&tx, "journal-post", &subject)?;
+        }
         tx.commit()?;
         Ok(posted)
     }

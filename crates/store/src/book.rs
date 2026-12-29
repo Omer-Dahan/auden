@@ -104,6 +104,8 @@ pub struct BookDb {
     conn: Connection,
     vat_exempt: bool,
     single_entry: bool,
+    /// The operating system user, recorded in the audit rows of changes.
+    pub(crate) actor: String,
 }
 
 impl BookDb {
@@ -147,6 +149,11 @@ impl BusinessDb {
             conn,
             vat_exempt: business.vat_status == VatStatus::Exempt,
             single_entry: business.kind != BusinessType::Company,
+            actor: std::env::var("USER")
+                .or_else(|_| std::env::var("USERNAME"))
+                .ok()
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| "לא ידוע".to_owned()),
         })
     }
 }

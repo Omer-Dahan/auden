@@ -1331,16 +1331,16 @@ fn print_sales(book: &BookDb, by: SalesBy, period: Period) -> Result<(), CliErro
         period.to()
     );
     match by {
-        SalesBy::Month => print_sales_by_month(&sales),
+        SalesBy::Month => print_sales_by_month(&sales)?,
         SalesBy::Customer => print_sales_by_customer(book, &sales)?,
         SalesBy::Item => print_sales_by_item(book, &sales)?,
     }
     Ok(())
 }
 
-fn print_sales_by_month(sales: &[Sale]) {
+fn print_sales_by_month(sales: &[Sale]) -> Result<(), CliError> {
     println!("חודש | מספר מסמכים | סה\"כ לפני מע\"מ | מע\"מ | סה\"כ");
-    for row in by_month(sales) {
+    for row in by_month(sales)? {
         println!(
             "{:04}-{:02} | {} | {} | {} | {}",
             row.year,
@@ -1351,7 +1351,7 @@ fn print_sales_by_month(sales: &[Sale]) {
             ils(row.totals.total),
         );
     }
-    let all = totals(sales);
+    let all = totals(sales)?;
     println!(
         "סה\"כ | {} | {} | {} | {}",
         all.documents,
@@ -1359,21 +1359,22 @@ fn print_sales_by_month(sales: &[Sale]) {
         ils(all.vat),
         ils(all.total)
     );
+    Ok(())
 }
 
 fn print_sales_by_customer(book: &BookDb, sales: &[Sale]) -> Result<(), CliError> {
     println!("לקוח | סה\"כ כולל מע\"מ | אחוז מהמכירות");
-    for row in by_customer(sales) {
+    for row in by_customer(sales)? {
         let name = book.find_customer(row.customer)?.customer.name;
         let share = row.share.map_or_else(|| "-".to_owned(), percent);
         println!("{name} | {} | {share}", ils(row.total));
     }
-    println!("סה\"כ | {} |", ils(totals(sales).total));
+    println!("סה\"כ | {} |", ils(totals(sales)?.total));
     Ok(())
 }
 
 fn print_sales_by_item(book: &BookDb, sales: &[Sale]) -> Result<(), CliError> {
-    let report = by_item(sales);
+    let report = by_item(sales)?;
     println!("מספר פריט | שם הפריט | כמות | סכום לפני מע\"מ");
     for row in report.rows {
         let (number, name) = match row.item {

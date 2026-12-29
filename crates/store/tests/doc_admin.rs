@@ -186,7 +186,7 @@ fn cancelled_document_keeps_its_number_and_is_reversed() {
         invoice(number, 100),
         CloseSource::Receipt(receipt),
         "omer",
-        "",
+        "תיקון",
     );
     assert!(matches!(
         closing,
@@ -203,7 +203,7 @@ fn reopening_restores_one_allocation_only() {
     let second = receipt(&book, customer, 30_000);
     for (source, amount) in [(first, 20_000), (second, 30_000)] {
         let source = CloseSource::Receipt(source);
-        book.close_manual(invoice(number, amount), source, "omer", "")
+        book.close_manual(invoice(number, amount), source, "omer", "תיקון")
             .unwrap();
     }
     assert_eq!(balances(&book, customer), []);
@@ -212,7 +212,7 @@ fn reopening_restores_one_allocation_only() {
     assert!(matches!(closed, Err(StoreError::Admin(AdminError::Closed))));
 
     let amount = book
-        .reopen_document(kind, number, CloseSource::Receipt(first), "omer", "")
+        .reopen_document(kind, number, CloseSource::Receipt(first), "omer", "תיקון")
         .unwrap();
     assert_eq!(amount, 20_000);
     assert_eq!(balances(&book, customer), [(number, 20_000)]);
@@ -227,7 +227,7 @@ fn closing_against_a_credit_note_uses_what_was_paid_and_credited() {
     let paid = issue(&book, customer, kind, 30_000);
     let receipt = receipt(&book, customer, 30_000);
     let source = CloseSource::Receipt(receipt);
-    book.close_manual(invoice(paid, 30_000), source, "omer", "")
+    book.close_manual(invoice(paid, 30_000), source, "omer", "תיקון")
         .unwrap();
     let original = book.find_document(kind, paid).unwrap();
     let note = book
@@ -236,21 +236,21 @@ fn closing_against_a_credit_note_uses_what_was_paid_and_credited() {
     let open = issue(&book, customer, kind, 50_000);
     let credit = CloseSource::CreditNote(note.number);
 
-    let too_much = book.close_manual(invoice(open, 10_001), credit, "omer", "");
+    let too_much = book.close_manual(invoice(open, 10_001), credit, "omer", "תיקון");
     assert!(too_much.is_err());
-    book.close_manual(invoice(open, 10_000), credit, "omer", "")
+    book.close_manual(invoice(open, 10_000), credit, "omer", "תיקון")
         .unwrap();
     assert_eq!(balances(&book, customer), [(open, 40_000)]);
     assert_eq!(book.customer_credit(customer).unwrap(), 0);
 
     // The money behind the used credit cannot be taken back first.
-    let early = book.reopen_document(kind, paid, source, "omer", "");
+    let early = book.reopen_document(kind, paid, source, "omer", "תיקון");
     assert!(matches!(
         early,
         Err(StoreError::Admin(AdminError::CreditInUse))
     ));
 
-    book.reopen_document(kind, open, credit, "omer", "")
+    book.reopen_document(kind, open, credit, "omer", "תיקון")
         .unwrap();
     assert_eq!(balances(&book, customer), [(open, 50_000)]);
     assert_eq!(book.customer_credit(customer).unwrap(), 10_000);

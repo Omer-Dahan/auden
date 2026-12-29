@@ -86,16 +86,9 @@ impl BookDb {
     }
 
     pub fn save_payment_accounts(&self, accounts: &PaymentAccounts) -> Result<(), StoreError> {
-        let codes = [accounts.cash, accounts.cheque, accounts.bank, accounts.card];
-        for code in codes.into_iter().flatten() {
-            journal::require_account(self.connection(), code)?;
-        }
-        self.connection().execute(
-            "UPDATE book_settings SET cash_account = ?1, cheque_account = ?2, \
-             bank_account = ?3, card_account = ?4",
-            params![codes[0], codes[1], codes[2], codes[3]],
-        )?;
-        Ok(())
+        let mut setup = self.setup()?;
+        setup.payments = *accounts;
+        self.save_setup(&setup)
     }
 
     /// Posts the journal entry of a stored receipt, such as one saved before the book had a
@@ -209,6 +202,8 @@ impl BookDb {
             document::require_free(tx, &entry)?;
             journal::insert(tx, &entry)?;
         }
+        let subject = format!("{number} {} {}", content.date, format_agorot(total));
+        self.audit(tx, "receipt-add", &subject)?;
         let receipt = read_receipt(tx, number)?;
         Ok(receipt)
     }
@@ -222,6 +217,13 @@ impl BookDb {
         let tx = self.write()?;
         for allocation in allocations {
             self.allocate(&tx, receipt, allocation)?;
+            let subject = format!(
+                "{receipt}: {} {} {}",
+                allocation.kind.code(),
+                allocation.number,
+                format_agorot(allocation.amount),
+            );
+            self.audit(&tx, "receipt-close", &subject)?;
         }
         let receipt = read_receipt(&tx, receipt)?;
         tx.commit()?;
@@ -482,6 +484,22 @@ fn read_payment_accounts(conn: &Connection) -> Result<PaymentAccounts, StoreErro
         },
     )?;
     Ok(accounts)
+}
+
+pub(crate) fn write_payment_accounts(
+    conn: &Connection,
+    accounts: &PaymentAccounts,
+) -> Result<(), StoreError> {
+    let codes = [accounts.cash, accounts.cheque, accounts.bank, accounts.card];
+    for code in codes.into_iter().flatten() {
+        journal::require_account(conn, code)?;
+    }
+    conn.execute(
+        "UPDATE book_settings SET cash_account = ?1, cheque_account = ?2, \
+         bank_account = ?3, card_account = ?4",
+        params![codes[0], codes[1], codes[2], codes[3]],
+    )?;
+    Ok(())
 }
 
 pub(crate) fn receipt_entry(

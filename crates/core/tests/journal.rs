@@ -133,7 +133,7 @@ fn rejects_malformed_entries() {
     }
     assert_eq!(
         with_lines(vec![line(CASH, Side::Debit, i64::MAX); 2]).validate(),
-        Err(JournalError::Overflow)
+        Err(JournalError::TooLarge)
     );
     let blank = JournalEntry {
         reference: " ".to_owned(),

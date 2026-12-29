@@ -276,7 +276,6 @@ pub fn run(command: SettingsCommand, db_path: &Path, business: &str) -> Result<(
                 InvoicesCommand::Show => options(&book, screen, OptionCommand::Show),
                 InvoicesCommand::Reset => {
                     book.reset_options(screen)?;
-                    record(&book, "israel invoices reset")?;
                     println!("פרטי ההזדהות אופסו");
                     Ok(())
                 }
@@ -285,22 +284,16 @@ pub fn run(command: SettingsCommand, db_path: &Path, business: &str) -> Result<(
     }
 }
 
-fn record(book: &BookDb, subject: &str) -> Result<(), StoreError> {
-    book.record_settings_change(&crate::doc::user(), subject)
-}
-
 fn codes(book: &BookDb, command: CodeCommand) -> Result<(), CliError> {
     match command {
         CodeCommand::Add(args) => {
             let (list, row) = args.split();
             book.add_setting_code(list, &row)?;
-            record(book, "code add")?;
             println!("קוד {} נוסף", row.code);
         }
         CodeCommand::Update(args) => {
             let (list, row) = args.split();
             book.update_setting_code(list, &row)?;
-            record(book, "code update")?;
             println!("קוד {} עודכן", row.code);
         }
         CodeCommand::List { list } => {
@@ -324,7 +317,6 @@ fn sort_codes(book: &BookDb, command: SortCodeCommand) -> Result<(), CliError> {
                 .into_sort_code(book.vat_rate()?)
                 .map_err(StoreError::from)?;
             book.add_sort_code(&row)?;
-            record(book, "sort code add")?;
             println!("קוד המיון {} נוסף", row.code);
         }
         SortCodeCommand::Update(args) => {
@@ -332,7 +324,6 @@ fn sort_codes(book: &BookDb, command: SortCodeCommand) -> Result<(), CliError> {
                 .into_sort_code(book.vat_rate()?)
                 .map_err(StoreError::from)?;
             book.update_sort_code(&row)?;
-            record(book, "sort code update")?;
             println!("קוד המיון {} עודכן", row.code);
         }
         SortCodeCommand::List => {
@@ -354,12 +345,10 @@ fn cheques(book: &BookDb, command: ChequesCommand) -> Result<(), CliError> {
     match command {
         ChequesCommand::Add(args) => {
             book.add_cheque_series(args.into())?;
-            record(book, "cheque number add")?;
             println!("מספר השיק נשמר");
         }
         ChequesCommand::Update(args) => {
             book.update_cheque_series(args.into())?;
-            record(book, "cheque number update")?;
             println!("מספר השיק עודכן");
         }
         ChequesCommand::List => {
@@ -384,7 +373,6 @@ fn options(book: &BookDb, screen: OptionScreen, command: OptionCommand) -> Resul
             .map(|text| text.split_once('=').unwrap_or((text, "")))
             .collect();
         book.save_options(screen, &values)?;
-        record(book, "options set")?;
     }
     for &(key, label) in screen.keys() {
         let value = book.option(screen, key)?;
@@ -394,15 +382,14 @@ fn options(book: &BookDb, screen: OptionScreen, command: OptionCommand) -> Resul
 }
 
 fn set(book: &BookDb, args: SetArgs) -> Result<(), CliError> {
-    let mut settings = book.settings()?;
-    let mut profile = book.profile()?;
+    let mut setup = book.setup()?;
     if let Some(text) = &args.vat_rate {
-        settings.vat_rate = crate::doc::parse_rate(text)?;
+        setup.settings.vat_rate = crate::doc::parse_rate(text)?;
     }
     if let Some(month) = args.fiscal_start_month {
-        profile.fiscal_start_month = month;
+        setup.profile.fiscal_start_month = month;
     }
-    let header = &mut profile.header;
+    let header = &mut setup.profile.header;
     for (field, value) in [
         (&mut header.name, args.print_name),
         (&mut header.number, args.print_number),
@@ -414,12 +401,10 @@ fn set(book: &BookDb, args: SetArgs) -> Result<(), CliError> {
             *field = value;
         }
     }
-    let mut withholding = book.withholding_accounts()?;
+    let withholding = &mut setup.withholding;
     withholding.receivable = args.withholding_receivable.or(withholding.receivable);
     withholding.payable = args.withholding_payable.or(withholding.payable);
-    book.save_withholding_accounts(&withholding)?;
-    book.save_settings_and_profile(&settings, &profile)?;
-    book.record_settings_change(&crate::doc::user(), "settings set")?;
+    book.save_setup(&setup)?;
     Ok(())
 }
 

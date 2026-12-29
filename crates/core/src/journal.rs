@@ -6,6 +6,7 @@ use std::str::FromStr;
 use chrono::NaiveDate;
 
 use crate::account::Side;
+use crate::money::MAX_AMOUNT;
 use crate::money::format_agorot;
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -18,6 +19,8 @@ pub enum JournalError {
     NonPositiveAmount,
     #[error("סכום הפקודה גדול מדי")]
     Overflow,
+    #[error("סכום גדול מהמותר")]
+    TooLarge,
     #[error(
         "הפקודה אינה מאוזנת: חובה {}, זכות {}",
         format_agorot(*debit),
@@ -104,6 +107,9 @@ impl JournalEntry {
         }
         if self.lines.iter().any(|line| line.amount <= 0) {
             return Err(JournalError::NonPositiveAmount);
+        }
+        if self.lines.iter().any(|line| line.amount > MAX_AMOUNT) {
+            return Err(JournalError::TooLarge);
         }
         let mut totals = Totals::default();
         for line in &self.lines {

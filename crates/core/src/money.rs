@@ -7,6 +7,9 @@ use chrono::NaiveDate;
 #[error("סכום לא תקין: {0} (שקלים, עד שתי ספרות אחרי הנקודה)")]
 pub struct AmountError(pub String);
 
+/// The largest amount a document, receipt or journal line may hold: ten billion shekels.
+pub const MAX_AMOUNT: i64 = 1_000_000_000_000;
+
 /// Parses an unsigned amount in shekels, such as `1250` or `1250.5`, into agorot.
 pub fn parse_agorot(input: &str) -> Result<i64, AmountError> {
     parse_fixed(input, 2).ok_or_else(|| AmountError(input.to_owned()))

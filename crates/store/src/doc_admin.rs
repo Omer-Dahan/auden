@@ -18,7 +18,7 @@ const CANCEL: &str = "ביטול";
 
 #[derive(Debug, thiserror::Error)]
 pub enum AdminError {
-    #[error("חובה לציין סיבה לביטול")]
+    #[error("חובה לציין סיבה")]
     EmptyReason,
     #[error("חובה לציין את שם המשתמש")]
     EmptyUser,
@@ -127,6 +127,7 @@ impl BookDb {
         user: &str,
         reason: &str,
     ) -> Result<(), StoreError> {
+        require_signed(user, reason)?;
         let tx = self.write()?;
         match source {
             CloseSource::Receipt(receipt) => self.allocate(&tx, receipt, &allocation)?,
@@ -154,6 +155,7 @@ impl BookDb {
         user: &str,
         reason: &str,
     ) -> Result<i64, StoreError> {
+        require_signed(user, reason)?;
         let tx = self.write()?;
         let document = self.find_document(kind, number)?;
         if let Some(receipt) = self.payment_receipt(&document)?

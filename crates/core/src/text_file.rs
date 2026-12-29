@@ -1,6 +1,8 @@
 //! Delimited text files with a header row, as exchanged with other programs. A field may be
 //! quoted, and then holds delimiters, line breaks and doubled quotes.
 
+use std::borrow::Cow;
+
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum TextError {
     #[error("הקובץ ריק")]
@@ -45,7 +47,12 @@ impl Table {
             .iter()
             .map(|name| name.trim().to_owned())
             .collect();
-        let records: Vec<Record> = records.collect();
+        let mut records: Vec<Record> = records.collect();
+        for field in records.iter_mut().flat_map(|record| &mut record.fields) {
+            if field.starts_with('\'') && needs_guard(field) {
+                field.remove(0);
+            }
+        }
         if let Some(bad) = records.iter().find(|r| r.fields.len() != header.len()) {
             return Err(TextError::FieldCount {
                 line: bad.line,
@@ -127,7 +134,7 @@ fn end(records: &mut Vec<Record>, fields: &mut Vec<String>, line: usize) {
 pub fn write<const N: usize>(header: [&str; N], rows: &[[String; N]]) -> String {
     let mut text = String::from('\u{feff}');
     let mut push = |fields: &mut dyn Iterator<Item = &str>| {
-        let line: Vec<String> = fields.map(quote).collect();
+        let line: Vec<String> = fields.map(|field| quote(&guard_formula(field))).collect();
         text.push_str(&line.join(","));
         text.push_str("\r\n");
     };
@@ -136,6 +143,23 @@ pub fn write<const N: usize>(header: [&str; N], rows: &[[String; N]]) -> String 
         push(&mut row.iter().map(String::as_str));
     }
     text
+}
+
+/// Whether the text, or what is left of it after apostrophes, starts like a formula.
+fn needs_guard(value: &str) -> bool {
+    value
+        .trim_start_matches('\'')
+        .starts_with(['=', '+', '-', '@', '\t', '\r'])
+}
+
+/// A spreadsheet would run a leading `=`, `+`, `-` or `@` as a formula, so such a value is
+/// marked as text with an apostrophe, which [`Table::parse`] takes off again.
+pub fn guard_formula(value: &str) -> Cow<'_, str> {
+    if needs_guard(value) {
+        Cow::Owned(format!("'{value}"))
+    } else {
+        Cow::Borrowed(value)
+    }
 }
 
 fn quote(field: &str) -> String {
@@ -157,6 +181,18 @@ mod tests {
 
         assert_eq!(table.records[0].get(0), rows[0][0]);
         assert_eq!(table.records[0].get(1), rows[0][1]);
+    }
+
+    #[test]
+    fn formula_cells_are_guarded_and_restored() {
+        let rows = [["=1+1", "+2", "-3", "@SUM(A1)", "'=x", "it's"].map(str::to_owned)];
+        let text = write(["a", "b", "c", "d", "e", "f"], &rows);
+        assert!(text.contains("'=1+1,'+2,'-3,'@SUM(A1),''=x,it's"));
+
+        let table = Table::parse(&text).unwrap();
+        for (column, value) in rows[0].iter().enumerate() {
+            assert_eq!(table.records[0].get(column), value);
+        }
     }
 
     #[test]

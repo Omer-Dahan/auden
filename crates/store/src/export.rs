@@ -8,6 +8,7 @@ use auden_core::aging::{Bucket, aging};
 use auden_core::money::format_agorot;
 use auden_core::report::{Period, balance_side, trial_balance};
 use auden_core::statements::{StatementRow, profit_and_loss};
+use auden_core::text_file::guard_formula;
 use auden_core::vat::vat_report;
 use chrono::NaiveDate;
 
@@ -92,7 +93,7 @@ impl ReportTable {
         let mut csv = Csv::new(&headers);
         for row in &self.rows {
             let cells = row.cells.iter().map(|cell| match cell {
-                Cell::Text(value) => text(value),
+                Cell::Text(value) => guard_formula(value).into_owned(),
                 Cell::Code(value) => value.clone(),
                 Cell::Money(amount) => format_agorot(*amount),
                 Cell::Empty => String::new(),
@@ -137,11 +138,11 @@ impl BookDb {
             let (balance, side) = balance_fields(balance);
             csv.row([
                 code.to_string(),
-                text(&account.name),
+                guard_formula(&account.name).into_owned(),
                 date,
-                text(reference),
+                guard_formula(reference).into_owned(),
                 number,
-                text(description),
+                guard_formula(description).into_owned(),
                 debit,
                 credit,
                 balance,
@@ -387,17 +388,17 @@ impl BookDb {
             let customer = card.customer;
             csv.row([
                 card.id.to_string(),
-                text(&customer.name),
+                guard_formula(&customer.name).into_owned(),
                 customer.kind.label().to_owned(),
                 customer
                     .tax_id
                     .map(|id| id.as_str().to_owned())
                     .unwrap_or_default(),
-                text(&customer.address),
-                text(&customer.city),
-                text(&customer.contact),
-                text(&customer.phone),
-                text(&customer.email),
+                guard_formula(&customer.address).into_owned(),
+                guard_formula(&customer.city).into_owned(),
+                guard_formula(&customer.contact).into_owned(),
+                guard_formula(&customer.phone).into_owned(),
+                guard_formula(&customer.email).into_owned(),
                 customer.payment_days.to_string(),
                 customer.withholding.to_string(),
                 if customer.active { "כן" } else { "לא" }.to_owned(),
@@ -412,16 +413,6 @@ fn balance_fields(balance: i64) -> (String, String) {
     let amount = format_agorot(balance).trim_start_matches('-').to_owned();
     let side = balance_side(balance).map_or("", Side::label);
     (amount, side.to_owned())
-}
-
-/// Free text typed by a user. A spreadsheet would run a leading `=`, `+`, `-` or `@` as a
-/// formula, so such a value is marked as text with an apostrophe.
-fn text(value: &str) -> String {
-    if value.starts_with(['=', '+', '-', '@', '\t', '\r']) {
-        format!("'{value}")
-    } else {
-        value.to_owned()
-    }
 }
 
 struct Csv(String);

@@ -58,18 +58,9 @@ impl BookDb {
         &self,
         accounts: &WithholdingAccounts,
     ) -> Result<(), StoreError> {
-        for code in [accounts.receivable, accounts.payable]
-            .into_iter()
-            .flatten()
-        {
-            journal::require_account(self.connection(), code)?;
-        }
-        self.connection().execute(
-            "UPDATE book_settings SET withholding_receivable_account = ?1, \
-             withholding_payable_account = ?2",
-            params![accounts.receivable, accounts.payable],
-        )?;
-        Ok(())
+        let mut setup = self.setup()?;
+        setup.withholding = *accounts;
+        self.save_setup(&setup)
     }
 
     /// Per card, the payments dated within the period, both ends included, that had tax
@@ -114,4 +105,22 @@ pub(crate) fn read_accounts(conn: &Connection) -> Result<WithholdingAccounts, St
         },
     )?;
     Ok(accounts)
+}
+
+pub(crate) fn write_accounts(
+    conn: &Connection,
+    accounts: &WithholdingAccounts,
+) -> Result<(), StoreError> {
+    for code in [accounts.receivable, accounts.payable]
+        .into_iter()
+        .flatten()
+    {
+        journal::require_account(conn, code)?;
+    }
+    conn.execute(
+        "UPDATE book_settings SET withholding_receivable_account = ?1, \
+         withholding_payable_account = ?2",
+        params![accounts.receivable, accounts.payable],
+    )?;
+    Ok(())
 }

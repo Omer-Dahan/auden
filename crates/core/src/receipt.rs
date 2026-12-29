@@ -6,6 +6,7 @@ use chrono::NaiveDate;
 
 use crate::account::Side;
 use crate::journal::JournalLine;
+use crate::money::MAX_AMOUNT;
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ReceiptError {
@@ -17,6 +18,8 @@ pub enum ReceiptError {
     ChequeDetails,
     #[error("סכום הקבלה גדול מדי")]
     Overflow,
+    #[error("סכום גדול מהמותר")]
+    TooLarge,
     #[error("בכרטיס הלקוח ניכוי במקור של 100%, לכן לא ניתן לקבל ממנו תשלום")]
     FullWithholding,
     #[error("אפשר לסגור בקבלה רק חשבונית מס או חשבונית עסקה, לא {0}")]
@@ -98,8 +101,13 @@ impl ReceiptContent {
             {
                 return Err(ReceiptError::ChequeDetails);
             }
-            sum.checked_add(payment.amount)
-                .ok_or(ReceiptError::Overflow)
+            let sum = sum
+                .checked_add(payment.amount)
+                .ok_or(ReceiptError::Overflow)?;
+            if sum > MAX_AMOUNT {
+                return Err(ReceiptError::TooLarge);
+            }
+            Ok(sum)
         })
     }
 }

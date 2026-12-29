@@ -28,11 +28,11 @@ impl BookDb {
         };
         let mut table = ReportTable::new(headers, ReportPeriod::Range(period));
         table.empty = sales.is_empty();
-        let all = totals(&sales);
+        let all = totals(&sales)?;
         let total = Cell::text("סה\"כ");
         match by {
             SalesBy::Month => {
-                for row in by_month(&sales) {
+                for row in by_month(&sales)? {
                     table.row(vec![
                         Cell::Code(format!("{:04}-{:02}", row.year, row.month)),
                         Cell::Code(row.totals.documents.to_string()),
@@ -50,7 +50,7 @@ impl BookDb {
                 ]);
             }
             SalesBy::Customer => {
-                for row in by_customer(&sales) {
+                for row in by_customer(&sales)? {
                     let name = self.find_customer(row.customer)?.customer.name;
                     table.row(vec![
                         Cell::Text(name),
@@ -62,7 +62,7 @@ impl BookDb {
                 table.summary(vec![total, Cell::Money(all.total), Cell::Empty]);
             }
             SalesBy::Item => {
-                let report = by_item(&sales);
+                let report = by_item(&sales)?;
                 for row in report.rows {
                     let (number, name) = match row.item {
                         Some(number) => {

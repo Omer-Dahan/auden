@@ -1,7 +1,8 @@
 //! The lists and screens of the settings menu (הגדרות).
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::user::SETTINGS_ACTION;
 use crate::{BankAccount, BookDb, CodeList, StoreError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,6 +124,7 @@ impl BookDb {
         if row.code == 0 || name.is_empty() {
             return Err(StoreError::InvalidCode);
         }
+        let tx = self.write()?;
         self.check_group(list, row.group)?;
         let (table, key) = list.storage();
         let added = if table == "setting_code" {
@@ -141,6 +143,9 @@ impl BookDb {
         if added == 0 {
             return Err(StoreError::DuplicateCode(list.label(), row.code));
         }
+        let subject = format!("code add {key} {}: {name:?}", row.code);
+        self.audit(&tx, SETTINGS_ACTION, &subject)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -154,6 +159,7 @@ impl BookDb {
         if name.is_empty() {
             return Err(StoreError::InvalidCode);
         }
+        let tx = self.write()?;
         if row.group.is_some() {
             self.check_group(list, row.group)?;
         }
@@ -173,6 +179,9 @@ impl BookDb {
         if changed == 0 {
             return Err(StoreError::CodeNotFound(list.label(), row.code));
         }
+        let subject = format!("code update {key} {}: {name:?}", row.code);
+        self.audit(&tx, SETTINGS_ACTION, &subject)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -231,7 +240,8 @@ impl BookDb {
         {
             return Err(auden_core::deposit::DepositError::UnknownBankAccount.into());
         }
-        let added = self.connection().execute(
+        let tx = self.write()?;
+        let added = tx.execute(
             "INSERT INTO cheque_series (bank, branch, number, next_cheque) \
              VALUES (?1, ?2, ?3, ?4) ON CONFLICT (bank, branch, number) DO NOTHING",
             params![account.bank, account.branch, account.number, series.next],
@@ -239,6 +249,8 @@ impl BookDb {
         if added == 0 {
             return Err(StoreError::DuplicateChequeSeries);
         }
+        self.audit_cheque_series(&tx, "add", series)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -247,7 +259,8 @@ impl BookDb {
         if series.next == 0 {
             return Err(StoreError::InvalidCode);
         }
-        let changed = self.connection().execute(
+        let tx = self.write()?;
+        let changed = tx.execute(
             "UPDATE cheque_series SET next_cheque = ?4 \
              WHERE bank = ?1 AND branch = ?2 AND number = ?3",
             params![account.bank, account.branch, account.number, series.next],
@@ -255,7 +268,23 @@ impl BookDb {
         if changed == 0 {
             return Err(StoreError::ChequeSeriesNotFound);
         }
+        self.audit_cheque_series(&tx, "update", series)?;
+        tx.commit()?;
         Ok(())
+    }
+
+    fn audit_cheque_series(
+        &self,
+        conn: &Connection,
+        change: &str,
+        series: ChequeSeries,
+    ) -> Result<(), StoreError> {
+        let account = series.account;
+        let subject = format!(
+            "cheque number {change} {}-{}-{}: {}",
+            account.bank, account.branch, account.number, series.next
+        );
+        self.audit(conn, SETTINGS_ACTION, &subject)
     }
 
     pub fn cheque_series(&self) -> Result<Vec<ChequeSeries>, StoreError> {
@@ -287,6 +316,7 @@ impl BookDb {
         let tx = self.write()?;
         for &(key, value) in values {
             let value = value.trim();
+            let old = self.option(screen, key)?;
             let known = screen.keys().iter().any(|&(name, _)| name == key);
             if !known || !screen.accepts(key, value) {
                 return Err(StoreError::InvalidOption(key.to_owned()));
@@ -296,6 +326,11 @@ impl BookDb {
                  ON CONFLICT (screen, key) DO UPDATE SET value = excluded.value",
                 params![screen.code(), key, value],
             )?;
+            if old.as_deref() != Some(value) {
+                let old = old.unwrap_or_default();
+                let subject = format!("{} {key}: {old:?} -> {value:?}", screen.code());
+                self.audit(&tx, SETTINGS_ACTION, &subject)?;
+            }
         }
         tx.commit()?;
         Ok(())
@@ -315,8 +350,12 @@ impl BookDb {
 
     /// Forgets every value of the screen.
     pub fn reset_options(&self, screen: OptionScreen) -> Result<(), StoreError> {
-        self.connection()
-            .execute("DELETE FROM book_option WHERE screen = ?1", [screen.code()])?;
+        let tx = self.write()?;
+        let removed = tx.execute("DELETE FROM book_option WHERE screen = ?1", [screen.code()])?;
+        if removed > 0 {
+            self.audit(&tx, SETTINGS_ACTION, &format!("{} reset", screen.code()))?;
+        }
+        tx.commit()?;
         Ok(())
     }
 }

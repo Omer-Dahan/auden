@@ -96,7 +96,7 @@ pub use register::{CodeList, Donor, RegisterCode};
 pub use retainer::{RetainerCard, RetainerCharge};
 pub use sales::SalesBy;
 pub use setting_list::{ChequeSeries, OptionScreen, SettingCode, SettingList};
-pub use settings::{BookProfile, PrintHeader};
+pub use settings::{BookProfile, BookSetup, PrintHeader};
 pub use user::{NewUser, Role, SecurityAuditRow, User};
 pub use withholding::{WithholdingAccounts, WithholdingLine, WithholdingSide};
 

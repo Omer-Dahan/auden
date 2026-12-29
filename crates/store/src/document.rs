@@ -8,6 +8,7 @@ use auden_core::document::{
     posting,
 };
 use auden_core::journal::{EntryStatus, JournalEntry, JournalError, parse_date};
+use auden_core::money::format_agorot;
 use auden_core::search::TextFilter;
 use chrono::NaiveDate;
 use rusqlite::types::Type;
@@ -278,26 +279,9 @@ impl BookDb {
 
     /// Stores the settings. Documents already issued keep the rate they were issued with.
     pub fn save_settings(&self, settings: &BookSettings) -> Result<(), StoreError> {
-        DocumentContent::check_rate(settings.vat_rate)?;
-        let accounts = [
-            settings.receivable_account,
-            settings.vat_account,
-            settings.income_account,
-        ];
-        for code in accounts.into_iter().flatten() {
-            journal::require_account(self.connection(), code)?;
-        }
-        self.connection().execute(
-            "UPDATE book_settings SET vat_rate = ?1, receivable_account = ?2, \
-             vat_account = ?3, income_account = ?4",
-            params![
-                settings.vat_rate,
-                settings.receivable_account,
-                settings.vat_account,
-                settings.income_account,
-            ],
-        )?;
-        Ok(())
+        let mut setup = self.setup()?;
+        setup.settings = *settings;
+        self.save_setup(&setup)
     }
 
     /// Stores a new draft and returns its id.
@@ -742,8 +726,38 @@ impl BookDb {
                 id
             ],
         )?;
+        let subject = format!(
+            "{} {number} {} {}",
+            content.kind.code(),
+            content.date,
+            format_agorot(totals.total),
+        );
+        self.audit(conn, "document-issue", &subject)?;
         read_document(conn, id)
     }
+}
+
+pub(crate) fn write_settings(conn: &Connection, settings: &BookSettings) -> Result<(), StoreError> {
+    DocumentContent::check_rate(settings.vat_rate)?;
+    let accounts = [
+        settings.receivable_account,
+        settings.vat_account,
+        settings.income_account,
+    ];
+    for code in accounts.into_iter().flatten() {
+        journal::require_account(conn, code)?;
+    }
+    conn.execute(
+        "UPDATE book_settings SET vat_rate = ?1, receivable_account = ?2, \
+         vat_account = ?3, income_account = ?4",
+        params![
+            settings.vat_rate,
+            settings.receivable_account,
+            settings.vat_account,
+            settings.income_account,
+        ],
+    )?;
+    Ok(())
 }
 
 /// The next number of the type, or the number written in the pad.

@@ -9,7 +9,9 @@ use auden_core::document::{
 use auden_core::journal::parse_date;
 use auden_core::money::{format_agorot, parse_agorot};
 use auden_core::search::TextFilter;
-use auden_store::{Allocation, BookDb, BusinessDb, CloseSource, CreditScope, Document, StoreError};
+use auden_store::{
+    Allocation, BookDb, BookSetup, BusinessDb, CloseSource, CreditScope, Document, StoreError,
+};
 use chrono::NaiveDate;
 use clap::{Args, Subcommand};
 
@@ -198,7 +200,7 @@ pub enum DocCommand {
     #[command(
         help_template = SHOW_TEMPLATE,
         override_usage = "auden --book <מספר עסק> doc close-manual <סוג> <מספר> \
-                          (--receipt <מספר> | --credit <מספר>) --amount <אגורות>"
+                          (--receipt <מספר> | --credit <מספר>) --amount <אגורות> --reason <סיבה>"
     )]
     CloseManual {
         #[command(flatten)]
@@ -211,7 +213,7 @@ pub enum DocCommand {
     #[command(
         help_template = SHOW_TEMPLATE,
         override_usage = "auden --book <מספר עסק> doc reopen <סוג> <מספר> \
-                          (--receipt <מספר> | --credit <מספר>)"
+                          (--receipt <מספר> | --credit <מספר>) --reason <סיבה>"
     )]
     Reopen(ClosingArgs),
     /// ביטול מסמכים. המסמך ומספרו נשארים בספר
@@ -275,12 +277,7 @@ pub struct ClosingArgs {
     #[arg(long, value_name = "מספר")]
     credit: Option<u32>,
     /// סיבה, נשמרת ביומן הפעולות
-    #[arg(
-        long,
-        value_name = "סיבה",
-        default_value = "",
-        hide_default_value = true
-    )]
+    #[arg(long, value_name = "סיבה")]
     reason: String,
 }
 
@@ -754,32 +751,23 @@ pub(crate) fn parse_rate(text: &str) -> Result<u32, CliError> {
 
 /// Changes the given settings, if any, and prints all of them.
 fn settings(book: &BookDb, args: SettingsArgs) -> Result<(), CliError> {
-    let mut settings = book.settings()?;
+    let mut setup = book.setup()?;
     if let Some(text) = &args.vat_rate {
-        settings.vat_rate = parse_rate(text)?;
+        setup.settings.vat_rate = parse_rate(text)?;
     }
+    let settings = &mut setup.settings;
     settings.receivable_account = args.receivable.or(settings.receivable_account);
     settings.vat_account = args.vat_account.or(settings.vat_account);
     settings.income_account = args.income.or(settings.income_account);
-    book.save_settings(&settings)?;
-    let mut payments = book.payment_accounts()?;
+    let payments = &mut setup.payments;
     payments.cash = args.cash.or(payments.cash);
     payments.cheque = args.cheques.or(payments.cheque);
     payments.bank = args.bank.or(payments.bank);
     payments.card = args.card.or(payments.card);
-    book.save_payment_accounts(&payments)?;
-    let changes = [
-        args.receivable,
-        args.vat_account,
-        args.income,
-        args.cash,
-        args.cheques,
-        args.bank,
-        args.card,
-    ];
-    if args.vat_rate.is_some() || changes.iter().any(Option::is_some) {
-        book.record_settings_change(&user(), "doc settings")?;
-    }
+    book.save_setup(&setup)?;
+    let BookSetup {
+        settings, payments, ..
+    } = setup;
     let account = |code: Option<u32>| code.map_or("לא הוגדר".to_owned(), |c| c.to_string());
     println!("שיעור מע\"מ: {}%", format_agorot(settings.vat_rate.into()));
     println!("חשבון לקוחות: {}", account(settings.receivable_account));

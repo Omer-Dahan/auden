@@ -7,6 +7,7 @@ use auden_core::account::Side;
 use auden_core::credit_note::{CreditError, LABEL, Remaining};
 use auden_core::document::IncomeKey;
 use auden_core::journal::{EntryStatus, JournalEntry};
+use auden_core::money::format_agorot;
 use chrono::NaiveDate;
 use rusqlite::{Connection, params};
 
@@ -111,6 +112,12 @@ impl BookDb {
                 params![credit, line_no],
             )?;
         }
+        let subject = format!(
+            "{credit} {} {number} {date} {}",
+            kind.code(),
+            format_agorot(note.amount),
+        );
+        self.audit(&tx, "credit-note", &subject)?;
         tx.commit()?;
         Ok(note)
     }

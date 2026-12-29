@@ -9,6 +9,7 @@ use chrono::NaiveDate;
 
 use crate::account::Side;
 use crate::journal::JournalLine;
+use crate::money::MAX_AMOUNT;
 
 const FULL_RATE: u32 = 10_000;
 /// 99%, in basis points.
@@ -63,6 +64,8 @@ pub enum DocumentError {
     VatRateOutOfRange,
     #[error("סכום המסמך גדול מדי")]
     Overflow,
+    #[error("סכום גדול מהמותר")]
+    TooLarge,
     #[error("סכום מסמך חשבונאי חייב להיות גדול מאפס")]
     ZeroTotal,
     #[error("מסמך שהופק אינו ניתן לשינוי או למחיקה")]
@@ -208,6 +211,13 @@ fn round_div(value: i128, divisor: i64) -> Result<i64, DocumentError> {
     i64::try_from((value + divisor / 2) / divisor).map_err(|_| DocumentError::Overflow)
 }
 
+fn within_ceiling(amount: i64) -> Result<i64, DocumentError> {
+    if amount > MAX_AMOUNT {
+        return Err(DocumentError::TooLarge);
+    }
+    Ok(amount)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocumentLine {
     /// Item card number. Absent for a free text line.
@@ -232,10 +242,14 @@ impl DocumentLine {
         if self.unit_price < 0 {
             return Err(DocumentError::NegativePrice);
         }
-        round_div(
+        if self.unit_price > MAX_AMOUNT {
+            return Err(DocumentError::TooLarge);
+        }
+        let total = round_div(
             i128::from(self.quantity) * i128::from(self.unit_price),
             QUANTITY_SCALE,
-        )
+        )?;
+        within_ceiling(total)
     }
 }
 
@@ -297,7 +311,7 @@ impl DocumentContent {
         Ok(DocumentTotals {
             subtotal,
             vat,
-            total: subtotal.checked_add(vat).ok_or(DocumentError::Overflow)?,
+            total: within_ceiling(subtotal.checked_add(vat).ok_or(DocumentError::Overflow)?)?,
         })
     }
 }

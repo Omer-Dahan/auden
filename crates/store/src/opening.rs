@@ -81,11 +81,15 @@ impl BookDb {
         if closed_into.is_some_and(|account| account != profit_account) {
             return Err(OpeningError::AlreadyClosed(year).into());
         }
-        tx.execute(
+        let closed = tx.execute(
             "INSERT INTO closed_year (year, profit_account) VALUES (?1, ?2) \
              ON CONFLICT (year) DO NOTHING",
             params![year, profit_account],
         )?;
+        if closed > 0 {
+            let subject = format!("{year}, profit account {profit_account}");
+            self.audit(&tx, "year-close", &subject)?;
+        }
         // Rejects, and so rolls back, a year whose own openings do not balance.
         self.brought_forward(Period::new(next_start, next_start)?)?;
         tx.commit()?;

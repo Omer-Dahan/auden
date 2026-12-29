@@ -211,6 +211,16 @@ impl BookDb {
         record(self.connection(), actor, SETTINGS_ACTION, subject)
     }
 
+    /// Writes the audit row of a change on `conn`, which is the change's own transaction.
+    pub(crate) fn audit(
+        &self,
+        conn: &Connection,
+        action: &str,
+        subject: &str,
+    ) -> Result<(), StoreError> {
+        record(conn, &self.actor, action, subject)
+    }
+
     /// Oldest first.
     pub fn security_audit_log(&self) -> Result<Vec<SecurityAuditRow>, StoreError> {
         let mut statement = self

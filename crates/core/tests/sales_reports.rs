@@ -193,20 +193,23 @@ fn credit_notes_reduce_their_month_and_customer() {
 
     let before = book.sales(both).unwrap();
     assert_eq!(
-        by_month(&before),
+        by_month(&before).unwrap(),
         [month(3, 2, 120_000), month(4, 1, 50_000)]
     );
 
     credit(&book);
     let after = book.sales(both).unwrap();
-    assert_eq!(by_month(&after), [month(3, 2, 90_000), month(4, 1, 50_000)]);
+    assert_eq!(
+        by_month(&after).unwrap(),
+        [month(3, 2, 90_000), month(4, 1, 50_000)]
+    );
     let customer = |customer, total, share| CustomerSales {
         customer,
         total,
         share: Some(share),
     };
     assert_eq!(
-        by_customer(&after),
+        by_customer(&after).unwrap(),
         [customer(1, 106_200, 6429), customer(2, 59_000, 3571)]
     );
 }
@@ -215,7 +218,7 @@ fn credit_notes_reduce_their_month_and_customer() {
 fn item_report_leaves_out_quotes_and_shows_unallocated_credit() {
     let (_dir, book) = book();
     credit(&book);
-    let report = by_item(&book.sales(period(date(3, 1), date(3, 31))).unwrap());
+    let report = by_item(&book.sales(period(date(3, 1), date(3, 31))).unwrap()).unwrap();
     assert_eq!(
         report.rows,
         [
@@ -240,10 +243,10 @@ fn the_range_includes_both_ends_and_a_credit_counts_by_its_own_date() {
     let (_dir, book) = book();
     credit(&book);
     let sales = book.sales(period(date(3, 21), date(3, 31))).unwrap();
-    assert_eq!(by_month(&sales), [month(3, 1, 10_000)]);
+    assert_eq!(by_month(&sales).unwrap(), [month(3, 1, 10_000)]);
     let only_credit = book.sales(period(date(3, 21), date(3, 21))).unwrap();
-    assert_eq!(by_month(&only_credit), [month(3, 0, -10_000)]);
-    assert_eq!(by_customer(&only_credit)[0].share, None);
+    assert_eq!(by_month(&only_credit).unwrap(), [month(3, 0, -10_000)]);
+    assert_eq!(by_customer(&only_credit).unwrap()[0].share, None);
 }
 
 #[test]

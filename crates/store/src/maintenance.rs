@@ -146,8 +146,34 @@ impl BookDb {
         if let Some(table) = journal {
             done.entries = self.load_journal(&table)?;
         }
+        for (what, imported) in [
+            ("accounts", done.accounts),
+            ("cards", done.cards),
+            ("items", done.items),
+            ("journal", done.entries),
+        ] {
+            self.audit_import(&tx, what, &dir.display().to_string(), imported)?;
+        }
         tx.commit()?;
         Ok(done)
+    }
+
+    /// An import that added nothing changed nothing, and leaves no row.
+    fn audit_import(
+        &self,
+        conn: &rusqlite::Connection,
+        what: &str,
+        from: &str,
+        done: Imported,
+    ) -> Result<(), StoreError> {
+        if done.added == 0 {
+            return Ok(());
+        }
+        let subject = format!(
+            "{what} from {from}: added {}, skipped {}",
+            done.added, done.skipped
+        );
+        self.audit(conn, "import", &subject)
     }
 
     /// Account cards from a text file with the columns `code`, `name` and `type`, and
@@ -156,6 +182,7 @@ impl BookDb {
         let table = read_table(file)?;
         let tx = self.write()?;
         let done = self.load_accounts(&table)?;
+        self.audit_import(&tx, "accounts", &file.display().to_string(), done)?;
         tx.commit()?;
         Ok(done)
     }
@@ -166,6 +193,7 @@ impl BookDb {
         let table = read_table(file)?;
         let tx = self.write()?;
         let done = self.load_items(&table)?;
+        self.audit_import(&tx, "items", &file.display().to_string(), done)?;
         tx.commit()?;
         Ok(done)
     }
@@ -240,6 +268,7 @@ impl BookDb {
                 .map_err(|err| StoreError::ImportRow(line, Box::new(err)))?;
             done.count(added);
         }
+        self.audit_import(&tx, "documents", &file.display().to_string(), done)?;
         tx.commit()?;
         Ok(done)
     }
@@ -331,6 +360,7 @@ impl BookDb {
                 .map_err(|err| StoreError::ImportRow(line, Box::new(err)))?;
             done.count(added);
         }
+        self.audit_import(&tx, "receipts", &file.display().to_string(), done)?;
         tx.commit()?;
         Ok(done)
     }
@@ -386,6 +416,8 @@ impl BookDb {
         let cards = Table::parse(&source.cards_text()?)?;
         let tx = self.write()?;
         let done = (self.load_accounts(&accounts)?, self.load_cards(&cards)?);
+        self.audit_import(&tx, "accounts", "another business", done.0)?;
+        self.audit_import(&tx, "cards", "another business", done.1)?;
         tx.commit()?;
         Ok(done)
     }
@@ -395,6 +427,7 @@ impl BookDb {
         let items = Table::parse(&source.items_text()?)?;
         let tx = self.write()?;
         let done = self.load_items(&items)?;
+        self.audit_import(&tx, "items", "another business", done)?;
         tx.commit()?;
         Ok(done)
     }

@@ -56,8 +56,12 @@ fn read(db: &Path, book: Option<&str>, today: NaiveDate) -> Result<Data, Box<dyn
         .map_err(|error| error.to_string());
     let income = book
         .sales(month)
-        .map(|sold| sales::totals(&sold).net)
-        .map_err(|error| error.to_string());
+        .map_err(|error| error.to_string())
+        .and_then(|sold| {
+            sales::totals(&sold)
+                .map(|totals| totals.net)
+                .map_err(|error| error.to_string())
+        });
     let vat = match business.vat_status {
         VatStatus::Exempt => Ok(None),
         VatStatus::Liable => vat_due(&book, month).map(Some),
