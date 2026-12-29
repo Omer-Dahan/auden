@@ -1,6 +1,7 @@
 //! Reports (דוחות): trial balance, profit and loss, the periodic VAT report and the aging of
 //! customer balances, on screen and as the CSV file the CLI writes.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use auden_core::report::Period;
@@ -158,7 +159,10 @@ pub(crate) fn export_dir(db: &Path) -> PathBuf {
 pub(crate) fn write_csv(dir: &Path, name: &str, table: &ReportTable) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     let path = dir.join(name);
-    std::fs::write(&path, table.csv())?;
+    // The temp file is created with mode 0600 and replaces an earlier export atomically.
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(table.csv().as_bytes())?;
+    file.persist(&path)?;
     Ok(path)
 }
 

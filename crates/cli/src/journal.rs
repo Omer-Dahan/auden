@@ -133,6 +133,10 @@ pub enum CliError {
     PadNumber,
     #[error("שגיאת קובץ: {0}")]
     Io(#[from] std::io::Error),
+    #[error("אפשר לייצא רק לקובץ עם סיומת .csv: {}", .0.display())]
+    NotCsv(std::path::PathBuf),
+    #[error("הקובץ כבר קיים: {} (להחלפה יש להוסיף --force)", .0.display())]
+    CsvExists(std::path::PathBuf),
     #[error("שורת פקודה לא תקינה: {0} (בתבנית חשבון:סכום, ואפשר להוסיף :קוד פרויקט)")]
     Line(String),
     #[error(transparent)]

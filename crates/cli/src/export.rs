@@ -1,11 +1,13 @@
 //! The `auden export` subcommands. They work on the book selected with `--book`.
 
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use auden_core::journal::parse_date;
 use auden_core::vat::vat_period;
 use auden_store::{BusinessDb, StoreError};
 use clap::{Args, Subcommand};
+use tempfile::NamedTempFile;
 
 use crate::journal::CliError;
 use crate::report::PeriodArgs;
@@ -90,6 +92,9 @@ pub struct CsvArgs {
     /// קובץ ה-CSV לכתיבה
     #[arg(long, value_name = "קובץ")]
     csv: PathBuf,
+    /// החלפת קובץ CSV קיים
+    #[arg(long)]
+    force: bool,
 }
 
 pub fn run(command: ExportCommand, db_path: &Path, business: &str) -> Result<(), CliError> {
@@ -118,7 +123,35 @@ pub fn run(command: ExportCommand, db_path: &Path, business: &str) -> Result<(),
         }
         ExportCommand::Aging { to, output } => (book.aging_csv(parse_date(&to)?)?, output),
     };
-    std::fs::write(&output.csv, content)?;
+    write_csv(&output, content.as_bytes())?;
     println!("הדוח נכתב אל {}", output.csv.display());
+    Ok(())
+}
+
+/// Writes through a temp file beside the target, which is created with mode 0600 and then moved
+/// into place, so a reader never sees half a report and a symlink is replaced, not followed.
+fn write_csv(output: &CsvArgs, content: &[u8]) -> Result<(), CliError> {
+    let path = &output.csv;
+    if !path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("csv"))
+    {
+        return Err(CliError::NotCsv(path.clone()));
+    }
+    let dir = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let mut file = NamedTempFile::new_in(dir)?;
+    file.write_all(content)?;
+    let written = if output.force {
+        file.persist(path)
+    } else {
+        file.persist_noclobber(path)
+    };
+    written.map_err(|failed| match failed.error.kind() {
+        ErrorKind::AlreadyExists => CliError::CsvExists(path.clone()),
+        _ => CliError::Io(failed.error),
+    })?;
     Ok(())
 }

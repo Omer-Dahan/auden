@@ -30,6 +30,7 @@ mod management;
 mod opening;
 mod pdf;
 mod print;
+mod private_file;
 mod profit;
 mod project;
 mod purchase;

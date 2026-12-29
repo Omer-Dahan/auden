@@ -13,7 +13,5 @@ chrono.workspace = true
 clap.workspace = true
 auden-core = { path = "../core" }
 auden-store = { path = "../store" }
-thiserror.workspace = true
-
-[dev-dependencies]
 tempfile.workspace = true
+thiserror.workspace = true

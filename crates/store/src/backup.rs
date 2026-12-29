@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use auden_core::business::BusinessNumber;
 use rusqlite::{Connection, OpenFlags};
 
+use crate::private_file::create_private;
 use crate::{BusinessDb, MIGRATIONS, StoreError, book, legacy, read_version};
 
 /// The files written by one backup.
@@ -100,7 +101,12 @@ fn snapshot(conn: &Connection, target: &Path) -> Result<(), StoreError> {
     let path = target
         .to_str()
         .ok_or_else(|| StoreError::PathNotUtf8(target.to_owned()))?;
-    conn.execute("VACUUM INTO ?1", [path])?;
+    // `VACUUM INTO` accepts an empty file and keeps its mode.
+    create_private(target)?;
+    if let Err(error) = conn.execute("VACUUM INTO ?1", [path]) {
+        std::fs::remove_file(target)?;
+        return Err(error.into());
+    }
     Ok(())
 }
 

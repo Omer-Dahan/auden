@@ -20,6 +20,7 @@ use auden_core::text_file::{self, Record, Table};
 use chrono::NaiveDate;
 
 use crate::document::Pricing;
+use crate::private_file::create_private;
 use crate::{BookDb, BusinessDb, PostOutcome, StoreError, restore_backup};
 
 const ACCOUNTS: &str = "accounts.csv";
@@ -114,7 +115,7 @@ impl BookDb {
             return Err(StoreError::TargetExists(taken.clone()));
         }
         for (path, (_, text)) in paths.iter().zip(&files) {
-            std::fs::File::create_new(path)?.write_all(text.as_bytes())?;
+            create_private(path)?.write_all(text.as_bytes())?;
         }
         Ok(paths)
     }
