@@ -34,6 +34,16 @@ pub enum OpeningError {
     NextYearTyped(i32),
     #[error("חשבון הרווח לסגירה חייב להיות חשבון הון: {0}")]
     ProfitAccount(u32),
+    #[error("שנת {0} כבר סגורה, כדי לשנות את הסגירה יש לפתוח אותה מחדש")]
+    AlreadyClosed(i32),
+    #[error("שנת {0} אינה סגורה")]
+    NotClosed(i32),
+    #[error("שנת {0} סגורה, יש לפתוח אותה לפני פתיחת שנה מוקדמת ממנה")]
+    LaterYearClosed(i32),
+    #[error("חובה לציין סיבה לפתיחת השנה")]
+    EmptyReason,
+    #[error("חובה לציין את שם המשתמש")]
+    EmptyUser,
     #[error(transparent)]
     Journal(#[from] JournalError),
 }

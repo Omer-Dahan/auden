@@ -46,6 +46,22 @@ pub enum OpeningCommand {
         #[arg(long, value_name = "קוד")]
         profit_account: u32,
     },
+    /// פתיחה מחדש של שנת מס סגורה, נרשמת ביומן הביקורת
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> opening reopen <שנה> --reason <סיבה> --user <משתמש>"
+    )]
+    Reopen {
+        /// שנת המס לפתיחה
+        #[arg(value_name = "שנה")]
+        year: i32,
+        /// סיבת הפתיחה
+        #[arg(long, value_name = "סיבה")]
+        reason: String,
+        /// שם המשתמש הפותח
+        #[arg(long, value_name = "משתמש")]
+        user: String,
+    },
 }
 
 pub fn run(command: OpeningCommand, db_path: &Path, business: &str) -> Result<(), CliError> {
@@ -78,6 +94,10 @@ pub fn run(command: OpeningCommand, db_path: &Path, business: &str) -> Result<()
         } => {
             book.close_year(year, profit_account)?;
             println!("שנת {year} נסגרה, היתרות מועברות לשנה הבאה");
+        }
+        OpeningCommand::Reopen { year, reason, user } => {
+            book.reopen_year(year, &user, &reason)?;
+            println!("שנת {year} נפתחה מחדש");
         }
     }
     Ok(())

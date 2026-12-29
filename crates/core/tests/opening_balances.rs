@@ -165,9 +165,8 @@ fn closed_year_carries_into_the_next_one() {
     let (_dir, book) = book();
     open_2026(&book);
     sell(&book, "1", date(2026, 2, 1), 10_000);
-    book.close_year(2026, CAPITAL).unwrap();
-    // Posted after the closing, and carried all the same.
     sell(&book, "2", date(2026, 12, 31), 500);
+    book.close_year(2026, CAPITAL).unwrap();
     sell(&book, "3", date(2027, 1, 1), 70);
 
     let january = period(date(2027, 1, 1), date(2027, 1, 31));

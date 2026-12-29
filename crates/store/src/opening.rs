@@ -8,8 +8,8 @@ use auden_core::opening::{
     Balances, OpeningError, Source, YearOpening, balance_totals, opening_balances, year_start,
 };
 use auden_core::report::{Ledger, OpenedTrialBalance, Period, ledger_from, opened_trial_balance};
-use chrono::{Datelike, NaiveDate};
-use rusqlite::params;
+use chrono::{Datelike, Local, NaiveDate};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::journal::require_account;
 use crate::{BookDb, StoreError};
@@ -59,7 +59,7 @@ impl BookDb {
     }
 
     /// Closes a fiscal year, so that its balances open the next one. The profit or loss moves
-    /// to `profit_account`. Later postings into a closed year are carried as well.
+    /// to `profit_account`, and the year is locked against writes until [`BookDb::reopen_year`].
     pub fn close_year(&self, year: i32, profit_account: u32) -> Result<(), StoreError> {
         let month = self.profile()?.fiscal_start_month;
         let next = year.checked_add(1).ok_or(OpeningError::InvalidYear(year))?;
@@ -76,15 +76,73 @@ impl BookDb {
         if self.typed_openings()?.contains_key(&next) {
             return Err(OpeningError::NextYearTyped(next).into());
         }
+        // Another profit account would change what the closed year carries forward.
+        let closed_into = closed_profit_account(&tx, year)?;
+        if closed_into.is_some_and(|account| account != profit_account) {
+            return Err(OpeningError::AlreadyClosed(year).into());
+        }
         tx.execute(
             "INSERT INTO closed_year (year, profit_account) VALUES (?1, ?2) \
-             ON CONFLICT (year) DO UPDATE SET profit_account = ?2",
+             ON CONFLICT (year) DO NOTHING",
             params![year, profit_account],
         )?;
         // Rejects, and so rolls back, a year whose own openings do not balance.
         self.brought_forward(Period::new(next_start, next_start)?)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Opens a closed year for writing again and records who did it and why. Later closed
+    /// years carry its balances, so they are reopened first.
+    pub fn reopen_year(&self, year: i32, user: &str, reason: &str) -> Result<(), StoreError> {
+        let (user, reason) = (user.trim(), reason.trim());
+        if user.is_empty() {
+            return Err(OpeningError::EmptyUser.into());
+        }
+        if reason.is_empty() {
+            return Err(OpeningError::EmptyReason.into());
+        }
+        let tx = self.write()?;
+        let profit_account =
+            closed_profit_account(&tx, year)?.ok_or(OpeningError::NotClosed(year))?;
+        let later: Option<i32> = tx.query_row(
+            "SELECT MAX(year) FROM closed_year WHERE year > ?1",
+            [year],
+            |row| row.get(0),
+        )?;
+        if let Some(later) = later {
+            return Err(OpeningError::LaterYearClosed(later).into());
+        }
+        tx.execute("DELETE FROM closed_year WHERE year = ?1", [year])?;
+        tx.execute(
+            "INSERT INTO year_audit (at, user, year, reason, profit_account) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                Local::now().to_rfc3339(),
+                user,
+                year,
+                reason,
+                profit_account
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The reopenings of closed years, oldest first.
+    pub fn year_audit_log(&self) -> Result<Vec<YearAuditRow>, StoreError> {
+        let mut statement = self
+            .connection()
+            .prepare("SELECT at, user, year, reason FROM year_audit ORDER BY id")?;
+        let rows = statement.query_map([], |row| {
+            Ok(YearAuditRow {
+                at: row.get(0)?,
+                user: row.get(1)?,
+                year: row.get(2)?,
+                reason: row.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// The ledger of one account, starting from its opening balance.
@@ -163,4 +221,25 @@ impl BookDb {
         }
         Ok(years)
     }
+}
+
+/// The reopening of a closed year.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct YearAuditRow {
+    /// Local time with offset, RFC 3339.
+    pub at: String,
+    pub user: String,
+    pub year: i32,
+    pub reason: String,
+}
+
+/// The profit account a year was closed into, `None` while it is open.
+fn closed_profit_account(conn: &Connection, year: i32) -> Result<Option<u32>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT profit_account FROM closed_year WHERE year = ?1",
+            [year],
+            |row| row.get(0),
+        )
+        .optional()?)
 }

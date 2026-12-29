@@ -88,6 +88,7 @@ pub use export::{Cell, ReportPeriod, ReportRow, ReportTable};
 pub use journal::{PostOutcome, Posted};
 pub use maintenance::{ForeignImport, Imported};
 pub use management::NumberSeries;
+pub use opening::YearAuditRow;
 pub use print::{PrintFiles, PrintSource};
 pub use purchase::{ImportDeclaration, Purchase, PurchaseKind, SelfInvoice};
 pub use receipt::{Allocation, OpenDocument, PaymentAccounts, Receipt};
@@ -128,7 +129,9 @@ pub enum StoreError {
     #[error("שגיאת קובץ: {0}")]
     Io(#[from] std::io::Error),
     #[error("שגיאת מסד נתונים: {0}")]
-    Sqlite(#[from] rusqlite::Error),
+    Sqlite(rusqlite::Error),
+    #[error("{CLOSED_YEAR}")]
+    ClosedYear,
     #[error("לא ניתן להפעיל מצב WAL, מצב היומן הנוכחי: {0}")]
     WalUnavailable(String),
     #[error("קובץ הנתונים נוצר בגרסה חדשה יותר (סכמה {found}, נתמכת עד {supported})")]
@@ -277,6 +280,21 @@ pub enum StoreError {
         "האסמכתא {0} שמורה למסמכים שהמערכת ממספרת. יש להפיק את המסמך עם doc add (קבלה: receipt add)"
     )]
     ReservedReference(String),
+}
+
+/// The message raised by the triggers of `0039_closed_year_lock.sql`.
+const CLOSED_YEAR: &str = "אי אפשר לרשום, לתקן, לבטל או למחוק בתאריך שבשנת מס סגורה. \
+                           יש לפתוח את השנה מחדש עם opening reopen";
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(error: rusqlite::Error) -> Self {
+        match &error {
+            rusqlite::Error::SqliteFailure(_, Some(message)) if message == CLOSED_YEAR => {
+                Self::ClosedYear
+            }
+            _ => Self::Sqlite(error),
+        }
+    }
 }
 
 /// The open, fully migrated businesses registry.
