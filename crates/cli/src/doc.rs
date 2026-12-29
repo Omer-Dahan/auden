@@ -311,6 +311,9 @@ pub struct AddArgs {
     /// שורה: תיאור|כמות|מחיר ליחידה לפני מע"מ, ואפשר |קוד מיון. אפשר לחזור על האפשרות
     #[arg(long = "line", value_name = "שורה")]
     lines: Vec<String>,
+    /// מטבע מחירי השורות. ההמרה לשקלים לפי השער של תאריך המסמך
+    #[arg(long, value_name = "קוד")]
+    currency: Option<String>,
     /// מספר תעודת המשלוח שאליה מפנה תעודת החזרה
     #[arg(long, value_name = "מספר")]
     against: Option<u32>,
@@ -403,6 +406,28 @@ fn parse_line(text: &str) -> Result<DocumentLine, CliError> {
     })
 }
 
+/// Turns line prices given in a foreign currency into shekels, and notes the rate used.
+fn convert_prices(
+    book: &BookDb,
+    code: &str,
+    content: &mut DocumentContent,
+) -> Result<(), CliError> {
+    let rate = book.exchange_rate(code, content.date)?;
+    for line in &mut content.lines {
+        line.unit_price = rate.to_agorot(line.unit_price)?;
+    }
+    let used = format!(
+        "המחירים הומרו מ-{} לפי שער {rate}",
+        code.trim().to_ascii_uppercase()
+    );
+    content.notes = if content.notes.is_empty() {
+        used
+    } else {
+        format!("{}; {used}", content.notes)
+    };
+    Ok(())
+}
+
 pub fn run(command: DocCommand, db_path: &Path, business: &str) -> Result<(), CliError> {
     let number = business.parse().map_err(StoreError::from)?;
     let book = BusinessDb::open(db_path)?.open_book(&number)?;
@@ -413,7 +438,11 @@ pub fn run(command: DocCommand, db_path: &Path, business: &str) -> Result<(), Cl
                 book.require_active_project(code)?;
             }
             let pad_number = args.pad_number;
-            let content = args.into_content()?;
+            let currency = args.currency.clone();
+            let mut content = args.into_content()?;
+            if let Some(code) = currency {
+                convert_prices(&book, &code, &mut content)?;
+            }
             let document = match (against, pad_number) {
                 (Some(delivery), _) => book.add_return(&content, delivery)?,
                 (None, Some(number)) if content.kind == DocumentKind::PadInvoice => {

@@ -172,6 +172,10 @@ pub enum StoreError {
     AccountNotFound(u32),
     #[error(transparent)]
     Rate(#[from] RateError),
+    #[error("קוד מטבע לא תקין: {0} (שלוש אותיות באנגלית)")]
+    InvalidCurrencyCode(String),
+    #[error("חסר שם למטבע")]
+    EmptyCurrencyName,
     #[error(transparent)]
     Item(#[from] ItemError),
     #[error("כבר קיים פריט מספר {0}")]

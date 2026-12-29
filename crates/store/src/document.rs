@@ -232,6 +232,23 @@ impl BookDb {
         Ok(rows.into_iter().map(|(_, row)| row).collect())
     }
 
+    /// The journal entries of imported documents dated within the period, both ends included,
+    /// oldest first.
+    pub fn imported_entries_between(
+        &self,
+        from: NaiveDate,
+        to: NaiveDate,
+    ) -> Result<Vec<ImportedEntry>, StoreError> {
+        if from > to {
+            return Err(JournalError::InvalidPeriod { from, to }.into());
+        }
+        let rows = self.imported_entries_where(
+            "date BETWEEN ?1 AND ?2 ORDER BY date, id",
+            params![from.to_string(), to.to_string()],
+        )?;
+        Ok(rows.into_iter().map(|(_, row)| row).collect())
+    }
+
     /// Imported entries with the account of each, filtered and ordered by `clause`.
     fn imported_entries_where(
         &self,

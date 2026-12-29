@@ -22,7 +22,7 @@ use auden_core::sales::{Sale, by_customer, by_item, by_month, totals};
 use auden_core::search::TextFilter;
 use auden_core::statements::{Section, balance_sheet, profit_and_loss};
 use auden_core::vat::{Against, VatReport, compare_vat, vat_period, vat_report, vat_summary};
-use auden_store::{BookDb, BusinessDb, StoreError, WithholdingSide};
+use auden_store::{BookDb, BusinessDb, ImportedEntry, StoreError, WithholdingSide};
 use chrono::{Datelike, NaiveDate};
 use clap::{Args, Subcommand, ValueEnum};
 
@@ -382,6 +382,38 @@ pub enum ReportCommand {
         override_usage = "auden --book <מספר עסק> report drafts --from <תאריך> --to <תאריך>"
     )]
     Drafts(PeriodArgs),
+    /// דוח מסמכים שנקלטו
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report imported-docs [--from <תאריך>] [--to <תאריך>]"
+    )]
+    ImportedDocs(OpenPeriodArgs),
+    /// דוח פקודות יומן של מסמכים שנקלטו
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report imported-journal [--from <תאריך>] [--to <תאריך>]"
+    )]
+    ImportedJournal(OpenPeriodArgs),
+}
+
+/// A period whose ends may be left open.
+#[derive(Args)]
+pub struct OpenPeriodArgs {
+    /// מתאריך (YYYY-MM-DD)
+    #[arg(long, value_name = "תאריך")]
+    from: Option<String>,
+    /// עד תאריך (YYYY-MM-DD)
+    #[arg(long, value_name = "תאריך")]
+    to: Option<String>,
+}
+
+impl OpenPeriodArgs {
+    fn bounds(&self) -> Result<(NaiveDate, NaiveDate), CliError> {
+        Ok((
+            parse_date(self.from.as_deref().unwrap_or("0001-01-01"))?,
+            parse_date(self.to.as_deref().unwrap_or("9999-12-31"))?,
+        ))
+    }
 }
 
 #[derive(Args)]
@@ -578,7 +610,75 @@ pub fn run(command: ReportCommand, db_path: &Path, business: &str) -> Result<(),
             )
         }
         ReportCommand::Drafts(period) => print_drafts(&book, period.period()?),
+        ReportCommand::ImportedDocs(period) => {
+            let (from, to) = period.bounds()?;
+            print_imported_documents(&book, from, to)
+        }
+        ReportCommand::ImportedJournal(period) => {
+            let (from, to) = period.bounds()?;
+            print_imported_journal(&book, from, to)
+        }
     }
+}
+
+fn account_names(book: &BookDb) -> Result<BTreeMap<u32, String>, StoreError> {
+    let accounts = book.list_accounts()?;
+    Ok(accounts.into_iter().map(|a| (a.code, a.name)).collect())
+}
+
+/// Every line of an entry refers to an existing account, so the fallback is never printed.
+fn account_name(names: &BTreeMap<u32, String>, code: u32) -> &str {
+    names.get(&code).map_or("", String::as_str)
+}
+
+fn print_imported_documents(book: &BookDb, from: NaiveDate, to: NaiveDate) -> Result<(), CliError> {
+    let rows = book.imported_documents(from, to, 0..=u32::MAX)?;
+    let names = account_names(book)?;
+    println!("דוח מסמכים שנקלטו");
+    println!("תאריך | סוג | מספר | ספק | סכום | קובץ תמונה");
+    for row in &rows {
+        println!(
+            "{} | {} | {} | {} {} | {} | {}",
+            row.date,
+            row.reference,
+            row.number,
+            row.account,
+            account_name(&names, row.account),
+            format_agorot(row.amount),
+            row.image
+        );
+    }
+    println!("מספר מסמכים: {}", rows.len());
+    Ok(())
+}
+
+fn print_imported_journal(book: &BookDb, from: NaiveDate, to: NaiveDate) -> Result<(), CliError> {
+    let rows = book.imported_entries_between(from, to)?;
+    let names = account_names(book)?;
+    println!("דוח פקודות יומן של מסמכים שנקלטו");
+    println!("תאריך | חשבון | אסמכתא | תיאור | סוג | סכום");
+    let mut count = 0;
+    for ImportedEntry { entry, .. } in &rows {
+        for line in &entry.lines {
+            println!(
+                "{} | {} {} | {} {} | {} | {} | {}",
+                entry.date,
+                line.account,
+                account_name(&names, line.account),
+                entry.reference,
+                entry.number,
+                entry.description,
+                match line.side {
+                    Side::Debit => "חובה",
+                    Side::Credit => "זכות",
+                },
+                format_agorot(line.amount)
+            );
+            count += 1;
+        }
+    }
+    println!("מספר שורות: {count}");
+    Ok(())
 }
 
 fn print_project(book: &BookDb, code: u32, period: Period) -> Result<(), CliError> {

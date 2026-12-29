@@ -13,6 +13,7 @@ mod doc;
 mod doctype;
 mod expense;
 mod export;
+mod fx;
 mod item;
 mod journal;
 mod opening;
@@ -143,6 +144,13 @@ enum Command {
         override_usage = "auden --book <מספר עסק> report <פקודה>"
     )]
     Report(report::ReportCommand),
+    /// מט"ח: שערי חליפין וקודי מטבע
+    #[command(
+        subcommand,
+        help_template = HELP_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> fx <פקודה>"
+    )]
+    Fx(fx::FxCommand),
     /// ספר תקבולים ותשלומים (חד צידית)
     #[command(
         subcommand,
@@ -312,6 +320,10 @@ fn main() -> ExitCode {
         },
         Command::Report(command) => match cli.book.as_deref() {
             Some(number) => report::run(command, &cli.db, number),
+            None => return report_usage(clap::Error::new(ErrorKind::MissingRequiredArgument)),
+        },
+        Command::Fx(command) => match cli.book.as_deref() {
+            Some(number) => fx::run(command, &cli.db, number),
             None => return report_usage(clap::Error::new(ErrorKind::MissingRequiredArgument)),
         },
         Command::Cash(command) => match cli.book.as_deref() {

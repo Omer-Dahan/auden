@@ -91,9 +91,9 @@ pub enum RateError {
     #[error("שער לא תקין: {0} (מספר חיובי, עד שש ספרות אחרי הנקודה)")]
     Invalid(String),
     #[error("לא נקלט שער {code} לתאריך {}", .date.format("%d/%m/%Y"))]
-    Missing { code: &'static str, date: NaiveDate },
+    Missing { code: String, date: NaiveDate },
     #[error("כבר נקלט שער {code} לתאריך {}", .date.format("%d/%m/%Y"))]
-    Duplicate { code: &'static str, date: NaiveDate },
+    Duplicate { code: String, date: NaiveDate },
 }
 
 /// Looks a code up in [`CURRENCIES`], in either letter case.
@@ -118,6 +118,23 @@ impl Rate {
 
     pub fn millionths(self) -> i64 {
         self.0
+    }
+}
+
+impl Rate {
+    /// An amount of the foreign currency, in hundredths, as agorot. Halves round up.
+    pub fn to_agorot(self, amount: i64) -> Result<i64, AmountError> {
+        let agorot = (i128::from(amount) * i128::from(self.0) + 500_000).div_euclid(1_000_000);
+        i64::try_from(agorot).map_err(|_| AmountError(format_agorot(amount)))
+    }
+}
+
+/// Shekels with at least two decimals, for example `3.72` or `0.024567`.
+impl std::fmt::Display for Rate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let fraction = format!("{:06}", self.0 % 1_000_000);
+        let trimmed = fraction.trim_end_matches('0');
+        write!(f, "{}.{trimmed:0<2}", self.0 / 1_000_000)
     }
 }
 

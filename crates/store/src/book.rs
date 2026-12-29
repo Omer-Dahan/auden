@@ -88,6 +88,10 @@ pub(crate) const MIGRATIONS: Migrations = &[
         37,
         include_str!("../migrations/book/0037_settings_lists.sql"),
     ),
+    (
+        38,
+        include_str!("../migrations/book/0038_currency_codes.sql"),
+    ),
 ];
 
 /// An open, fully migrated book of one business.
