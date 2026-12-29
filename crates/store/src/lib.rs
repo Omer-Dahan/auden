@@ -18,6 +18,7 @@ mod doc_admin;
 mod document;
 mod document_type;
 mod edit;
+mod exchange_rate;
 mod expense;
 mod export;
 mod item;
@@ -52,6 +53,7 @@ use auden_core::document::DocumentError;
 use auden_core::expense::ExpenseError;
 use auden_core::item::ItemError;
 use auden_core::journal::JournalError;
+use auden_core::money::RateError;
 use auden_core::opening::OpeningError;
 use auden_core::project::ProjectError;
 use auden_core::receipt::ReceiptError;
@@ -140,6 +142,8 @@ pub enum StoreError {
     DuplicateAccount(u32),
     #[error("לא נמצא חשבון עם הקוד {0}")]
     AccountNotFound(u32),
+    #[error(transparent)]
+    Rate(#[from] RateError),
     #[error(transparent)]
     Item(#[from] ItemError),
     #[error("כבר קיים פריט מספר {0}")]
