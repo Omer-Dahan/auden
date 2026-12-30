@@ -310,6 +310,7 @@ impl BookDb {
                 reason.trim(),
             ],
         )?;
+        receipt::open_cancellation_report(&tx, number)?;
         tx.commit()?;
         Ok(())
     }

@@ -115,7 +115,7 @@ pub use print::{PrintFiles, PrintSource};
 pub use purchase::{ImportDeclaration, Purchase, PurchaseKind, SelfInvoice};
 pub use receipt::{
     Allocation, DonationContent, DonationError, DonationRecord, DonorIdentity,
-    FIRST_DONATION_NUMBER, OpenDocument, PaymentAccounts, Receipt,
+    FIRST_DONATION_NUMBER, OpenDocument, PaymentAccounts, PendingReport, Receipt,
 };
 pub use register::{CodeList, Donor, RegisterCode};
 pub use retainer::{RetainerCard, RetainerCharge};

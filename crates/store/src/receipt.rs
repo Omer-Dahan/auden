@@ -50,6 +50,12 @@ pub enum DonationError {
     ReservedNumber(u32),
     #[error("ההעתקה מפצלת את התרומה לכמה קבלות, יש להפיק אותן כתרומה חדשה")]
     SplitCopy,
+    #[error("קבלה {0} אינה ממתינה למספר דיווח")]
+    NotAwaitingReport(u32),
+    #[error("חובה להזין מספר דיווח")]
+    EmptyReportNumber,
+    #[error("מספר הדיווח {0} כבר רשום")]
+    ReportNumberTaken(String),
 }
 
 /// How the donor is identified on the receipt.
@@ -103,6 +109,17 @@ pub struct DonationRecord {
     pub approved: bool,
     pub purpose: String,
     pub restored: bool,
+}
+
+/// A donation receipt, or the cancellation document of one, that waits for a report number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingReport {
+    pub receipt_number: u32,
+    /// The date of the receipt, or of its cancellation.
+    pub date: NaiveDate,
+    pub total: i64,
+    /// For a cancellation document, the report number of the receipt it cancels.
+    pub cancels: Option<String>,
 }
 
 /// The tax year a payment of a donation belongs to: that of the day it was received, or the
@@ -356,6 +373,68 @@ impl BookDb {
             )
             .optional()?;
         Ok(record)
+    }
+
+    /// Records the report number of the document of this receipt that waits for one: its
+    /// cancellation document if there is one, and the receipt itself otherwise.
+    pub fn set_report_number(&self, receipt: u32, report_number: &str) -> Result<(), StoreError> {
+        let report_number = report_number.trim();
+        if report_number.is_empty() {
+            return Err(DonationError::EmptyReportNumber.into());
+        }
+        let tx = self.write()?;
+        let pending = self
+            .awaiting_report()?
+            .into_iter()
+            .find(|pending| pending.receipt_number == receipt)
+            .ok_or(DonationError::NotAwaitingReport(receipt))?;
+        let taken: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM donation_report WHERE report_number = ?1)",
+            [report_number],
+            |row| row.get(0),
+        )?;
+        if taken {
+            return Err(DonationError::ReportNumberTaken(report_number.to_owned()).into());
+        }
+        let cancellation = pending.cancels.is_some();
+        tx.execute(
+            "INSERT INTO donation_report (receipt_number, cancellation, original_number, \
+             report_number) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (receipt_number, cancellation) \
+             DO UPDATE SET report_number = excluded.report_number",
+            params![receipt, cancellation, pending.cancels, report_number],
+        )?;
+        let subject = format!("{receipt}: {report_number}");
+        self.audit(&tx, "donation-report", &subject)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The section 46 receipts and cancellation documents without a report number, by receipt
+    /// number. A receipt cancelled before it was reported has nothing to report.
+    pub fn awaiting_report(&self) -> Result<Vec<PendingReport>, StoreError> {
+        let mut statement = self.connection().prepare(
+            "SELECT r.number, r.date, r.total, NULL FROM receipt r \
+             JOIN receipt_donation d ON d.receipt_number = r.number WHERE d.approved = 1 \
+             AND r.number NOT IN (SELECT receipt_number FROM receipt_cancellation) \
+             AND r.number NOT IN (SELECT receipt_number FROM donation_report) \
+             UNION ALL \
+             SELECT r.number, x.date, r.total, p.original_number FROM donation_report p \
+             JOIN receipt r ON r.number = p.receipt_number \
+             JOIN receipt_cancellation x ON x.receipt_number = p.receipt_number \
+             WHERE p.cancellation = 1 AND p.report_number IS NULL \
+             ORDER BY 1",
+        )?;
+        let pending = statement
+            .query_map([], |row| {
+                Ok(PendingReport {
+                    receipt_number: row.get(0)?,
+                    date: date_at(row, 1)?,
+                    total: row.get(2)?,
+                    cancels: row.get(3)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(pending)
     }
 
     /// A copy of a donation receipt, issued as a new donation of the same type.
@@ -831,6 +910,17 @@ pub(crate) fn read_withheld(conn: &Connection, number: u32) -> Result<i64, Store
         |row| row.get(0),
     )?;
     Ok(withheld)
+}
+
+/// Opens the cancellation document of a receipt that was reported; others get none.
+pub(crate) fn open_cancellation_report(conn: &Connection, number: u32) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT INTO donation_report (receipt_number, cancellation, original_number) \
+         SELECT receipt_number, 1, report_number FROM donation_report \
+         WHERE receipt_number = ?1 AND cancellation = 0",
+        [number],
+    )?;
+    Ok(())
 }
 
 pub(crate) fn is_donation(conn: &Connection, number: u32) -> Result<bool, StoreError> {

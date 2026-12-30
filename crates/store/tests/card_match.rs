@@ -345,6 +345,7 @@ fn a_book_of_the_previous_version_upgrades() {
              DROP TABLE card_match_line; \
              DROP TABLE card_match; \
              DROP TABLE card_match_audit; \
+             DROP TABLE donation_report; \
              DROP TABLE receipt_donation; \
              ALTER TABLE book_settings DROP COLUMN institution_kind; \
              ALTER TABLE book_settings DROP COLUMN institution_tax_file; \
@@ -360,6 +361,6 @@ fn a_book_of_the_previous_version_upgrades() {
     let db = BusinessDb::open(dir.path().join("auden.db")).unwrap();
     let book = db.open_book(&number()).unwrap();
 
-    assert_eq!(book.schema_version().unwrap(), 50);
+    assert_eq!(book.schema_version().unwrap(), 51);
     book.match_card_lines(&[invoice, payment], "omer").unwrap();
 }
