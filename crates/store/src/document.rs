@@ -7,6 +7,7 @@ use auden_core::document::{
     DocumentContent, DocumentError, DocumentKind, DocumentLine, DocumentTotals, check_return,
     posting,
 };
+use auden_core::import::History;
 use auden_core::journal::{EntryStatus, JournalEntry, JournalError, parse_date};
 use auden_core::money::format_agorot;
 use auden_core::search::TextFilter;
@@ -16,7 +17,7 @@ use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use std::ops::RangeInclusive;
 
-use crate::{AdminError, BookDb, StoreError, document_type, journal, project};
+use crate::{AdminError, BookDb, StoreError, customer, document_type, edit, journal, project};
 
 const SELECT: &str = "SELECT id, kind, number, date, customer, \
                       COALESCE((SELECT note FROM document_note WHERE document_id = document.id \
@@ -30,7 +31,8 @@ const SELECT: &str = "SELECT id, kind, number, date, customer, \
                        AND t.kind <> 'return'), \
                       (SELECT number FROM document t WHERE t.source_id = document.id \
                        AND t.kind <> 'return'), \
-                      (SELECT date FROM document_cancellation WHERE document_id = document.id) \
+                      (SELECT date FROM document_cancellation WHERE document_id = document.id), \
+                      EXISTS (SELECT 1 FROM historical_document WHERE document_id = document.id) \
                       FROM document";
 
 /// The VAT rate and the accounts that issued documents are posted to.
@@ -70,6 +72,8 @@ pub struct Document {
     pub converted_to: Option<(DocumentKind, u32)>,
     /// The date it was cancelled on, if it was.
     pub cancelled_on: Option<NaiveDate>,
+    /// Imported with its journal entry, so that issuing it posted nothing.
+    pub historical: bool,
     pub content: DocumentContent,
 }
 
@@ -670,6 +674,60 @@ impl BookDb {
         Ok(id)
     }
 
+    /// Stores a document another program issued, linked to its journal entry, which the book
+    /// already has. Number, amounts and VAT rate are the source's and nothing is posted.
+    pub(crate) fn insert_historical(
+        &self,
+        conn: &Connection,
+        content: &DocumentContent,
+        number: u32,
+        history: &History,
+        total: i64,
+    ) -> Result<i64, StoreError> {
+        if !content.kind.posts_to_journal() {
+            return Err(DocumentError::HistoryNotPosting(content.kind.label()).into());
+        }
+        // For the checks on the card and the items; its totals are at today's rate.
+        self.check(content)?;
+        DocumentContent::check_rate(history.vat_rate)?;
+        let subtotal = content.totals(0)?.subtotal;
+        if history.vat < 0 || subtotal.checked_add(history.vat) != Some(total) {
+            return Err(StoreError::TotalMismatch {
+                file: format_agorot(total),
+                book: format_agorot(subtotal.saturating_add(history.vat)),
+            });
+        }
+        let reference = history.reference.trim();
+        let entry: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM journal_entry \
+                 WHERE reference = ?1 AND number = ?2 AND status = ?3",
+                params![reference, history.number, EntryStatus::Open.code()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        // An entry the book generated already has its own record, which reports count.
+        let entry = entry
+            .filter(|_| !edit::is_generated(reference))
+            .ok_or_else(|| StoreError::EntryNotFound {
+                reference: reference.to_owned(),
+                number: history.number,
+            })?;
+        let id = self.insert_draft(conn, content)?;
+        conn.execute(
+            "INSERT INTO historical_document (document_id, entry_id) VALUES (?1, ?2)",
+            params![id, entry],
+        )?;
+        let number = take_number(conn, content.kind, Some(number))?;
+        // Line costs stay empty: today's item cost says nothing about an old sale.
+        conn.execute(
+            "UPDATE document SET number = ?1, vat_rate = ?2, subtotal = ?3, vat = ?4, \
+             total = ?5, posted = 1 WHERE id = ?6",
+            params![number, history.vat_rate, subtotal, history.vat, total, id],
+        )?;
+        Ok(id)
+    }
+
     pub(crate) fn issue(
         &self,
         conn: &Connection,
@@ -810,8 +868,8 @@ fn record(
     outside_vat: bool,
 ) -> Result<(), StoreError> {
     let settings = read_settings(conn)?;
-    let receivable = settings
-        .receivable_account
+    let receivable = customer::read_account(conn, content.customer)?
+        .or(settings.receivable_account)
         .ok_or(DocumentError::MissingSetting("חשבון לקוחות"))?;
     let income = content
         .lines
@@ -1001,6 +1059,7 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<Document> {
             .map(|text| parse_date(&text))
             .transpose()
             .map_err(|err| conversion(17, err.into()))?,
+        historical: row.get(18)?,
         source: linked(13)?,
         converted_to: linked(15)?,
         id: row.get(0)?,

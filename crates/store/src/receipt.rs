@@ -12,7 +12,7 @@ use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::document::{self, Document};
-use crate::{AdminError, BookDb, Posted, StoreError, journal, register, withholding};
+use crate::{AdminError, BookDb, Posted, StoreError, customer, journal, register, withholding};
 
 /// The receipt counter shares the table of the document counters.
 const COUNTER: &str = "receipt";
@@ -98,9 +98,9 @@ impl BookDb {
         if receipt.cancelled_on.is_some() {
             return Err(AdminError::ReceiptCancelled(number).into());
         }
-        let settings = self.settings()?;
-        let receivable = settings
-            .receivable_account
+        let own = customer::read_account(self.connection(), receipt.content.customer)?;
+        let receivable = own
+            .or(self.settings()?.receivable_account)
             .ok_or(DocumentError::MissingSetting("חשבון לקוחות"))?;
         let entry = receipt_entry(self.connection(), number, &receipt.content, receivable)?;
         self.post_generated(&entry)
@@ -196,7 +196,11 @@ impl BookDb {
             self.allocate(tx, number, allocation)?;
         }
         // Without a receivable account the book has no journal side for its customers.
-        if let Some(receivable) = document::read_settings(tx)?.receivable_account {
+        let receivable = match customer::read_account(tx, content.customer)? {
+            Some(own) => Some(own),
+            None => document::read_settings(tx)?.receivable_account,
+        };
+        if let Some(receivable) = receivable {
             let entry = receipt_entry(tx, number, content, receivable)?;
             entry.validate()?;
             document::require_free(tx, &entry)?;

@@ -29,6 +29,8 @@ pub enum DocumentError {
     UnknownKind(String),
     #[error("תעודת החזרה חייבת להפנות לתעודת משלוח")]
     ReturnWithoutDelivery,
+    #[error("{0} אינו נרשם ביומן, ולכן אין לו פקודה היסטורית")]
+    HistoryNotPosting(&'static str),
     #[error("רק תעודת החזרה מפנה לתעודת משלוח, לא {0}")]
     NotAReturn(&'static str),
     #[error("תאריך המסמך לא יכול להיות מוקדם מתאריך מסמך המקור")]

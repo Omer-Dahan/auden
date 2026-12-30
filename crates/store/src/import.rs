@@ -342,6 +342,18 @@ impl Apply<'_> {
             }
             Ok(Outcome::Created(Some(book.add_customer(row)?)))
         })?;
+        self.section(
+            Section::CustomerAccount,
+            &batch.customer_accounts,
+            |apply, row| {
+                let card = apply.card(&row.customer)?;
+                if book.customer_account(card)?.is_some() {
+                    return duplicate(format!("לכרטיס {card} כבר הוגדר חשבון בכרטסת"));
+                }
+                book.set_customer_account(card, Some(row.account))?;
+                Ok(Outcome::Created(None))
+            },
+        )?;
         self.section(Section::Item, &batch.items, |_, row| {
             if exists(conn, "item", "number = ?1", [row.number])? {
                 return duplicate(format!("כבר קיים פריט מספר {}", row.number));
@@ -396,6 +408,10 @@ impl Apply<'_> {
                 return duplicate(format!("כבר קיים {} מספר {}", row.kind.label(), row.number));
             }
             let content = row.to_content(apply.card(&row.customer)?);
+            if let Some(history) = &row.history {
+                let id = book.insert_historical(conn, &content, row.number, history, row.total)?;
+                return Ok(Outcome::Created(Some(id)));
+            }
             let id = book.insert_draft(conn, &content)?;
             let issued = book.issue_numbered(conn, id, Pricing::BookRate, Some(row.number))?;
             if issued.totals.total != row.total {

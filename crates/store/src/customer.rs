@@ -1,10 +1,11 @@
 //! Repository for the customer and supplier cards of a book.
 
-use auden_core::customer::{Customer, CustomerError, WithholdingRate};
+use auden_core::customer::{CardKind, Customer, CustomerError, TaxId, WithholdingRate};
+use auden_core::document::DocumentError;
 use rusqlite::types::Type;
-use rusqlite::{ErrorCode, OptionalExtension, Row, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, params};
 
-use crate::{BookDb, StoreError};
+use crate::{BookDb, StoreError, journal};
 
 const SELECT: &str = "SELECT id, name, kind, tax_id, address, city, contact, phone, email, \
                       payment_days, withholding, active FROM customer";
@@ -71,6 +72,33 @@ impl BookDb {
             .ok_or(StoreError::CustomerNotFound(id))
     }
 
+    /// Gives a customer a ledger account of their own, or with `None` returns them to the
+    /// book's receivable account. Entries already posted stay where they are.
+    pub fn set_customer_account(&self, id: i64, account: Option<u32>) -> Result<(), StoreError> {
+        if self.find_customer(id)?.customer.kind == CardKind::Supplier {
+            return Err(DocumentError::NotACustomer(id).into());
+        }
+        match account {
+            Some(code) => {
+                journal::require_account(self.connection(), code)?;
+                self.connection().execute(
+                    "INSERT INTO customer_account (customer, account) VALUES (?1, ?2) \
+                     ON CONFLICT (customer) DO UPDATE SET account = ?2",
+                    params![id, code],
+                )?;
+            }
+            None => {
+                self.connection()
+                    .execute("DELETE FROM customer_account WHERE customer = ?1", [id])?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn customer_account(&self, id: i64) -> Result<Option<u32>, StoreError> {
+        read_account(self.connection(), id)
+    }
+
     /// Removes a card that no document or receipt refers to.
     pub fn delete_customer(&self, id: i64) -> Result<(), StoreError> {
         match self
@@ -89,10 +117,21 @@ impl BookDb {
     }
 }
 
+pub(crate) fn read_account(conn: &Connection, id: i64) -> Result<Option<u32>, StoreError> {
+    let account = conn
+        .query_row(
+            "SELECT account FROM customer_account WHERE customer = ?1",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(account)
+}
+
 fn from_row(row: &Row<'_>) -> rusqlite::Result<CustomerCard> {
     let tax_id = row
         .get::<_, Option<String>>(3)?
-        .map(|value| value.parse())
+        .map(|value| TaxId::from_source(&value))
         .transpose()
         .map_err(|err| conversion(3, Type::Text, err))?;
     let withholding = WithholdingRate::from_hundredths(row.get(10)?)

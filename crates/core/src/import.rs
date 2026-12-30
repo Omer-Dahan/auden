@@ -53,6 +53,28 @@ pub struct ImportDocument {
     pub lines: Vec<DocumentLine>,
     /// The total with VAT the source recorded, in agorot.
     pub total: i64,
+    /// Set for a document whose journal entry is imported too: it is stored as the source
+    /// issued it and posts nothing. Without it, issuing posts an entry at the book's rate.
+    pub history: Option<History>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct History {
+    /// Reference and number of the journal entry that recorded the document.
+    pub reference: String,
+    pub number: u32,
+    /// In basis points.
+    pub vat_rate: u32,
+    /// In agorot.
+    pub vat: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportCustomerAccount {
+    /// Source key of the customer card.
+    pub customer: String,
+    /// The ledger account of this customer.
+    pub account: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,6 +113,7 @@ pub struct ImportBatch {
     pub projects: Vec<Row<Project>>,
     /// Customer and supplier cards.
     pub customers: Vec<Row<Customer>>,
+    pub customer_accounts: Vec<Row<ImportCustomerAccount>>,
     pub items: Vec<Row<Item>>,
     pub bank_accounts: Vec<Row<ImportBankAccount>>,
     pub openings: Vec<Row<ImportOpening>>,
@@ -106,6 +129,7 @@ pub enum Section {
     Account,
     Project,
     Customer,
+    CustomerAccount,
     Item,
     BankAccount,
     Opening,
@@ -122,6 +146,7 @@ impl Section {
             Self::Account => "account",
             Self::Project => "project",
             Self::Customer => "customer",
+            Self::CustomerAccount => "customer_account",
             Self::Item => "item",
             Self::BankAccount => "bank_account",
             Self::Opening => "opening",
@@ -140,6 +165,8 @@ pub enum Severity {
     Difference,
     /// The book already has a record that looks like this row, so it is not added.
     Duplicate,
+    /// The row is stored as it is, and the user should look at it.
+    Warning,
 }
 
 impl Severity {
@@ -148,6 +175,7 @@ impl Severity {
             Self::Blocking => "blocking",
             Self::Difference => "difference",
             Self::Duplicate => "duplicate",
+            Self::Warning => "warning",
         }
     }
 }
@@ -211,6 +239,12 @@ impl Content for Customer {
     }
 }
 
+impl Content for ImportCustomerAccount {
+    fn content(&self) -> String {
+        canonical((&self.customer, self.account))
+    }
+}
+
 impl Content for Item {
     fn content(&self) -> String {
         canonical((
@@ -259,7 +293,7 @@ impl Content for JournalEntry {
 
 impl Content for ImportDocument {
     fn content(&self) -> String {
-        canonical((
+        let posted = canonical((
             self.kind,
             self.number,
             self.date,
@@ -268,7 +302,12 @@ impl Content for ImportDocument {
             self.notes.trim(),
             &self.lines,
             self.total,
-        ))
+        ));
+        // Appended only when set, so that rows imported before it existed still compare equal.
+        match &self.history {
+            Some(history) => posted + &canonical(history),
+            None => posted,
+        }
     }
 }
 
@@ -335,6 +374,24 @@ impl ImportBatch {
             }
             Ok(())
         });
+        check(
+            &mut issues,
+            Section::CustomerAccount,
+            &self.customer_accounts,
+            |_| Ok(()),
+        );
+        for row in &self.customers {
+            if let Some(id) = &row.value.tax_id
+                && !id.has_valid_check_digit()
+            {
+                issues.push(Issue {
+                    section: Section::Customer,
+                    key: row.key.clone(),
+                    severity: Severity::Warning,
+                    message: CustomerError::TaxIdCheckDigit(id.as_str().to_owned()).to_string(),
+                });
+            }
+        }
         check(&mut issues, Section::Item, &self.items, |row| {
             row.validate().map_err(|err| err.to_string())
         });

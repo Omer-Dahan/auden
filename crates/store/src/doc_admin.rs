@@ -24,6 +24,8 @@ pub enum AdminError {
     EmptyUser,
     #[error("המסמך מבוטל")]
     Cancelled,
+    #[error("אי אפשר לבטל מסמך היסטורי שיובא. אפשר לבטל את ריצת הייבוא כולה")]
+    Historical,
     #[error("תאריך הביטול לא יכול להיות מוקדם מתאריך המסמך")]
     BeforeDocument,
     #[error("למסמך יש חשבונית זיכוי, אי אפשר לבטל אותו")]
@@ -211,6 +213,10 @@ impl BookDb {
         let document = self.find_document(kind, number)?;
         if document.cancelled_on.is_some() {
             return Err(AdminError::Cancelled.into());
+        }
+        // Its entry came from the source and is not one this can safely reverse.
+        if document.historical {
+            return Err(AdminError::Historical.into());
         }
         if date < document.content.date {
             return Err(AdminError::BeforeDocument.into());

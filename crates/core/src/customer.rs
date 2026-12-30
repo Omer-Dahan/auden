@@ -64,7 +64,8 @@ impl FromStr for CardKind {
     }
 }
 
-/// A ת"ז or ח.פ with a correct check digit, always held as 9 digits.
+/// A ת"ז or ח.פ. A typed one has a correct check digit and is held as 9 digits; one imported
+/// with a wrong digit is kept as its source wrote it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaxId(String);
 
@@ -72,21 +73,36 @@ impl TaxId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Reads a number recorded by another program or already stored. Only the length and the
+    /// digits are demanded; see [`Self::has_valid_check_digit`].
+    pub fn from_source(input: &str) -> Result<Self, CustomerError> {
+        let input = input.trim();
+        if !matches!(input.len(), 8 | 9) || !input.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(CustomerError::TaxIdLength);
+        }
+        let padded = format!("{input:0>9}");
+        Ok(Self(if has_valid_check_digit(&padded) {
+            padded
+        } else {
+            input.to_owned()
+        }))
+    }
+
+    pub fn has_valid_check_digit(&self) -> bool {
+        has_valid_check_digit(&format!("{:0>9}", self.0))
+    }
 }
 
 impl FromStr for TaxId {
     type Err = CustomerError;
 
     fn from_str(input: &str) -> Result<Self, Self::Err> {
-        let input = input.trim();
-        if !matches!(input.len(), 8 | 9) || !input.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(CustomerError::TaxIdLength);
+        let id = Self::from_source(input)?;
+        if !id.has_valid_check_digit() {
+            return Err(CustomerError::TaxIdCheckDigit(id.0));
         }
-        let padded = format!("{input:0>9}");
-        if !has_valid_check_digit(&padded) {
-            return Err(CustomerError::TaxIdCheckDigit(input.to_owned()));
-        }
-        Ok(Self(padded))
+        Ok(id)
     }
 }
 
