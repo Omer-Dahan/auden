@@ -13,6 +13,7 @@ auden-core = { path = "../core" }
 auden-import = { path = "../import" }
 auden-store = { path = "../store" }
 tempfile.workspace = true
+unicode-bidi.workspace = true
 
 [build-dependencies]
 embed-resource = "3.0"

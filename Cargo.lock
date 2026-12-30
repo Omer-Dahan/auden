@@ -592,6 +592,7 @@ dependencies = [
  "gpui_platform",
  "image",
  "tempfile",
+ "unicode-bidi",
 ]
 
 [[package]]

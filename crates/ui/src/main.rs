@@ -6,7 +6,8 @@
 //! `AUDEN_SIZE=<w>x<h>` sizes the window and `AUDEN_DIALOG=add|invalid` opens the add dialog of
 //! the launcher or the customers page, and `detail` the first customer card or the newest tax invoice.
 //! On the launcher `menu|edit|delete` opens the first card's menu, edit dialog or deletion question.
-//! On journal `detail` opens the newest entry of a document.
+//! On journal `detail` opens the newest entry of a document, and `picker|picker-search` the
+//! account picker.
 //! On documents `new|new-filled|new-issued` opens the invoice form, fills it, and saves it.
 //! On receipts `new|new-filled|new-saved` does the same with the receipt form.
 //! On expenses `new|new-filled|new-saved` opens the invoice form, fills it, and saves it.

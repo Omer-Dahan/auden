@@ -13,10 +13,10 @@ use auden_store::{
     BookDb, BusinessDb, EntryDetail, EntryLock, FoundEntry, JournalFilter, SourceKind, StoreError,
 };
 use chrono::{Datelike, NaiveDate};
-use gpui::{AnyElement, Context, Div, Entity, EventEmitter, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, Entity, EventEmitter, Window, div, prelude::*, px};
 
 use crate::documents::{day, ils, parse_day};
-use crate::field::Field;
+use crate::field::{AccountPicker, Field, Picked};
 use crate::kit::{self, Icon, Tone, Variant, ltr, t};
 use crate::theme as th;
 
@@ -125,6 +125,7 @@ pub struct Journal {
     text: Entity<Field>,
     amount: Entity<Field>,
     account: Option<u32>,
+    picker: Entity<AccountPicker>,
     /// 0 is every source, then `SourceKind::ALL` in order.
     source: usize,
     /// 0 is every status, then draft and open.
@@ -149,6 +150,13 @@ fn new_field(latin: bool, cx: &mut Context<Journal>) -> Entity<Field> {
 
 impl Journal {
     pub fn new(db: PathBuf, book: Option<String>, cx: &mut Context<Self>) -> Self {
+        let picker = cx.new(|cx| AccountPicker::new("כל החשבונות", cx));
+        cx.subscribe(&picker, |this, _, &Picked(code), cx| {
+            this.account = code;
+            this.reload(cx);
+            cx.notify();
+        })
+        .detach();
         let mut this = Journal {
             db,
             book,
@@ -158,6 +166,7 @@ impl Journal {
             text: new_field(false, cx),
             amount: new_field(true, cx),
             account: None,
+            picker,
             source: 0,
             status: 0,
             shown: None,
@@ -226,6 +235,10 @@ impl Journal {
     fn reload(&mut self, cx: &mut Context<Self>) {
         let wanted = self.wanted(cx);
         self.loaded = self.read(wanted).map_err(|e| e.to_string());
+        let accounts = self.loaded.as_ref().map(|l| l.accounts.clone());
+        let (accounts, account) = (accounts.unwrap_or_default(), self.account);
+        self.picker
+            .update(cx, |picker, cx| picker.show(accounts, account, cx));
     }
 
     /// Back to the list, read again.
@@ -287,6 +300,16 @@ impl Journal {
         }
     }
 
+    /// `AUDEN_DIALOG=picker|picker-search`: the account picker open, for screenshots.
+    pub fn show_picker(&mut self, search: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.picker.update(cx, |picker, cx| {
+            picker.open(window, cx);
+            if search {
+                picker.type_search("בנק", cx);
+            }
+        });
+    }
+
     /// The list and an entry keep their own scroll positions.
     pub fn scroll_id(&self) -> &'static str {
         match self.shown {
@@ -322,7 +345,7 @@ impl Journal {
         }
     }
 
-    fn filters(&self, loaded: &Loaded, cx: &mut Context<Self>) -> Div {
+    fn filters(&self, cx: &mut Context<Self>) -> Div {
         let view = cx.entity();
         let combo = |id: &'static str,
                      labels: Vec<gpui::SharedString>,
@@ -351,26 +374,6 @@ impl Journal {
         let amount_error =
             (!typed.is_empty() && parse_agorot(typed).is_err()).then(|| "סכום לא תקין".to_owned());
 
-        let mut accounts = vec![t("כל החשבונות")];
-        accounts.extend(loaded.accounts.iter().map(|a| t(&loaded.account(a.0))));
-        let picked = self
-            .account
-            .and_then(|code| loaded.accounts.iter().position(|a| a.0 == code))
-            .map_or(0, |i| i + 1);
-        let codes: Vec<u32> = loaded.accounts.iter().map(|a| a.0).collect();
-        let account_view = view.clone();
-        let account = kit::combo(
-            "journal-account",
-            kit::choices(accounts),
-            picked,
-            move |i, _, cx| {
-                account_view.update(cx, |this, cx| {
-                    this.account = i.checked_sub(1).map(|i| codes[i]);
-                    this.reload(cx);
-                    cx.notify();
-                })
-            },
-        );
         let mut sources = vec![t("כל המקורות")];
         sources.extend(SourceKind::ALL.map(|k| t(k.label())));
         let mut statuses = vec![t("כל המצבים")];
@@ -382,7 +385,7 @@ impl Journal {
             .child(input("אסמכתא או תיאור", 200., None, &self.text))
             .child(input("סכום", 120., amount_error, &self.amount));
         let second = kit::filter_bar()
-            .child(kit::labelled("חשבון", div().child(account)))
+            .child(kit::labelled("חשבון", div().child(self.picker.clone())))
             .child(kit::labelled(
                 "מקור",
                 combo("journal-source", sources, self.source, |this, i| {
@@ -395,11 +398,18 @@ impl Journal {
                     this.status = i
                 }),
             ));
-        kit::card().child(first).child(second)
+        let picker = self.picker.clone();
+        let keys = div().w_full().on_key_down(move |event, window, cx| {
+            if event.keystroke.key == "f11" {
+                picker.update(cx, |picker, cx| picker.open(window, cx));
+                cx.stop_propagation();
+            }
+        });
+        keys.child(kit::card().child(first).child(second))
     }
 
     fn list(&self, loaded: &Loaded, cx: &mut Context<Self>) -> Div {
-        let filters = self.filters(loaded, cx);
+        let filters = self.filters(cx);
         let found = if loaded.found.is_empty() {
             let clear = kit::clear_filter("journal-clear")
                 .on_click(cx.listener(|this, _, _, cx| this.clear(cx)));

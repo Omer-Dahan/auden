@@ -256,6 +256,10 @@ impl Shell {
         if !in_launcher && page == Page::Journal && dialog == "detail" {
             journal.update(cx, |view, cx| view.show_first(cx));
         }
+        if !in_launcher && page == Page::Journal && dialog.starts_with("picker") {
+            let search = dialog == "picker-search";
+            journal.update(cx, |view, cx| view.show_picker(search, window, cx));
+        }
         if !in_launcher && page == Page::Documents {
             documents.update(cx, |view, cx| match dialog {
                 "detail" => view.show_first(cx),
