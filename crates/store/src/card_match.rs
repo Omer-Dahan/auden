@@ -4,14 +4,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use auden_core::account::Side;
-use auden_core::card_match::{CardLine, LineId, MatchGroup, card_state, check_group};
+use auden_core::card_match::{
+    CardLine, LineId, MatchGroup, card_state, check_group, propose_pairs,
+};
+use auden_core::document::DocumentKind;
 use auden_core::journal::{JournalError, parse_date};
 use auden_core::report::{Period, balance_side};
 use chrono::NaiveDate;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::receipt::conversion;
-use crate::{BookDb, Cell, ReportPeriod, ReportTable, StoreError};
+use crate::receipt::{self, conversion};
+use crate::{BookDb, Cell, PurchaseKind, ReportPeriod, ReportTable, StoreError, cheque};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardMatchAuditRow {
@@ -55,23 +58,37 @@ impl BookDb {
         check_group(&found, &matched)?;
 
         // A group that passed the check has lines, all of one account.
-        let account = found[0].account;
-        let at = chrono::Local::now().to_rfc3339();
-        tx.execute(
-            "INSERT INTO card_match (account, source, matched_at, matched_by) \
-             VALUES (?1, 'manual', ?2, ?3)",
-            params![account, at, user],
-        )?;
-        let id = tx.last_insert_rowid();
-        for line in lines {
-            tx.execute(
-                "INSERT INTO card_match_line (entry_id, line_no, match_id) VALUES (?1, ?2, ?3)",
-                params![line.entry, line.line, id],
-            )?;
-        }
-        audit(&tx, &at, user, "match", id, account, lines, "")?;
+        let id = insert_match(&tx, "manual", found[0].account, lines, user)?;
         tx.commit()?;
         Ok(id)
+    }
+
+    /// The matches [`Self::auto_match_card`] would make, as debit and credit. Writes nothing.
+    pub fn propose_card_matches(
+        &self,
+        account: u32,
+        window: u32,
+    ) -> Result<Vec<[LineId; 2]>, StoreError> {
+        let tx = self.connection().unchecked_transaction()?;
+        proposals(&tx, &self.card_lines(account)?, account, window)
+    }
+
+    /// Makes the proposed matches, all of them or none, and returns their numbers and lines.
+    pub fn auto_match_card(
+        &self,
+        account: u32,
+        window: u32,
+        user: &str,
+    ) -> Result<Vec<(i64, [LineId; 2])>, StoreError> {
+        let user = checked_user(user)?;
+        let tx = self.write()?;
+        let pairs = proposals(&tx, &self.card_lines(account)?, account, window)?;
+        let mut made = Vec::with_capacity(pairs.len());
+        for pair in pairs {
+            made.push((insert_match(&tx, "auto", account, &pair, user)?, pair));
+        }
+        tx.commit()?;
+        Ok(made)
     }
 
     /// Removes a match, leaving its lines unmatched and an audit row behind. A reason is
@@ -283,6 +300,110 @@ fn groups(conn: &Connection, account: Option<u32>) -> Result<Vec<MatchGroup>, St
         .into_iter()
         .map(|(id, lines)| MatchGroup { id, lines })
         .collect())
+}
+
+fn insert_match(
+    conn: &Connection,
+    source: &str,
+    account: u32,
+    lines: &[LineId],
+    user: &str,
+) -> Result<i64, StoreError> {
+    let at = chrono::Local::now().to_rfc3339();
+    conn.execute(
+        "INSERT INTO card_match (account, source, matched_at, matched_by) \
+         VALUES (?1, ?2, ?3, ?4)",
+        params![account, source, at, user],
+    )?;
+    let id = conn.last_insert_rowid();
+    for line in lines {
+        conn.execute(
+            "INSERT INTO card_match_line (entry_id, line_no, match_id) VALUES (?1, ?2, ?3)",
+            params![line.entry, line.line, id],
+        )?;
+    }
+    audit(conn, &at, user, "match", id, account, lines, "")?;
+    Ok(id)
+}
+
+fn proposals(
+    conn: &Connection,
+    lines: &[CardLine],
+    account: u32,
+    window: u32,
+) -> Result<Vec<[LineId; 2]>, StoreError> {
+    let matched: BTreeSet<LineId> = groups(conn, Some(account))?
+        .into_iter()
+        .flat_map(|group| group.lines)
+        .collect();
+    let mut customers = BTreeMap::new();
+    for line in lines {
+        if let Some(customer) = entry_customer(conn, line.id.entry)? {
+            customers.insert(line.id, customer);
+        }
+    }
+    Ok(propose_pairs(lines, &matched, &customers, window))
+}
+
+/// The customer or supplier of the record that produced the entry, or the record it cancels.
+/// Manual entries and deposits have none.
+fn entry_customer(conn: &Connection, entry: i64) -> Result<Option<i64>, StoreError> {
+    let historical = conn
+        .query_row(
+            "SELECT d.customer FROM historical_document h \
+             JOIN document d ON d.id = h.document_id WHERE h.entry_id = ?1",
+            [entry],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if historical.is_some() {
+        return Ok(historical);
+    }
+    let (reference, number): (String, u32) = conn.query_row(
+        "SELECT reference, number FROM journal_entry WHERE id = ?1",
+        [entry],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let reference = reference.strip_prefix("ביטול ").unwrap_or(&reference);
+    let purchase = [PurchaseKind::SelfInvoice, PurchaseKind::ImportDeclaration]
+        .into_iter()
+        .find(|kind| kind.label() == reference);
+    let (query, kind) = if reference == receipt::REFERENCE {
+        ("SELECT customer FROM receipt WHERE number = ?1", None)
+    } else if reference == cheque::PAYMENT {
+        (
+            "SELECT supplier FROM supplier_payment WHERE number = ?1",
+            None,
+        )
+    } else if reference == auden_core::expense::LABEL {
+        (
+            "SELECT supplier FROM expense_invoice WHERE number = ?1",
+            None,
+        )
+    } else if reference == auden_core::credit_note::LABEL {
+        (
+            "SELECT d.customer FROM credit_note c JOIN document d ON d.id = c.document_id \
+             WHERE c.number = ?1",
+            None,
+        )
+    } else if let Some(purchase) = purchase {
+        (
+            "SELECT supplier FROM purchase_document WHERE number = ?1 AND kind = ?2",
+            Some(purchase.code()),
+        )
+    } else if let Ok(document) = reference.parse::<DocumentKind>() {
+        (
+            "SELECT customer FROM document WHERE number = ?1 AND kind = ?2",
+            Some(document.code()),
+        )
+    } else {
+        return Ok(None);
+    };
+    let found = match kind {
+        Some(kind) => conn.query_row(query, params![number, kind], |row| row.get(0)),
+        None => conn.query_row(query, [number], |row| row.get(0)),
+    };
+    Ok(found.optional()?)
 }
 
 fn checked_user(user: &str) -> Result<&str, StoreError> {

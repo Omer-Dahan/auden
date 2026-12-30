@@ -28,7 +28,7 @@ pub enum PurchaseKind {
 
 impl PurchaseKind {
     /// Stable code used in storage, also the name of the number sequence.
-    fn code(self) -> &'static str {
+    pub(crate) fn code(self) -> &'static str {
         match self {
             Self::SelfInvoice => "self_invoice",
             Self::ImportDeclaration => "import_declaration",

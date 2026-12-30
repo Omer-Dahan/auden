@@ -4,7 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use auden_core::card_match::{CardLine, CardMatchError, LineId, card_state, check_group};
+use auden_core::card_match::{
+    CardLine, CardMatchError, DEFAULT_WINDOW_DAYS, LineId, card_state, check_group,
+};
 use auden_core::journal::{EntryStatus, parse_date};
 use auden_core::money::format_agorot;
 use auden_store::{BookDb, BusinessDb, StoreError};
@@ -48,6 +50,31 @@ pub enum CardCommand {
         /// שורת יומן בתבנית j12.1. יש לחזור על האפשרות לכל שורה
         #[arg(long = "line", value_name = "שורה", required = true)]
         lines: Vec<String>,
+        /// שם המשתמש. בלעדיו שם המשתמש של המערכת
+        #[arg(long, value_name = "שם")]
+        user: Option<String>,
+    },
+    /// הצעת התאמות אוטומטית. בלי --apply לא נרשם דבר
+    #[command(
+        help_template = ARGUMENTS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> card auto <חשבון> [--days <ימים>] [--apply] \
+                          [--user <שם>]"
+    )]
+    Auto {
+        /// קוד החשבון
+        #[arg(value_name = "חשבון")]
+        account: u32,
+        /// המרחק הגדול ביותר בימים בין תאריכי השורות
+        #[arg(
+            long,
+            value_name = "ימים",
+            default_value_t = DEFAULT_WINDOW_DAYS,
+            hide_default_value = true
+        )]
+        days: u32,
+        /// רישום ההתאמות המוצעות
+        #[arg(long)]
+        apply: bool,
         /// שם המשתמש. בלעדיו שם המשתמש של המערכת
         #[arg(long, value_name = "שם")]
         user: Option<String>,
@@ -110,6 +137,12 @@ pub fn run(command: CardCommand, db_path: &Path, business: &str) -> Result<(), C
             let id = book.match_card_lines(&ids, &acting(user))?;
             println!("נרשמה התאמה מספר {id}");
         }
+        CardCommand::Auto {
+            account,
+            days,
+            apply,
+            user,
+        } => auto(&book, account, days, apply.then(|| acting(user)))?,
         CardCommand::Unmatch {
             number,
             reason,
@@ -167,6 +200,29 @@ fn lines(book: &BookDb, account: u32, open: bool, to: NaiveDate) -> Result<(), C
             line.side.label(),
             format_agorot(line.amount),
         );
+    }
+    Ok(())
+}
+
+/// Applies the proposals when `user` is given, and otherwise only shows them.
+fn auto(book: &BookDb, account: u32, days: u32, user: Option<String>) -> Result<(), CliError> {
+    let shown: Vec<String> = match user {
+        Some(user) => book
+            .auto_match_card(account, days, &user)?
+            .into_iter()
+            .map(|(id, [debit, credit])| format!("נרשמה התאמה מספר {id}: {debit} {credit}"))
+            .collect(),
+        None => book
+            .propose_card_matches(account, days)?
+            .into_iter()
+            .map(|[debit, credit]| format!("הצעה: {debit} {credit}"))
+            .collect(),
+    };
+    if shown.is_empty() {
+        println!("לא נמצאו התאמות");
+    }
+    for line in shown {
+        println!("{line}");
     }
     Ok(())
 }

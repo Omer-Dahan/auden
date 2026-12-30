@@ -1,7 +1,7 @@
 //! Card matching (התאמת כרטסת): a group of lines of one account that settle each other, and
 //! the state of the card as of a date. Amounts are positive agorot, the direction is the side.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use chrono::NaiveDate;
@@ -9,6 +9,9 @@ use chrono::NaiveDate;
 use crate::account::Side;
 use crate::journal::EntryStatus;
 use crate::money::format_agorot;
+
+/// How far apart the dates of an automatic match may be, unless another window is chosen.
+pub const DEFAULT_WINDOW_DAYS: u32 = 60;
 
 /// A journal line, by its entry and line as stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -112,6 +115,46 @@ fn side_sum<'a>(
         .filter(|line| line.side == side)
         .try_fold(0_i64, |sum, line| sum.checked_add(line.amount))
         .ok_or(CardMatchError::Overflow)
+}
+
+/// Pairs of open shekel lines of one account, on opposite sides, of equal amounts and dated at
+/// most `window` days apart, as debit and credit. `customers` names the customer of the lines
+/// that have one, and lines of two different customers are never paired. A pair is proposed only
+/// when neither line has another candidate, so what stays open never becomes unambiguous by
+/// applying the proposals.
+pub fn propose_pairs(
+    lines: &[CardLine],
+    matched: &BTreeSet<LineId>,
+    customers: &BTreeMap<LineId, i64>,
+    window: u32,
+) -> Vec<[LineId; 2]> {
+    let open: Vec<&CardLine> = lines
+        .iter()
+        .filter(|l| l.status == EntryStatus::Open && l.currency.is_none())
+        .filter(|l| !matched.contains(&l.id))
+        .collect();
+    let fits = |a: &CardLine, b: &CardLine| {
+        let same_customer = match (customers.get(&a.id), customers.get(&b.id)) {
+            (Some(a), Some(b)) => a == b,
+            _ => true,
+        };
+        a.account == b.account
+            && a.side != b.side
+            && a.amount == b.amount
+            && (a.date - b.date).num_days().unsigned_abs() <= u64::from(window)
+            && same_customer
+    };
+    let only_candidate = |line: &CardLine| {
+        let mut candidates = open.iter().filter(|other| fits(line, other));
+        candidates.next().filter(|_| candidates.next().is_none())
+    };
+    open.iter()
+        .filter(|line| line.side == Side::Debit)
+        .filter_map(|debit| {
+            let credit = only_candidate(debit)?;
+            only_candidate(credit).map(|_| [debit.id, credit.id])
+        })
+        .collect()
 }
 
 /// The state of one card as of a date.
