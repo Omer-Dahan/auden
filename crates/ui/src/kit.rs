@@ -61,6 +61,8 @@ pub fn busy_dot(id: impl Into<ElementId>, color: Hsla) -> AnimationElement<Div> 
 // click, so any `on_click` control works from the keyboard once it is tabbable.
 
 actions!(auden, [FocusNext, FocusPrev, DialogConfirm, DialogCancel]);
+// Where an empty state sends the user; `Shell` follows these.
+actions!(auden, [ShowLauncher, NewDocument]);
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -1248,15 +1250,46 @@ pub fn banner(tone: Tone, title: SharedString, body: Option<SharedString>) -> Di
         )
 }
 
-/// Nothing to list: what will appear here, and why it is empty.
-pub fn empty_state(i: Icon, title: SharedString, body: SharedString) -> Div {
+/// Nothing here yet: one sentence saying why and, when the user can act, the button that does it.
+pub fn empty_state(i: Icon, why: SharedString, action: Option<Stateful<Div>>) -> Div {
     card()
         .py(px(th::S_24))
         .items_center()
-        .gap(px(th::S_4))
-        .child(div().pb(px(th::S_8)).child(icon(i, 28., th::subtle())))
-        .child(strong(title))
-        .child(small(body))
+        .gap(px(th::S_12))
+        .child(icon(i, 28., th::subtle()))
+        .child(strong(why))
+        .children(action)
+}
+
+/// A filter that matched nothing. The book is not empty, so it looks unlike `empty_state`: one
+/// line on the start side, no mark, no alarm colour, and the way to drop the filter at its end.
+pub fn no_results(why: SharedString, clear: Stateful<Div>) -> Div {
+    card().child(
+        row()
+            .items_center()
+            .justify_between()
+            .gap(px(th::S_16))
+            .child(para(why).flex_1().min_w(px(0.)))
+            .child(clear),
+    )
+}
+
+/// The `no_results` button.
+pub fn clear_filter(id: impl Into<ElementId>) -> Stateful<Div> {
+    button(id, t("ניקוי הסינון"), Variant::Standard)
+}
+
+/// The empty book's button on screens that are filled by issuing documents.
+pub fn first_document(id: impl Into<ElementId>) -> Stateful<Div> {
+    button(id, t("הפקת המסמך הראשון"), Variant::Primary)
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(NewDocument), cx))
+}
+
+/// A page of the workspace with no business behind it; the button leads to the list of businesses.
+pub fn no_business(i: Icon, why: &str) -> Div {
+    let go = button("to-launcher", t("לרשימת העוסקים"), Variant::Primary)
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowLauncher), cx));
+    empty_state(i, t(why), Some(go))
 }
 
 /// One quiet line in a card ("Loading…").

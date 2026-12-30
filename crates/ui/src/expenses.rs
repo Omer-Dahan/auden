@@ -346,6 +346,29 @@ impl Expenses {
         }
     }
 
+    /// The book holds no expense invoice at all, whatever the filter says.
+    fn stored_none(&self) -> bool {
+        self.open().is_ok_and(|book| {
+            book.list_expense_invoices(NaiveDate::MIN, NaiveDate::MAX)
+                .is_ok_and(|all| all.is_empty())
+        })
+    }
+
+    /// Every supplier, from the first stored invoice to the last: the list asks for both dates.
+    fn clear_filter(&mut self, cx: &mut Context<Self>) {
+        self.supplier = None;
+        let all = self.open().ok().and_then(|book| {
+            book.list_expense_invoices(NaiveDate::MIN, NaiveDate::MAX)
+                .ok()
+        });
+        let dates = || all.iter().flatten().map(|i| i.content.date);
+        if let (Some(first), Some(last)) = (dates().min(), dates().max()) {
+            self.from.update(cx, |f, cx| f.set(&day(first), cx));
+            self.to.update(cx, |f, cx| f.set(&day(last), cx));
+        }
+        cx.notify();
+    }
+
     pub fn start_new(&mut self, cx: &mut Context<Self>) {
         kit::close_menu();
         self.saved = None;
@@ -462,6 +485,10 @@ impl Expenses {
     pub fn actions(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.choices.as_ref().ok()?;
         if self.form.is_none() {
+            // With no invoice yet the empty state holds the screen's one action.
+            if self.stored_none() {
+                return None;
+            }
             let new = kit::button("expense-new", t("חשבונית הוצאה חדשה"), Variant::Primary)
                 .on_click(cx.listener(|this, _, _, cx| this.start_new(cx)));
             return Some(new.into_any_element());
@@ -485,11 +512,8 @@ impl Expenses {
 
     pub fn body(&mut self, cx: &mut Context<Self>) -> Div {
         if self.book.is_none() {
-            return div().child(kit::empty_state(
-                Icon::Tag,
-                t("לא נבחר עסק"),
-                t("אחרי בחירת עסק ברשימת העוסקים יופיעו כאן חשבוניות ההוצאה שלו"),
-            ));
+            let why = "חשבוניות ההוצאה יופיעו אחרי בחירת עסק";
+            return div().child(kit::no_business(Icon::Tag, why));
         }
         match &self.choices {
             Err(e) => kit::banner(Tone::Bad, t("לא הצלחנו לקרוא את ספר העסק"), Some(t(e))),
@@ -548,11 +572,27 @@ impl Expenses {
                 t("אי אפשר להציג את הרשימה"),
                 Some(t(&e)),
             )),
-            Ok((invoices, _)) if invoices.is_empty() => groups.child(kit::empty_state(
-                Icon::Tag,
-                t("אין חשבוניות הוצאה להצגה"),
-                t("אפשר לשנות ספק או תאריכים, או לקלוט 'חשבונית הוצאה חדשה'"),
-            )),
+            Ok((invoices, _)) if invoices.is_empty() && self.stored_none() => {
+                let first = kit::button(
+                    "expenses-first",
+                    t("קליטת חשבונית ראשונה"),
+                    Variant::Primary,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.start_new(cx)));
+                groups.child(kit::empty_state(
+                    Icon::Tag,
+                    t("עדיין לא נקלטו חשבוניות הוצאה"),
+                    Some(first),
+                ))
+            }
+            Ok((invoices, _)) if invoices.is_empty() => {
+                let clear = kit::clear_filter("expenses-clear")
+                    .on_click(cx.listener(|this, _, _, cx| this.clear_filter(cx)));
+                groups.child(kit::no_results(
+                    t("אין חשבוניות הוצאה שמתאימות לסינון"),
+                    clear,
+                ))
+            }
             Ok((invoices, totals)) => groups.child(
                 // Not `kit::col`: the table takes the whole width.
                 div()

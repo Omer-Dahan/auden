@@ -10,7 +10,7 @@ use gpui::{AnyElement, Context, Div, Entity, KeyDownEvent, SharedString, div, pr
 use crate::dashboard;
 use crate::field::Field;
 use crate::home_settings;
-use crate::kit::{self, Icon, Tone, Variant, t};
+use crate::kit::{self, Tone, Variant, t};
 
 const MONTHS: [&str; 12] = [
     "ינואר",
@@ -305,7 +305,7 @@ impl Settings {
     pub fn body(&mut self, cx: &mut Context<Self>) -> Div {
         if let Err(e) = &self.stored {
             let title = t("אי אפשר לקרוא את הגדרות הספר");
-            return kit::empty_state(Icon::Sliders, title, t(e));
+            return kit::banner(Tone::Bad, title, Some(t(e)));
         }
         // A wrong rate is named while typing, an empty name once Save was tried.
         let mut errors = self.draft(cx).check().err().unwrap_or_default();

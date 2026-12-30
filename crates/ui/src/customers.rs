@@ -343,7 +343,9 @@ impl Customers {
             kit::button("customers-back", t("חזרה לרשימה"), Variant::Standard)
                 .on_click(cx.listener(|this, _, _, cx| this.visit(cx)))
         });
-        let add = self.shown.is_none().then(|| {
+        // With no card yet the empty state holds the screen's one action.
+        let none = self.cards.as_ref().is_ok_and(|cards| cards.is_empty());
+        let add = (self.shown.is_none() && !none).then(|| {
             kit::button("add-customer-open", t("הוספת לקוח"), Variant::Primary)
                 .on_click(cx.listener(|this, _, window, cx| this.open_form(window, cx)))
         });
@@ -376,11 +378,7 @@ impl Customers {
     /// The page body.
     pub fn body(&mut self, cx: &mut Context<Self>) -> Div {
         if self.book.is_none() {
-            return kit::empty_state(
-                Icon::People,
-                t("לא נבחר עסק"),
-                t("אחרי בחירת עסק במסך העוסקים יופיעו כאן כרטיסי הלקוחות שלו"),
-            );
+            return kit::no_business(Icon::People, "כרטיסי הלקוחות יופיעו אחרי בחירת עסק");
         }
         let cards = match &self.cards {
             Ok(cards) => cards,
@@ -401,8 +399,11 @@ impl Customers {
             Some(card) => self.detail(card, cx),
             None if cards.is_empty() => kit::empty_state(
                 Icon::People,
-                t("עדיין אין לקוחות"),
-                t("הכפתור 'הוספת לקוח' פותח כרטיס ראשון, ללקוח או לספק"),
+                t("עדיין אין כרטיסי לקוחות או ספקים"),
+                Some(
+                    kit::button("customers-first", t("הוספת לקוח ראשון"), Variant::Primary)
+                        .on_click(cx.listener(|this, _, window, cx| this.open_form(window, cx))),
+                ),
             ),
             None => self.list(cards, cx),
         };
@@ -461,11 +462,10 @@ impl Customers {
             })
             .collect();
         let found = if rows.is_empty() {
-            kit::empty_state(
-                Icon::People,
-                t("לא נמצאו כרטיסים"),
-                t("אפשר לקצר את החיפוש או לנסות שם, מספר כרטיס או ת\"ז אחרים"),
-            )
+            let clear = kit::clear_filter("customers-clear").on_click(
+                cx.listener(|this, _, _, cx| this.search.update(cx, |f, cx| f.set("", cx))),
+            );
+            kit::no_results(t("אין כרטיס שמתאים לחיפוש"), clear)
         } else {
             kit::stack(rows)
         };

@@ -61,6 +61,15 @@ pub fn create(dir: &Path, today: NaiveDate) -> Result<Source, Box<dyn Error>> {
         vat_status: kind.default_vat_status(),
     })?;
     let book = registry.open_book(&number)?;
+    // `AUDEN_DEMO_EMPTY=1`: the same book with nothing in it, to look at the empty states.
+    if std::env::var("AUDEN_DEMO_EMPTY").is_ok_and(|v| v == "1") {
+        sample_sources(dir)?;
+        return Ok(Source {
+            db,
+            book: Some(NUMBER.to_owned()),
+            data_dir: None,
+        });
+    }
     let customer = book.add_customer(&Customer {
         name: "משרד אדריכלים ברק".to_owned(),
         kind: CardKind::Customer,

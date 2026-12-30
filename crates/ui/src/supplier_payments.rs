@@ -269,11 +269,8 @@ impl SupplierPayments {
 
     pub fn body(&mut self, cx: &mut Context<Self>) -> Div {
         if self.book.is_none() {
-            return div().child(kit::empty_state(
-                Icon::Tag,
-                t("לא נבחר עסק"),
-                t("אחרי בחירת עסק ברשימת העוסקים אפשר לקלוט כאן תשלום לספק"),
-            ));
+            let why = "תשלום לספק נקלט אחרי בחירת עסק";
+            return div().child(kit::no_business(Icon::Tag, why));
         }
         let suppliers = match &self.suppliers {
             Ok(suppliers) => suppliers,
@@ -352,11 +349,9 @@ impl SupplierPayments {
                 t("אי אפשר להציג את החשבוניות הפתוחות"),
                 Some(t(&e)),
             ),
-            Ok(invoices) if invoices.is_empty() => kit::empty_state(
-                Icon::Tag,
-                t("אין חשבוניות פתוחות"),
-                t("אפשר לבחור ספק אחר או לשנות את תאריך התשלום"),
-            ),
+            Ok(invoices) if invoices.is_empty() => {
+                kit::empty_state(Icon::Tag, t("לספק אין חשבוניות פתוחות בתאריך התשלום"), None)
+            }
             Ok(invoices) => div()
                 .flex()
                 .flex_col()

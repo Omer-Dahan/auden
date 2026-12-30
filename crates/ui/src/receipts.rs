@@ -512,6 +512,10 @@ impl Receipts {
     pub fn actions(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.book.as_ref()?;
         if self.form.is_none() {
+            // With no receipt yet the empty state holds the screen's one action.
+            if self.loaded.as_ref().is_ok_and(|l| l.receipts.is_empty()) {
+                return None;
+            }
             let new = kit::button("receipts-new", t("קבלה חדשה"), Variant::Primary)
                 .on_click(cx.listener(|this, _, _, cx| this.start_new(cx)));
             return Some(new.into_any_element());
@@ -535,11 +539,7 @@ impl Receipts {
     /// The page body.
     pub fn body(&mut self, cx: &mut Context<Self>) -> Div {
         if self.book.is_none() {
-            return kit::empty_state(
-                Icon::Page,
-                t("לא נבחר עסק"),
-                t("אחרי בחירת עסק במסך העוסקים יופיעו כאן הקבלות שלו"),
-            );
+            return kit::no_business(Icon::Page, "הקבלות יופיעו אחרי בחירת עסק");
         }
         let loaded = match &self.loaded {
             Ok(loaded) => loaded,
@@ -564,11 +564,9 @@ impl Receipts {
             .map(|r| self.row(r, loaded.name(r.content.customer), cx))
             .collect();
         let receipts = if rows.is_empty() {
-            kit::empty_state(
-                Icon::Page,
-                t("עדיין אין קבלות"),
-                t("הכפתור 'קבלה חדשה' רושם תשלום מלקוח וסוגר את המסמכים שלו"),
-            )
+            let first = kit::button("receipts-first", t("רישום קבלה ראשונה"), Variant::Primary)
+                .on_click(cx.listener(|this, _, _, cx| this.start_new(cx)));
+            kit::empty_state(Icon::Wallet, t("עדיין לא נרשמו קבלות"), Some(first))
         } else {
             let headers = ["מספר", "תאריך", "לקוח", "סכום", "הוקצה", "לא הוקצה"].map(t);
             let mut headers = headers.to_vec();

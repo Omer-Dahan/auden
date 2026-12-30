@@ -228,8 +228,16 @@ impl Gallery {
             .child(kit::table_in(headers(), &[3., 2., 1.], rows, &forced))
             .child(kit::empty_state(
                 Icon::Document,
-                t("אין עדיין מסמכים"),
-                t("מסמך שיופק יופיע כאן"),
+                t("עדיין לא הופקו מסמכים"),
+                Some(kit::button(
+                    "kit-empty",
+                    t("הפקת המסמך הראשון"),
+                    Variant::Primary,
+                )),
+            ))
+            .child(kit::no_results(
+                t("אין מסמכים שמתאימים לסינון"),
+                kit::clear_filter("kit-clear"),
             ))
             .child(kit::card().child(kit::empty(t("טוען…"))))
     }

@@ -1,13 +1,13 @@
 //! Sales reports (דוחות מכירות) by month, customer and item, on screen and as a CSV file.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use auden_core::report::Period;
 use auden_store::{ReportPeriod, ReportTable, SalesBy};
 use chrono::{Datelike, NaiveDate};
 use gpui::{AnyElement, Context, Div, Entity, div, prelude::*, px};
 
-use crate::documents::{day, parse_day};
+use crate::documents::{day, find, parse_day};
 use crate::field::Field;
 use crate::kit::{self, Icon, Tone, Variant, ltr, t};
 use crate::reports::{cell_text, export_dir, open_book, period_text, write_csv};
@@ -168,11 +168,8 @@ impl SalesReports {
 
     pub fn body(&self, cx: &mut Context<Self>) -> Div {
         if self.book.is_none() {
-            return div().child(kit::empty_state(
-                Icon::Tag,
-                t("לא נבחר עסק"),
-                t("אחרי בחירת עסק ברשימת העוסקים יופיעו כאן דוחות המכירות שלו"),
-            ));
+            let why = "דוחות המכירות יופיעו אחרי בחירת עסק";
+            return div().child(kit::no_business(Icon::Tag, why));
         }
         let view = cx.entity();
         let tabs = kit::tabs(
@@ -208,11 +205,7 @@ impl SalesReports {
             Ok(table) => {
                 let title = format!("מכירות {} {}", name(self.by), period_text(table.period));
                 let content = if table.empty {
-                    kit::empty_state(
-                        Icon::Tag,
-                        t("אין מכירות בתקופה הזו"),
-                        t("אפשר להרחיב את טווח התאריכים"),
-                    )
+                    self.nothing(cx)
                 } else {
                     grid(self.by, table)
                 };
@@ -223,6 +216,37 @@ impl SalesReports {
             }
         }
     }
+}
+
+impl SalesReports {
+    /// No sales to show: none in the whole book, or none between the typed dates.
+    fn nothing(&self, cx: &mut Context<Self>) -> Div {
+        let Some((first, last)) = self.book.as_deref().and_then(|b| sold(&self.db, b)) else {
+            return kit::empty_state(
+                Icon::Tag,
+                t("עדיין אין מכירות בספר"),
+                Some(kit::first_document("sales-first")),
+            );
+        };
+        let clear =
+            kit::clear_filter("sales-clear").on_click(cx.listener(move |this, _, _, cx| {
+                this.from.update(cx, |f, cx| f.set(&day(first), cx));
+                this.to.update(cx, |f, cx| f.set(&day(last), cx));
+                this.refresh(cx);
+            }));
+        kit::no_results(t("אין מכירות בתקופה שנבחרה"), clear)
+    }
+}
+
+/// The span of the book's documents, `None` when none of them is a sale.
+fn sold(db: &Path, book: &str) -> Option<(NaiveDate, NaiveDate)> {
+    let book = open_book(db, book).ok()?;
+    let documents = find(&book, None, None, None).ok()?;
+    let dates = || documents.iter().map(|d| d.content.date);
+    let (first, last) = (dates().min()?, dates().max()?);
+    let all = Period::new(first, last).ok()?;
+    let table = book.sales_table(SalesBy::Month, all).ok()?;
+    (!table.empty).then_some((first, last))
 }
 
 fn grid(by: SalesBy, table: &ReportTable) -> Div {

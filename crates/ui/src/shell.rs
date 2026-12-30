@@ -454,7 +454,7 @@ fn load_dashboard(source: &home::Source) -> Result<dashboard::Data, String> {
 
 impl Shell {
     /// The window's root, the same on the launcher and in a workspace.
-    fn root(&self) -> Div {
+    fn root(&self, cx: &mut Context<Self>) -> Div {
         div()
             .flex()
             .flex_col()
@@ -463,6 +463,10 @@ impl Shell {
             .track_focus(&self.focus)
             .on_action(|_: &kit::FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &kit::FocusPrev, window, cx| window.focus_prev(cx))
+            .on_action(
+                cx.listener(|this, _: &kit::ShowLauncher, _, cx| this.go(Target::Launcher, cx)),
+            )
+            .on_action(cx.listener(|this, _: &kit::NewDocument, _, cx| this.act("new_invoice", cx)))
             .bg(th::ground())
             .text_color(th::ink())
             .text_size(px(th::FS_14))
@@ -492,7 +496,7 @@ impl Shell {
             .min_h(px(0.))
             .w_full()
             .child(kit::page_with_header("launcher", brand::header(add), body));
-        self.root()
+        self.root(cx)
             .child(Self::content().child(page).children(dialog))
     }
 }
@@ -500,7 +504,8 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(gallery) = &self.gallery {
-            return self.root().child(Self::content().child(gallery.clone()));
+            let gallery = gallery.clone();
+            return self.root(cx).child(Self::content().child(gallery));
         }
         if self.in_launcher {
             return self.launcher_screen(cx);
@@ -511,7 +516,9 @@ impl Render for Shell {
             Page::Home => {
                 actions = self.quick_actions(cx);
                 let all = cx.listener(|this, _, _, cx| this.show(Page::Documents, cx));
-                dashboard::body(&self.dashboard, all)
+                let first = cx.listener(|this, _, _, cx| this.act("new_invoice", cx));
+                let settings = cx.listener(|this, _, _, cx| this.show(Page::Settings, cx));
+                dashboard::body(&self.dashboard, all, first, settings)
             }
             Page::Customers => {
                 let (buttons, body) = self.customers.update(cx, |view, cx| {
@@ -618,7 +625,7 @@ impl Render for Shell {
             Page::Customers => self.customers.update(cx, |view, cx| view.dialog(cx)),
             _ => None,
         };
-        self.root()
+        self.root(cx)
             .child(Self::content().child(bar).child(card).children(dialog))
     }
 }

@@ -88,7 +88,9 @@ fn preview(layout: &HomeLayout, data: &Result<dashboard::Data, String>) -> Div {
         .gap(px(th::S_16))
         .child(kit::strong(t("בית")))
         .child(dashboard::action_row().children(buttons));
-    frame.child(head).children(dashboard::cards(data, layout))
+    frame
+        .child(head)
+        .children(dashboard::cards(data, layout, None))
 }
 
 fn arrow(

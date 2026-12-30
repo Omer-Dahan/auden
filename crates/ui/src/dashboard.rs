@@ -501,18 +501,15 @@ fn kpi_card(kpi: Kpi) -> Div {
 
 /// The cards of `layout` in order; an empty state when it shows neither a card nor an action, and
 /// nothing when it shows actions only.
-pub fn cards(data: &Data, layout: &HomeLayout) -> Option<Div> {
+pub fn cards(data: &Data, layout: &HomeLayout, enable: Option<Stateful<Div>>) -> Option<Div> {
     let shown: Vec<Kpi> = enabled(&layout.cards)
         .filter_map(|id| kpi(data, id))
         .collect();
     if shown.is_empty() {
-        return enabled(&layout.actions).next().is_none().then(|| {
-            kit::empty_state(
-                Icon::Home,
-                t("כל הכרטיסים והפעולות כבויים"),
-                t("אפשר להפעיל אותם בהגדרות, תחת מסך הבית"),
-            )
-        });
+        return enabled(&layout.actions)
+            .next()
+            .is_none()
+            .then(|| kit::empty_state(Icon::Home, t("כל הכרטיסים והפעולות כבויים"), enable));
     }
     let row = kit::row().flex_wrap().items_stretch().gap(px(th::S_12));
     Some(row.children(shown.into_iter().map(kpi_card)))
@@ -539,6 +536,7 @@ fn recent_rows(recent: &[Recent]) -> Vec<Vec<AnyElement>> {
 fn recent_section(
     recent: &Figure<Vec<Recent>>,
     all: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    first: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
     let link = kit::button("home-all-documents", t("לכל המסמכים"), Variant::Subtle).on_click(all);
     let head = kit::row()
@@ -551,7 +549,10 @@ fn recent_section(
         Ok(recent) if recent.is_empty() => kit::empty_state(
             Icon::Document,
             t("עדיין לא הופקו מסמכים"),
-            t("המסמך הראשון יופיע כאן אחרי ההפקה"),
+            Some(
+                kit::button("home-first", t("הפקת המסמך הראשון"), Variant::Standard)
+                    .on_click(first),
+            ),
         ),
         Ok(recent) => {
             let headers = ["סוג", "מספר", "תאריך", "לקוח", "סכום", "סטטוס"].map(t);
@@ -574,6 +575,8 @@ fn recent_section(
 pub fn body(
     data: &Figure<Data>,
     all: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    first: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    settings: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
     let data = match data {
         Ok(data) => data,
@@ -587,8 +590,15 @@ pub fn body(
         }
     };
     kit::groups()
-        .children(cards(data, &data.layout))
-        .child(recent_section(&data.recent, all))
+        .children(cards(
+            data,
+            &data.layout,
+            Some(
+                kit::button("home-enable", t("להגדרות מסך הבית"), Variant::Primary)
+                    .on_click(settings),
+            ),
+        ))
+        .child(recent_section(&data.recent, all, first))
 }
 
 #[cfg(test)]

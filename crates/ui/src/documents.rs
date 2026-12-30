@@ -220,6 +220,10 @@ impl Documents {
         }
         self.book.as_ref()?;
         if self.shown.is_none() {
+            // With nothing issued the empty state holds the screen's one action.
+            if self.loaded.as_ref().is_ok_and(|l| l.documents.is_empty()) {
+                return None;
+            }
             let new = kit::button("documents-new", t("חשבונית חדשה"), Variant::Primary)
                 .on_click(cx.listener(|this, _, _, cx| this.start_new(cx)));
             return Some(new.into_any_element());
@@ -232,11 +236,7 @@ impl Documents {
     /// The page body.
     pub fn body(&mut self, cx: &mut Context<Self>) -> Div {
         if self.book.is_none() {
-            return kit::empty_state(
-                Icon::Page,
-                t("לא נבחר עסק"),
-                t("אחרי בחירת עסק במסך העוסקים יופיעו כאן המסמכים שלו"),
-            );
+            return kit::no_business(Icon::Page, "המסמכים יופיעו אחרי בחירת עסק");
         }
         if let Some(form) = &self.form {
             return form.update(cx, |form, cx| form.body(cx));
@@ -256,7 +256,10 @@ impl Documents {
             None if loaded.documents.is_empty() => kit::empty_state(
                 Icon::Page,
                 t("עדיין לא הופקו מסמכים"),
-                t("הכפתור 'חשבונית חדשה' מפיק את המסמך הראשון"),
+                Some(
+                    kit::button("documents-first", t("הפקת המסמך הראשון"), Variant::Primary)
+                        .on_click(cx.listener(|this, _, _, cx| this.start_new(cx))),
+                ),
             ),
             None => self.list(loaded, cx),
         }
@@ -351,11 +354,15 @@ impl Documents {
             .map(|d| self.row(d, loaded.customer(d.content.customer), cx))
             .collect();
         let found = if rows.is_empty() {
-            kit::empty_state(
-                Icon::Page,
-                t("אין מסמכים בסינון הזה"),
-                t("אפשר לבחור סוג אחר או להרחיב את טווח התאריכים"),
-            )
+            let clear =
+                kit::clear_filter("documents-clear").on_click(cx.listener(|this, _, _, cx| {
+                    this.kind = 0;
+                    for field in [&this.from, &this.to] {
+                        field.update(cx, |f, cx| f.set("", cx));
+                    }
+                    cx.notify();
+                }));
+            kit::no_results(t("אין מסמכים שמתאימים לסינון"), clear)
         } else {
             let headers = ["סוג", "מספר", "תאריך", "לקוח", "סה\"כ"].map(t);
             let mut headers = headers.to_vec();

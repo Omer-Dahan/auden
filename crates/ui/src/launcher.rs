@@ -142,10 +142,9 @@ impl Launcher {
             let empty = kit::empty_state(
                 Icon::Server,
                 t("עדיין אין עוסקים רשומים"),
-                t("הכפתור 'עוסק חדש' מוסיף את העסק הראשון"),
+                Some(self.add_button(cx)),
             );
-            let add = div().pt(px(th::S_12)).child(self.add_button(cx));
-            return page.child(empty.child(add));
+            return page.child(empty);
         }
         let search = kit::setting(t("חיפוש"))
             .sub(t("לפי שם העסק או מספרו"))
@@ -168,7 +167,10 @@ impl Launcher {
             })
             .collect();
         let found = if cards.is_empty() {
-            kit::empty(t("אין עוסק שמתאים לחיפוש"))
+            let clear = kit::clear_filter("launcher-clear").on_click(
+                cx.listener(|this, _, _, cx| this.search.update(cx, |f, cx| f.set("", cx))),
+            );
+            kit::no_results(t("אין עוסק שמתאים לחיפוש"), clear)
         } else {
             div().flex().flex_col().gap(px(th::S_8)).children(cards)
         };

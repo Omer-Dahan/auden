@@ -673,11 +673,8 @@ impl Import {
 
     pub fn body(&mut self, cx: &mut Context<Self>) -> Div {
         if self.book.is_none() {
-            return kit::groups().child(kit::empty_state(
-                Icon::Book,
-                t("אין עסק פתוח"),
-                t("יבוא נעשה לתוך עסק. יש לבחור עסק ואז לחזור לכאן."),
-            ));
+            let why = "ייבוא נעשה לתוך עסק, ואף עסק לא פתוח";
+            return kit::groups().child(kit::no_business(Icon::Book, why));
         }
         let step = match &self.state {
             State::Source(_) | State::Reading(_) => 0,
@@ -1411,7 +1408,7 @@ fn table_groups(path: &Path, format: Format, sheet: &Sheet, detection: &Detectio
             _ => t(&format!("עמודה {}", at + 1)),
         })
         .collect();
-    let rows = sheet
+    let rows: Vec<Vec<AnyElement>> = sheet
         .rows
         .iter()
         .take(PREVIEW_ROWS)
@@ -1429,7 +1426,12 @@ fn table_groups(path: &Path, format: Format, sheet: &Sheet, detection: &Detectio
         kit::group(t("מה זוהה")).child(entity),
         kit::group(t("מה נמצא")).child(kit::stack(facts)),
         kit::group(t("השורות הראשונות כפי שייקראו"))
-            .child(kit::table(headers, &vec![1.; shown], rows))
+            .child(if rows.is_empty() {
+                // "Another source" is already beside the page title.
+                kit::empty_state(Icon::Document, t("בקובץ אין שורות נתונים"), None)
+            } else {
+                kit::table(headers, &vec![1.; shown], rows)
+            })
             .children((hidden > 0).then(|| kit::note(t(&format!("ועוד {hidden} עמודות"))))),
     ]
 }

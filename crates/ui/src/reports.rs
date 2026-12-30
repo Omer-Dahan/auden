@@ -117,6 +117,16 @@ impl Query {
     }
 }
 
+/// The first and last dates of the book's journal, `None` when it is empty.
+fn movements(db: &Path, book: &str) -> Option<(NaiveDate, NaiveDate)> {
+    // The store compares ISO text, so the open ends stay within four digit years.
+    let from = NaiveDate::from_ymd_opt(0, 1, 1)?;
+    let to = NaiveDate::from_ymd_opt(9999, 12, 31)?;
+    let entries = open_book(db, book).ok()?.list_entries(from, to).ok()?;
+    let dates = || entries.iter().map(|e| e.date);
+    Some((dates().min()?, dates().max()?))
+}
+
 pub(crate) fn open_book(db: &Path, book: &str) -> Result<BookDb, StoreError> {
     BusinessDb::open(db)?.open_book(&book.parse()?)
 }
@@ -291,11 +301,8 @@ impl Reports {
 
     pub fn body(&self, cx: &mut Context<Self>) -> Div {
         if self.book.is_none() {
-            return div().child(kit::empty_state(
-                Icon::Pulse,
-                t("לא נבחר עסק"),
-                t("אחרי בחירת עסק ברשימת העוסקים יופיעו כאן הדוחות שלו"),
-            ));
+            let why = "הדוחות יופיעו אחרי בחירת עסק";
+            return div().child(kit::no_business(Icon::Pulse, why));
         }
         let groups = kit::groups().child(self.controls(cx));
         let exported = self.exported.as_ref().map(|result| match result {
@@ -316,11 +323,7 @@ impl Reports {
             Ok(table) => {
                 let title = format!("{} {}", self.kind.name(), period_text(table.period));
                 let content = if table.empty {
-                    kit::empty_state(
-                        Icon::Pulse,
-                        t("אין נתונים בתקופה הזו"),
-                        t("אפשר להרחיב את טווח התאריכים או לבחור תקופה אחרת"),
-                    )
+                    self.nothing(table.period, cx)
                 } else {
                     grid(self.kind, table)
                 };
@@ -333,6 +336,44 @@ impl Reports {
                 groups.child(kit::group(t(&title)).child(content).children(note))
             }
         }
+    }
+
+    /// An empty report: a book with no movements, a period that misses them, or nothing to
+    /// report even so.
+    fn nothing(&self, period: ReportPeriod, cx: &mut Context<Self>) -> Div {
+        let Some((first, last)) = self.book.as_deref().and_then(|b| movements(&self.db, b)) else {
+            return kit::empty_state(
+                Icon::Pulse,
+                t("עדיין אין תנועות בספר"),
+                Some(kit::first_document("report-first")),
+            );
+        };
+        let today = chrono::Local::now().date_naive();
+        let hides = match period {
+            ReportPeriod::AsOf(date) => date != today,
+            ReportPeriod::Range(p) => first < p.from() || last > p.to(),
+        };
+        if !hides {
+            return kit::empty_state(Icon::Pulse, t("אין מה להציג בדוח הזה"), None);
+        }
+        let clear =
+            kit::clear_filter("report-clear").on_click(cx.listener(move |this, _, _, cx| {
+                match this.kind {
+                    Kind::Vat => {
+                        this.year = last
+                            .year()
+                            .clamp(this.this_year - YEARS + 1, this.this_year);
+                        this.month = 0;
+                    }
+                    Kind::Aging => this.as_of.update(cx, |f, cx| f.set(&day(today), cx)),
+                    Kind::TrialBalance | Kind::ProfitAndLoss => {
+                        this.from.update(cx, |f, cx| f.set(&day(first), cx));
+                        this.to.update(cx, |f, cx| f.set(&day(last), cx));
+                    }
+                }
+                this.refresh(cx);
+            }));
+        kit::no_results(t("אין נתונים בתקופה שנבחרה"), clear)
     }
 
     fn controls(&self, cx: &mut Context<Self>) -> Div {
