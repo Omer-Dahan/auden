@@ -14,6 +14,7 @@ pub mod customer;
 pub mod deposit;
 pub mod document;
 pub mod expense;
+pub mod import;
 pub mod item;
 pub mod journal;
 pub mod management;

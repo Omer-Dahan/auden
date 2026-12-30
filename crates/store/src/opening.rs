@@ -31,14 +31,7 @@ impl BookDb {
         year_start(year, self.profile()?.fiscal_start_month)?;
         let tx = self.write()?;
         require_account(&tx, account)?;
-        let carried: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM closed_year WHERE year = ?1)",
-            [year.saturating_sub(1)],
-            |row| row.get(0),
-        )?;
-        if carried {
-            return Err(OpeningError::CarriedYear(year).into());
-        }
+        require_not_carried(&tx, year)?;
         if amount == 0 {
             tx.execute(
                 "DELETE FROM opening_balance WHERE year = ?1 AND account = ?2",
@@ -56,6 +49,25 @@ impl BookDb {
         let totals = balance_totals(&typed)?;
         tx.commit()?;
         Ok(totals)
+    }
+
+    /// A new opening balance of an imported batch, inside a transaction of the caller.
+    pub(crate) fn insert_opening(
+        &self,
+        conn: &Connection,
+        year: i32,
+        account: u32,
+        side: Side,
+        amount: i64,
+    ) -> Result<(), StoreError> {
+        year_start(year, self.profile()?.fiscal_start_month)?;
+        require_account(conn, account)?;
+        require_not_carried(conn, year)?;
+        conn.execute(
+            "INSERT INTO opening_balance (year, account, side, amount) VALUES (?1, ?2, ?3, ?4)",
+            params![year, account, side.code(), amount],
+        )?;
+        Ok(())
     }
 
     /// Closes a fiscal year, so that its balances open the next one. The profit or loss moves
@@ -247,4 +259,17 @@ fn closed_profit_account(conn: &Connection, year: i32) -> Result<Option<u32>, St
             |row| row.get(0),
         )
         .optional()?)
+}
+
+/// A year after a closed one opens with its balances, so none are typed for it.
+fn require_not_carried(conn: &Connection, year: i32) -> Result<(), StoreError> {
+    let carried: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM closed_year WHERE year = ?1)",
+        [year.saturating_sub(1)],
+        |row| row.get(0),
+    )?;
+    if carried {
+        return Err(OpeningError::CarriedYear(year).into());
+    }
+    Ok(())
 }
