@@ -1823,3 +1823,168 @@ pub fn form_card(
                 .children(rows),
         )
 }
+
+/// The key driver of the UI tests.
+///
+/// GPUI 0.3.0 has `VisualTestContext::simulate_keystrokes`, but it sends the key-down alone, while
+/// the keyboard click of a focused control fires on the key-up: through it Enter and Space press
+/// nothing. `press` sends both halves.
+#[cfg(test)]
+pub mod keys {
+    use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, VisualTestContext};
+
+    /// Whole presses of the space-separated `keys` ("tab shift-tab enter space escape down"), each
+    /// one sent to whatever has the focus after the one before it.
+    pub fn press(cx: &mut VisualTestContext, keys: &'static str) {
+        for key in keys.split_whitespace() {
+            let keystroke = Keystroke::parse(key).unwrap();
+            cx.simulate_event(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(KeyUpEvent { keystroke });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::keys::press;
+    use super::*;
+    use gpui::{Context, Render, TestAppContext, VisualTestContext};
+
+    type Log = Rc<RefCell<Vec<String>>>;
+
+    /// Two buttons and a combo under a root that walks the tab stops as `Shell` does, or the
+    /// confirm dialog alone while `asking`.
+    struct Host {
+        root: FocusHandle,
+        ok: FocusHandle,
+        cancel: FocusHandle,
+        asking: bool,
+        picked: usize,
+        log: Log,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let view = cx.entity();
+            let note = |name: &'static str| {
+                let log = self.log.clone();
+                move |_: &gpui::ClickEvent, _: &mut Window, _: &mut App| {
+                    log.borrow_mut().push(name.into())
+                }
+            };
+            let root = div()
+                .size_full()
+                .track_focus(&self.root)
+                .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
+                .on_action(|_: &FocusPrev, window, cx| window.focus_prev(cx));
+            if self.asking {
+                let log = self.log.clone();
+                let answer = move |name: &'static str| -> DialogAction {
+                    let log = log.clone();
+                    Rc::new(move |_, _| log.borrow_mut().push(name.into()))
+                };
+                let close = view.clone();
+                let log = self.log.clone();
+                let question = Dialog {
+                    title: t("למחוק?"),
+                    body: t("אי אפשר לבטל."),
+                    ok_label: t("מחיקה"),
+                    danger: true,
+                    on_ok: answer("ok"),
+                    on_close: Rc::new(move |_, cx| {
+                        log.borrow_mut().push("closed".into());
+                        close.update(cx, |host, cx| {
+                            host.asking = false;
+                            cx.notify();
+                        });
+                    }),
+                };
+                return root.child(dialog(&question, &self.ok, &self.cancel));
+            }
+            let options = choices([t("א"), t("ב"), t("ג")]);
+            root.child(button("first", t("ראשון"), Variant::Standard).on_click(note("first")))
+                .child(button("second", t("שני"), Variant::Standard).on_click(note("second")))
+                .child(combo("pick", options, self.picked, move |i, _, cx| {
+                    view.update(cx, |host, cx| {
+                        host.picked = i;
+                        host.log.borrow_mut().push(format!("picked {i}"));
+                        cx.notify();
+                    })
+                }))
+        }
+    }
+
+    fn open(cx: &mut TestAppContext) -> (gpui::Entity<Host>, Log, &mut VisualTestContext) {
+        cx.update(bind_keys);
+        let log = Log::default();
+        let seen = log.clone();
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let root = cx.focus_handle();
+            window.focus(&root, cx);
+            Host {
+                root,
+                ok: cx.focus_handle(),
+                cancel: cx.focus_handle(),
+                asking: false,
+                picked: 0,
+                log: seen,
+            }
+        });
+        cx.run_until_parked();
+        (host, log, cx)
+    }
+
+    fn take(log: &Log) -> Vec<String> {
+        std::mem::take(&mut *log.borrow_mut())
+    }
+
+    #[gpui::test]
+    fn tab_walks_the_controls_and_enter_or_space_presses_one(cx: &mut TestAppContext) {
+        let (_, log, cx) = open(cx);
+        press(cx, "tab enter");
+        assert_eq!(take(&log), ["first"]);
+        press(cx, "tab space");
+        assert_eq!(take(&log), ["second"]);
+        press(cx, "shift-tab enter");
+        assert_eq!(take(&log), ["first"]);
+    }
+
+    #[gpui::test]
+    fn arrows_pick_from_a_menu_and_escape_leaves_it(cx: &mut TestAppContext) {
+        let (host, log, cx) = open(cx);
+        press(cx, "tab tab tab enter down down enter");
+        assert_eq!(take(&log), ["picked 2"]);
+        press(cx, "enter up escape");
+        assert_eq!(take(&log), Vec::<String>::new());
+        assert_eq!(host.read_with(cx, |host, _| host.picked), 2);
+        // Closed, with the focus still on the combo: Enter opens it again and picks nothing.
+        press(cx, "enter up enter");
+        assert_eq!(take(&log), ["picked 1"]);
+    }
+
+    #[gpui::test]
+    fn the_dialog_keeps_tab_inside_and_escape_cancels_it(cx: &mut TestAppContext) {
+        let (host, log, cx) = open(cx);
+        let ask = |cx: &mut VisualTestContext| {
+            host.update_in(cx, |host, window, cx| {
+                host.asking = true;
+                window.focus(&host.cancel, cx);
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        ask(cx);
+        press(cx, "tab enter");
+        assert_eq!(take(&log), ["ok", "closed"]);
+        ask(cx);
+        press(cx, "shift-tab tab enter");
+        assert_eq!(take(&log), ["closed"]);
+        ask(cx);
+        press(cx, "tab escape");
+        assert_eq!(take(&log), ["closed"]);
+    }
+}

@@ -272,7 +272,8 @@ fn more(number: &BusinessNumber, cx: &mut Context<Launcher>) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, Window};
+    use crate::kit::keys::press;
+    use gpui::{TestAppContext, VisualTestContext, Window};
 
     /// The launcher's dialog alone, as the shell lays it over the page.
     struct Host(Entity<Launcher>);
@@ -283,18 +284,6 @@ mod tests {
                 .size_full()
                 .children(self.0.update(cx, |view, cx| view.dialog(cx)))
         }
-    }
-
-    /// A whole key press: the focused button clicks on the release.
-    fn press(cx: &mut VisualTestContext, key: &'static str) {
-        let keystroke = Keystroke::parse(key).unwrap();
-        cx.simulate_event(KeyDownEvent {
-            keystroke: keystroke.clone(),
-            is_held: false,
-            prefer_character_input: false,
-        });
-        cx.simulate_event(KeyUpEvent { keystroke });
-        cx.run_until_parked();
     }
 
     #[gpui::test]
