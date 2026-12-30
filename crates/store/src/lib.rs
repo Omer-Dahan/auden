@@ -8,6 +8,7 @@ mod bank_recon;
 mod book;
 mod budget;
 mod business;
+mod card_match;
 mod cash_book;
 mod cash_register;
 mod cheque;
@@ -58,6 +59,7 @@ use auden_core::bank::BankError;
 use auden_core::bank_recon::ReconError;
 use auden_core::budget::BudgetError;
 use auden_core::business::{BusinessError, BusinessNumber};
+use auden_core::card_match::{CardMatchError, LineId};
 use auden_core::cash_book::CashError;
 use auden_core::cash_register::RegisterError;
 use auden_core::cheque::ChequeError;
@@ -81,6 +83,7 @@ pub use backup::{Backup, create_backup, restore_backup};
 pub use bank::{BankAccountCard, ImportReport, RejectedLine, StatementRow};
 pub use bank_recon::{BankMatch, MatchAuditRow};
 pub use book::{BookDb, MonthAuditRow};
+pub use card_match::CardMatchAuditRow;
 pub use cash_register::{CashAuditRow, CashEdit};
 pub use cheque::{ChequeAuditRow, ChequeSelector, OpenInvoice, RecordedPayment, SupplierPayment};
 pub use credit_note::{CreditNote, CreditScope};
@@ -245,6 +248,18 @@ pub enum StoreError {
     #[error(transparent)]
     Cash(#[from] CashError),
     #[error(transparent)]
+    CardMatch(#[from] CardMatchError),
+    #[error("לא נמצאה שורת יומן {0}")]
+    CardLineNotFound(LineId),
+    #[error("לא נמצאה התאמת כרטיס מספר {0}")]
+    CardMatchNotFound(i64),
+    #[error("חובה לציין את שם המשתמש")]
+    CardMatchUser,
+    #[error("ההתאמה כוללת שורה מתקופה סגורה, לכן חובה לציין סיבה לביטולה")]
+    CardUnmatchReason,
+    #[error("התנועה מותאמת בכרטיס, יש לבטל את ההתאמה לפני תיקון")]
+    CardMatched,
+    #[error(transparent)]
     Register(#[from] RegisterError),
     #[error(transparent)]
     Cheque(#[from] ChequeError),
@@ -337,11 +352,17 @@ pub enum StoreError {
 const CLOSED_YEAR: &str = "אי אפשר לרשום, לתקן, לבטל או למחוק בתאריך שבשנת מס סגורה. \
                            יש לפתוח את השנה מחדש עם opening reopen";
 
+/// The message raised by the line triggers of `0048_card_match.sql`.
+const CARD_MATCHED: &str = "התנועה מותאמת בכרטיס, יש לבטל את ההתאמה לפני תיקון";
+
 impl From<rusqlite::Error> for StoreError {
     fn from(error: rusqlite::Error) -> Self {
         match &error {
             rusqlite::Error::SqliteFailure(_, Some(message)) if message == CLOSED_YEAR => {
                 Self::ClosedPeriod
+            }
+            rusqlite::Error::SqliteFailure(_, Some(message)) if message == CARD_MATCHED => {
+                Self::CardMatched
             }
             _ => Self::Sqlite(error),
         }
