@@ -48,6 +48,46 @@ fn iso_8859_8(byte: u8) -> Option<char> {
     }
 }
 
+/// The Windows Hebrew code page. `None` for the bytes it leaves unassigned.
+pub fn cp1255(byte: u8) -> Option<char> {
+    let shifted = |base: u32, first: u8| char::from_u32(base + u32::from(byte - first));
+    match byte {
+        0x00..=0x7F => Some(char::from(byte)),
+        0x80 => Some('€'),
+        0x82 => Some('‚'),
+        0x83 => Some('ƒ'),
+        0x84 => Some('„'),
+        0x85 => Some('…'),
+        0x86 => Some('†'),
+        0x87 => Some('‡'),
+        0x88 => Some('ˆ'),
+        0x89 => Some('‰'),
+        0x8B => Some('‹'),
+        0x91 => Some('\u{2018}'),
+        0x92 => Some('\u{2019}'),
+        0x93 => Some('\u{201C}'),
+        0x94 => Some('\u{201D}'),
+        0x95 => Some('•'),
+        0x96 => Some('\u{2013}'),
+        0x97 => Some('\u{2014}'),
+        0x98 => Some('˜'),
+        0x99 => Some('™'),
+        0x9B => Some('›'),
+        0xA4 => Some('₪'),
+        0xAA => Some('×'),
+        0xBA => Some('÷'),
+        0xA0..=0xBF => Some(char::from(byte)),
+        0xC0..=0xC9 => shifted(0x05B0, 0xC0),
+        0xCB..=0xCF => shifted(0x05BB, 0xCB),
+        0xD0..=0xD3 => shifted(0x05C0, 0xD0),
+        0xD4..=0xD8 => shifted(0x05F0, 0xD4),
+        0xE0..=0xFA => hebrew(byte - 0xE0),
+        0xFD => Some('\u{200E}'),
+        0xFE => Some('\u{200F}'),
+        _ => None,
+    }
+}
+
 fn cp862(byte: u8) -> Option<char> {
     match byte {
         0x00..=0x7F => Some(char::from(byte)),
