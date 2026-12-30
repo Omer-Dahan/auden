@@ -183,6 +183,11 @@ impl Change {
             || !self.reason.read(cx).text().is_empty()
     }
 
+    /// The boxes the change adds above the entry.
+    pub(super) fn fields(&self) -> impl Iterator<Item = &Entity<Field>> {
+        self.storno_date.iter().chain([&self.reason])
+    }
+
     /// What the form still lacks beyond the entry itself.
     pub(super) fn missing(&self, cx: &gpui::App) -> Vec<String> {
         let mut missing = Vec::new();
@@ -230,9 +235,9 @@ impl Journal {
         let entry = shown.detail.entry.clone();
         match action {
             Action::Post => self.ask_post(vec![id], window, cx),
-            Action::Edit => self.start_change(id, entry, false, cx),
-            Action::Correct => self.start_change(id, entry, true, cx),
-            Action::Copy => self.start_copy(&entry, cx),
+            Action::Edit => self.start_change(id, entry, false, window, cx),
+            Action::Correct => self.start_change(id, entry, true, window, cx),
+            Action::Copy => self.start_copy(&entry, window, cx),
             Action::Reverse => self.ask(Ask::Reverse, id, entry, window, cx),
             Action::Delete => self.ask(Ask::Delete, id, entry, window, cx),
             Action::Describe => self.ask(Ask::Describe, id, entry, window, cx),
@@ -533,8 +538,8 @@ impl Journal {
     }
 
     /// A new entry of today that starts as the copy of a stored one.
-    fn start_copy(&mut self, entry: &JournalEntry, cx: &mut Context<Self>) {
-        self.start_new(None, cx);
+    fn start_copy(&mut self, entry: &JournalEntry, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_new(None, window, cx);
         let today = day(chrono::Local::now().date_naive());
         self.fill(&today, entry, cx);
         if let Some(form) = &self.form {
@@ -544,10 +549,17 @@ impl Journal {
     }
 
     /// Opens the form over the entry being looked at.
-    fn start_change(&mut self, id: i64, entry: JournalEntry, storno: bool, cx: &mut Context<Self>) {
+    fn start_change(
+        &mut self,
+        id: i64,
+        entry: JournalEntry,
+        storno: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // A new form drops the entry from the screen, cancelling the change brings it back.
         let shown = self.shown.take();
-        self.start_new(Some(day(entry.date)), cx);
+        self.start_new(Some(day(entry.date)), window, cx);
         self.shown = shown;
         self.fill(&day(entry.date), &entry, cx);
         let today = day(chrono::Local::now().date_naive());
@@ -612,7 +624,7 @@ impl Journal {
             .child(save)
     }
 
-    fn save_change(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn save_change(&mut self, cx: &mut Context<Self>) {
         let book = self.open();
         let Some(form) = &mut self.form else {
             return;

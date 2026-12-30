@@ -370,7 +370,7 @@ pub fn step_focus(forward: bool, window: &mut Window, cx: &mut App) {
     reveal_focus(window, cx);
 }
 
-fn reveal_focus(window: &mut Window, cx: &mut App) {
+pub fn reveal_focus(window: &mut Window, cx: &mut App) {
     REVEAL.set(None);
     window.dispatch_action(Box::new(RevealFocus), cx);
 }

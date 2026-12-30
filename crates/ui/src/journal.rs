@@ -401,7 +401,7 @@ impl Journal {
             // With no entry yet the empty state holds the screen's one action.
             self.loaded.as_ref().ok().filter(|l| !l.empty)?;
             let new = kit::button("journal-new", t("פקודה חדשה"), Variant::Primary)
-                .on_click(cx.listener(|this, _, _, cx| this.start_new(None, cx)));
+                .on_click(cx.listener(|this, _, window, cx| this.start_new(None, window, cx)));
             return Some(new.into_any_element());
         }
         let back = kit::button("journal-back", t("חזרה לרשימה"), Variant::Standard)
@@ -413,6 +413,18 @@ impl Journal {
     #[cfg(test)]
     pub fn row_focus(&self, window: &gpui::Window) -> (Option<i64>, bool) {
         (self.rows.focused(window), self.shown.is_some())
+    }
+
+    /// Whether the listed entry of this reference is a draft, and its debit total.
+    #[cfg(test)]
+    pub fn listed(&self, reference: &str) -> Option<(bool, i64)> {
+        let loaded = self.loaded.as_ref().ok()?;
+        let found = loaded
+            .found
+            .iter()
+            .find(|f| f.entry.reference == reference)?;
+        let draft = found.entry.status == EntryStatus::Draft;
+        Some((draft, total(&found.entry.lines, Side::Debit)))
     }
 
     /// The page body.
@@ -434,7 +446,7 @@ impl Journal {
             Some(Err(error)) => failed(error),
             None if loaded.empty => {
                 let first = kit::button("journal-first", t("פקודה חדשה"), Variant::Primary)
-                    .on_click(cx.listener(|this, _, _, cx| this.start_new(None, cx)));
+                    .on_click(cx.listener(|this, _, window, cx| this.start_new(None, window, cx)));
                 kit::empty_state(Icon::Book, t("עדיין אין פקודות יומן"), Some(first))
             }
             None => self.list(loaded, cx),
@@ -494,14 +506,7 @@ impl Journal {
                     this.status = i
                 }),
             ));
-        let picker = self.picker.clone();
-        let keys = div().w_full().on_key_down(move |event, window, cx| {
-            if event.keystroke.key == "f11" {
-                picker.update(cx, |picker, cx| picker.open(window, cx));
-                cx.stop_propagation();
-            }
-        });
-        keys.child(kit::card().child(first).child(second))
+        div().w_full().child(kit::card().child(first).child(second))
     }
 
     fn list(&self, loaded: &Loaded, cx: &mut Context<Self>) -> Div {
@@ -1104,19 +1109,8 @@ fn form_field(latin: bool, text: &str, cx: &mut Context<Journal>) -> Entity<Fiel
     field
 }
 
-/// Runs `copy` for F12 on whatever is inside.
-fn on_f12(content: impl IntoElement, cell: Cell, cx: &mut Context<Journal>) -> Div {
-    let copy = cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-        if event.keystroke.key == "f12" {
-            this.copy(cell, cx);
-            cx.stop_propagation();
-        }
-    });
-    div().on_key_down(copy).child(content)
-}
-
 impl Journal {
-    fn start_new(&mut self, date: Option<String>, cx: &mut Context<Self>) {
+    fn start_new(&mut self, date: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         kit::close_menu();
         let facts = self.open().and_then(|book| {
             let Some(book) = book else {
@@ -1148,6 +1142,9 @@ impl Journal {
         });
         self.add_line(cx);
         self.add_line(cx);
+        if let Some(form) = &self.form {
+            window.focus(&form.date.focus_handle(cx), cx);
+        }
     }
 
     fn add_line(&mut self, cx: &mut Context<Self>) {
@@ -1240,6 +1237,162 @@ impl Journal {
         cx.notify();
     }
 
+    /// The keys of the screen that act before the focused control sees them. Escape is not one:
+    /// an open list or menu takes it first, see `escape`.
+    pub fn screen_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = &event.keystroke;
+        let command = key.modifiers.secondary(cx);
+        let plain = !key.modifiers.modified();
+        match key.key.as_str() {
+            "enter" if command && self.form.is_some() => self.submit(EntryStatus::Open, window, cx),
+            "s" if command && self.form.is_some() => self.submit(EntryStatus::Draft, window, cx),
+            "enter" if plain => {
+                if !self.next_box(window, cx) {
+                    return;
+                }
+            }
+            "f11" if plain && (self.form.is_some() || self.filtering()) => {
+                self.search_account(window, cx)
+            }
+            "f12" if plain && self.form.is_some() => {
+                if let Some(cell) = self.cell(window, cx) {
+                    self.copy(cell, cx);
+                }
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+        window.prevent_default();
+    }
+
+    /// The list is on the screen with its filters.
+    fn filtering(&self) -> bool {
+        let listed = self.loaded.as_ref().is_ok_and(|l| !l.empty);
+        self.book.is_some() && self.shown.is_none() && listed
+    }
+
+    /// Back toward the list. A form with something in it asks for a second press.
+    pub fn escape(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        if event.keystroke.key != "escape" || event.keystroke.modifiers.modified() {
+            return;
+        }
+        if self.form.is_some() {
+            self.cancel(cx);
+        } else if self.shown.is_some() {
+            self.visit(cx);
+        } else {
+            return;
+        }
+        cx.stop_propagation();
+    }
+
+    /// Saves the form. A correction of a final entry has no draft to save.
+    fn submit(&mut self, status: EntryStatus, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &self.form else {
+            return;
+        };
+        match &form.change {
+            None => self.save(status, window, cx),
+            Some(change) => {
+                let allowed =
+                    status == EntryStatus::Open || change.original.status == EntryStatus::Draft;
+                if allowed && change.missing(cx).is_empty() {
+                    self.save_change(cx);
+                }
+            }
+        }
+    }
+
+    /// The boxes of the form in the order Enter walks them, and which of them F12 can fill.
+    fn boxes(&self, cx: &gpui::App) -> Vec<(Option<Cell>, FocusHandle)> {
+        let Some(form) = &self.form else {
+            return Vec::new();
+        };
+        let field = |field: &Entity<Field>| field.focus_handle(cx);
+        let mut boxes = Vec::new();
+        if let Some(change) = &form.change {
+            boxes.extend(change.fields().map(|f| (None, field(f))));
+        }
+        boxes.push((Some(Cell::Date), field(&form.date)));
+        if form.change.is_none() {
+            boxes.push((Some(Cell::Reference), field(&form.reference)));
+            boxes.push((None, field(&form.number)));
+        }
+        boxes.push((Some(Cell::Description), field(&form.description)));
+        for (i, line) in form.lines.iter().enumerate() {
+            boxes.push((Some(Cell::Account(i)), line.picker.focus_handle(cx)));
+            boxes.push((Some(Cell::Debit(i)), field(&line.debit)));
+            boxes.push((Some(Cell::Credit(i)), field(&line.credit)));
+        }
+        boxes
+    }
+
+    /// Enter in a box of the form goes to the next one, and from the last one to a new row.
+    /// False leaves the key to the control: a button, or an account box with nothing picked.
+    fn next_box(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let boxes = self.boxes(cx);
+        let Some(at) = boxes.iter().position(|(_, f)| f.is_focused(window)) else {
+            return false;
+        };
+        if let (Some(Cell::Account(i)), Some(form)) = (boxes[at].0, &self.form)
+            && form.lines.get(i).is_some_and(|l| l.account.is_none())
+        {
+            return false;
+        }
+        let next = match boxes.get(at + 1) {
+            Some((_, next)) => next.clone(),
+            None => {
+                self.add_line(cx);
+                let Some(line) = self.form.as_ref().and_then(|f| f.lines.last()) else {
+                    return true;
+                };
+                line.picker.focus_handle(cx)
+            }
+        };
+        window.focus(&next, cx);
+        // A new row is not drawn yet.
+        window.on_next_frame(kit::reveal_focus);
+        true
+    }
+
+    /// The box F12 fills: the focused one, or else the first account still to be picked.
+    fn cell(&self, window: &Window, cx: &gpui::App) -> Option<Cell> {
+        let boxes = self.boxes(cx);
+        if let Some((cell, _)) = boxes.iter().find(|(_, f)| f.is_focused(window)) {
+            return *cell;
+        }
+        let lines = &self.form.as_ref()?.lines;
+        let empty = lines.iter().position(|l| l.account.is_none());
+        empty.map(Cell::Account)
+    }
+
+    /// F11: the account search of the row in focus, of the filter when there is no form.
+    fn search_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picker = match &self.form {
+            None => self.picker.clone(),
+            Some(form) => {
+                if form.lines.iter().any(|l| l.picker.read(cx).is_open()) {
+                    return;
+                }
+                let row = match self.cell(window, cx) {
+                    Some(Cell::Account(i) | Cell::Debit(i) | Cell::Credit(i)) => Some(i),
+                    _ => form.lines.iter().position(|l| l.account.is_none()),
+                };
+                let line = row.and_then(|i| form.lines.get(i));
+                let Some(line) = line.or_else(|| form.lines.last()) else {
+                    return;
+                };
+                line.picker.clone()
+            }
+        };
+        picker.update(cx, |picker, cx| picker.open(window, cx));
+    }
+
     /// Records the form as a draft or as a final entry, then opens a fresh one on the same date.
     fn save(&mut self, status: EntryStatus, window: &mut Window, cx: &mut Context<Self>) {
         kit::close_menu();
@@ -1266,11 +1419,9 @@ impl Journal {
                 };
                 let saved = format!("פקודה {} {what}", reference(&entry));
                 self.reveal(entry.date, cx);
-                self.start_new(Some(draft.date), cx);
+                self.start_new(Some(draft.date), window, cx);
                 if let Some(form) = &mut self.form {
                     form.saved = Some(saved);
-                    let next = form.reference.focus_handle(cx);
-                    window.focus(&next, cx);
                 }
             }
         }
@@ -1316,7 +1467,7 @@ impl Journal {
         if !matches!(step, "new" | "new-filled" | "new-saved") {
             return;
         }
-        self.start_new(None, cx);
+        self.start_new(None, window, cx);
         if step == "new" {
             return;
         }
@@ -1459,9 +1610,8 @@ impl Journal {
             e.as_deref()
                 .map(|e| kit::small(t(e)).text_color(th::danger()))
         };
-        let input = |label: &str, width: f32, field: &Entity<Field>, cell, cx: &mut _| {
-            let field = on_f12(field.clone(), cell, cx);
-            kit::labelled(label, div().w(px(width)).child(field))
+        let input = |label: &str, width: f32, field: &Entity<Field>| {
+            kit::labelled(label, div().w(px(width)).child(field.clone()))
         };
         let number = kit::labelled("מספר", div().w(px(80.)).child(form.number.clone()));
         let free = (draft.number.is_empty() && !draft.reference.trim().is_empty()).then(|| {
@@ -1480,21 +1630,15 @@ impl Journal {
                 fixed("מספר", ltr(change.original.number.to_string())),
             ),
             None => (
-                input("אסמכתא", 140., &form.reference, Cell::Reference, cx),
+                input("אסמכתא", 140., &form.reference),
                 number.children(free),
             ),
         };
         let header = kit::filter_bar()
-            .child(input("תאריך", 130., &form.date, Cell::Date, cx).children(error(&problems.date)))
+            .child(input("תאריך", 130., &form.date).children(error(&problems.date)))
             .child(reference_box)
             .child(number_box)
-            .child(input(
-                "תיאור",
-                300.,
-                &form.description,
-                Cell::Description,
-                cx,
-            ));
+            .child(input("תיאור", 300., &form.description));
         let number_error = error(&problems.number);
 
         let heading = line_row(
@@ -1506,15 +1650,6 @@ impl Journal {
         let mut lines = kit::card().gap(px(th::S_8)).child(heading);
         for (index, line) in form.lines.iter().enumerate() {
             let id = line.id;
-            let picker = line.picker.clone();
-            let account = on_f12(line.picker.clone(), Cell::Account(index), cx).on_key_down(
-                move |event, window, cx| {
-                    if event.keystroke.key == "f11" {
-                        picker.update(cx, |picker, cx| picker.open(window, cx));
-                        cx.stop_propagation();
-                    }
-                },
-            );
             let remove = kit::button(
                 ("journal-line-remove", id),
                 t("הסרה"),
@@ -1527,9 +1662,9 @@ impl Journal {
                 cx.notify();
             }));
             let row = line_row(
-                account,
-                on_f12(line.debit.clone(), Cell::Debit(index), cx),
-                on_f12(line.credit.clone(), Cell::Credit(index), cx),
+                line.picker.clone(),
+                line.debit.clone(),
+                line.credit.clone(),
                 remove,
             );
             let wrong = problems.lines.get(index).and_then(error);
@@ -1542,7 +1677,7 @@ impl Journal {
             .accounts
             .is_empty()
             .then(|| kit::fill(kit::small(t("אין בספר חשבונות"))).text_color(th::danger()));
-        let keys = "F11 חיפוש חשבון, F12 העתקה מהשורה או מהפקודה הקודמת, = השלמה לאיזון";
+        let keys = "Enter לשדה הבא, Ctrl+Enter שמירה, Ctrl+S טיוטה, Esc חזרה, F11 חיפוש חשבון, F12 העתקה מהשורה או מהפקודה הקודמת, = השלמה לאיזון";
         let lines = lines
             .children(none)
             .child(kit::note(t(keys)))

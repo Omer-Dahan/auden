@@ -442,6 +442,10 @@ impl Shell {
         let screen: kit::ScreenKeys = match self.page {
             _ if self.in_launcher => &[],
             Page::Journal => &[
+                ("Enter", "לשדה הבא, ומהאחרון לשורה חדשה"),
+                ("Ctrl+Enter", "שמירת הפקודה"),
+                ("Ctrl+S", "שמירה כטיוטה"),
+                ("Esc", "חזרה לרשימה"),
                 ("F11", "בחירת חשבון"),
                 ("F12", "העתקה מהשורה שמעל"),
                 ("=", "השלמת הסכום לאיזון"),
@@ -865,6 +869,16 @@ impl Render for Shell {
                     d.child(kit::enter_page(enter, page, self.forward))
                 }
             })
+            .when(self.page == Page::Journal, |d| {
+                let journal = self.journal.clone();
+                let escape = self.journal.clone();
+                d.capture_key_down(move |event, window, cx| {
+                    journal.update(cx, |view, cx| view.screen_key(event, window, cx))
+                })
+                .on_key_down(move |event, _, cx| {
+                    escape.update(cx, |view, cx| view.escape(event, cx))
+                })
+            })
             .children(veil);
         let dialog = match self.page {
             Page::Customers => self.customers.update(cx, |view, cx| view.dialog(cx)),
@@ -1060,6 +1074,77 @@ mod tests {
             seen += 1;
         }
         assert!(seen > 40);
+    }
+
+    #[gpui::test]
+    fn a_journal_entry_is_recorded_with_keys_only(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (shell, cx) = open(cx, dir.path(), "");
+        let journal = shell.read_with(cx, |shell, _| shell.journal.clone());
+        let keys = |cx: &mut VisualTestContext, keys: &'static str| {
+            press(cx, keys);
+            cx.run_until_parked();
+        };
+        let type_in = |cx: &mut VisualTestContext, text: &str| {
+            cx.simulate_input(text);
+            cx.run_until_parked();
+        };
+        let status = |cx: &mut VisualTestContext, reference: &str| {
+            journal.read_with(cx, |journal, _| journal.listed(reference))
+        };
+        // An account by its code, then on to the debit box.
+        let account = |cx: &mut VisualTestContext, code: &str| {
+            keys(cx, "f11");
+            type_in(cx, code);
+            keys(cx, "enter");
+            keys(cx, "enter");
+        };
+
+        keys(cx, "ctrl-1");
+        // The list opens on the button that starts an entry, and the form on its date.
+        keys(cx, "enter");
+        // From the date to the reference, past the number, to the description.
+        keys(cx, "enter");
+        type_in(cx, "7001");
+        keys(cx, "enter enter");
+        type_in(cx, "keys only");
+        keys(cx, "enter");
+        account(cx, "5000");
+        type_in(cx, "100");
+        keys(cx, "enter enter");
+        account(cx, "1020");
+        keys(cx, "enter");
+        type_in(cx, "60");
+        // The last box of the last row starts another one.
+        keys(cx, "enter");
+        account(cx, "1400");
+        keys(cx, "enter");
+        type_in(cx, "40");
+        keys(cx, "ctrl-enter");
+        keys(cx, "escape");
+        assert_eq!(status(cx, "7001"), Some((false, 10_000)));
+
+        // F12 takes the header from the entry above; Ctrl+S keeps it as a draft.
+        keys(cx, "enter");
+        keys(cx, "enter");
+        type_in(cx, "7002");
+        keys(cx, "enter enter f12 enter");
+        keys(cx, "f12 enter f12 enter enter");
+        account(cx, "1020");
+        keys(cx, "enter");
+        type_in(cx, "=");
+        keys(cx, "ctrl-s");
+        // The fresh form holds nothing, so one Escape leaves it.
+        keys(cx, "escape");
+        assert_eq!(status(cx, "7002"), Some((true, 10_000)));
+
+        // A form with something in it asks twice.
+        keys(cx, "enter enter");
+        type_in(cx, "7003");
+        keys(cx, "escape");
+        assert_eq!(journal.read_with(cx, |j, _| j.scroll_id()), "journal-new");
+        keys(cx, "escape");
+        assert_eq!(journal.read_with(cx, |j, _| j.scroll_id()), "journal");
     }
 
     #[gpui::test]

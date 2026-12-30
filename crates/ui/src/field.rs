@@ -396,6 +396,13 @@ pub struct AccountPicker {
 
 impl EventEmitter<Picked> for AccountPicker {}
 
+/// The box itself, not the search inside the open list.
+impl Focusable for AccountPicker {
+    fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
 impl AccountPicker {
     pub fn new(none: &'static str, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| Field::new(false, cx));
@@ -448,6 +455,10 @@ impl AccountPicker {
         let name = self.accounts.iter().find(|a| a.0 == code);
         let name = name.map_or("", |a| a.1.as_str());
         t(&format!("{} {name}", ltr(code.to_string())))
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
     }
 
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
