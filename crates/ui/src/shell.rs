@@ -167,6 +167,10 @@ pub struct Shell {
     /// `AUDEN_PAGE=kit`: the components gallery, which no command of the app leads to.
     gallery: Option<Entity<Gallery>>,
     focus: FocusHandle,
+    /// What is under the category bar: the focus lands on its first control.
+    page_focus: FocusHandle,
+    /// The page changed, and the focus moves into it once it is drawn.
+    landing: bool,
 }
 
 impl Shell {
@@ -180,6 +184,20 @@ impl Shell {
     ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let page_focus = cx.focus_handle();
+        // What had the focus is gone: a form or a question closed, or a view took another's place.
+        cx.on_focus_lost(window, |this, window, cx| {
+            // A form that is still open keeps the focus inside it; the root would leave it nowhere.
+            let open = window.focus_lost_restore_target(cx);
+            let open = open.filter(|handle| *handle != this.focus);
+            let target = open.unwrap_or_else(|| this.page_focus.clone());
+            // This runs inside the draw, where moving the focus asks for no frame to show it.
+            cx.defer_in(window, move |_, window, cx| {
+                window.focus(&target, cx);
+                window.focus_next(cx);
+            });
+        })
+        .detach();
         let gallery = (page == "kit").then(|| cx.new(Gallery::new));
         let page = Page::ALL.into_iter().find(|p| p.id() == page);
         let in_launcher = page.is_none() || source.book.is_none();
@@ -217,8 +235,9 @@ impl Shell {
         let menubar = cx.new(Menubar::new);
         cx.observe(&menubar, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&menubar, window, |this, _, &target, window, cx| {
-            // The category that had the focus is done; Tab starts over from the window.
-            window.focus(&this.focus, cx);
+            // The category that had the focus is done.
+            this.landing = true;
+            window.focus(&this.page_focus, cx);
             this.go(target, cx);
         })
         .detach();
@@ -366,6 +385,8 @@ impl Shell {
             menubar,
             gallery,
             focus,
+            page_focus,
+            landing: false,
         }
     }
 
@@ -599,6 +620,7 @@ impl Shell {
             .flex_1()
             .min_h(px(0.))
             .w_full()
+            .track_focus(&self.page_focus)
             .child(kit::page_with_header("launcher", brand::header(add), body));
         let page = kit::enter_page("launcher-enter", page, self.forward);
         self.root(cx)
@@ -608,6 +630,10 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.landing) {
+            // Deferred until this frame is drawn: only then are the page's controls known.
+            cx.defer_in(window, |_, window, cx| window.focus_next(cx));
+        }
         if let Some(gallery) = &self.gallery {
             let gallery = gallery.clone();
             return self.root(cx).child(Self::content().child(gallery));
@@ -742,6 +768,7 @@ impl Render for Shell {
         // A new id on each page replays the entrance.
         let enter = ("page-enter", self.page as usize);
         let card = div()
+            .track_focus(&self.page_focus)
             .relative()
             .flex_1()
             .min_h(px(0.))
@@ -772,5 +799,79 @@ impl Render for Shell {
         };
         self.root(cx)
             .child(Self::content().child(bar).child(card).children(dialog))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kit::keys::press;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    fn open<'a>(
+        cx: &'a mut TestAppContext,
+        dir: &std::path::Path,
+        dialog: &'static str,
+    ) -> (Entity<Shell>, &'a mut VisualTestContext) {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+        let source = crate::demo::create(dir, today).unwrap();
+        cx.update(kit::bind_keys);
+        let (shell, cx) =
+            cx.add_window_view(|window, cx| Shell::new(source, "customers", dialog, window, cx));
+        cx.run_until_parked();
+        (shell, cx)
+    }
+
+    fn form_is_open(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
+        let customers = shell.read_with(cx, |shell, _| shell.customers.clone());
+        customers.update(cx, |view, cx| view.dialog(cx).is_some())
+    }
+
+    #[gpui::test]
+    fn escape_from_a_form_gives_the_focus_back_to_the_page(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (shell, cx) = open(cx, dir.path(), "add");
+        press(cx, "escape");
+        assert!(!form_is_open(&shell, cx));
+        // The page's first control is the button that opens the form.
+        press(cx, "enter");
+        assert!(form_is_open(&shell, cx));
+    }
+
+    #[gpui::test]
+    fn a_view_that_replaces_another_takes_the_focus(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (shell, cx) = open(cx, dir.path(), "");
+        let customers = shell.read_with(cx, |shell, _| shell.customers.clone());
+        let inside = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                let page = &shell.read(cx).page_focus;
+                page.contains_focused(window, cx) && !page.is_focused(window)
+            })
+        };
+        // Tab past the category bar onto "add", which the card view removes.
+        for _ in 0..16 {
+            if inside(cx) {
+                break;
+            }
+            press(cx, "tab");
+        }
+        assert!(inside(cx));
+        customers.update(cx, |view, cx| view.show_first(cx));
+        cx.run_until_parked();
+        assert!(inside(cx));
+    }
+
+    #[gpui::test]
+    fn a_page_picked_from_the_category_bar_takes_the_focus(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (shell, cx) = open(cx, dir.path(), "");
+        let menubar = shell.read_with(cx, |shell, _| shell.menubar.clone());
+        menubar.update(cx, |_, cx| cx.emit(Target::Documents));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let page = &shell.read(cx).page_focus;
+            assert!(page.contains_focused(window, cx) && !page.is_focused(window));
+        });
     }
 }

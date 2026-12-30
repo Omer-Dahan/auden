@@ -724,7 +724,7 @@ pub enum Variant {
 
 /// The box every button shares.
 fn frame_button(id: impl Into<ElementId>, label: SharedString) -> Stateful<Div> {
-    tabbable(ring_border(div().id(id)))
+    ring_border(div().id(id))
         .h(px(th::CTL_H))
         .px(px(18.))
         .flex()
@@ -738,7 +738,7 @@ fn frame_button(id: impl Into<ElementId>, label: SharedString) -> Stateful<Div> 
 }
 
 pub fn button(id: impl Into<ElementId>, label: SharedString, variant: Variant) -> Stateful<Div> {
-    let base = frame_button(id, label).cursor_pointer();
+    let base = tabbable(frame_button(id, label)).cursor_pointer();
     let fill = |b: Stateful<Div>, bg: Hsla, fg: Hsla| {
         b.bg(bg).text_color(fg).font_weight(FontWeight::BOLD)
     };
@@ -812,7 +812,7 @@ pub fn button_in(
 }
 
 /// A button with nothing to do right now: same box as `button`, but neutral and flat, so it does
-/// not read as a faded active one, and with no hover.
+/// not read as a faded active one, with no hover and no tab stop.
 pub fn disabled_button(id: impl Into<ElementId>, label: SharedString) -> Stateful<Div> {
     frame_button(id, label)
         .bg(th::wash())
@@ -1015,6 +1015,17 @@ fn menu(
             cx.stop_propagation();
             set(&id3, to, true, w);
             MENU_SCROLL.with(|s| s.scroll_to_item(to));
+        })
+        // Tab leaves the menu behind.
+        .on_action(|_: &FocusNext, w, cx| {
+            close_menu();
+            w.refresh();
+            cx.propagate();
+        })
+        .on_action(|_: &FocusPrev, w, cx| {
+            close_menu();
+            w.refresh();
+            cx.propagate();
         });
     let list = open.map(|(hot, keyed)| {
         let rows = menu_rows(&id, items, hot, keyed, move |i, w, cx| {
@@ -1964,6 +1975,14 @@ mod tests {
         // Closed, with the focus still on the combo: Enter opens it again and picks nothing.
         press(cx, "enter up enter");
         assert_eq!(take(&log), ["picked 1"]);
+    }
+
+    #[gpui::test]
+    fn tab_closes_an_open_menu(cx: &mut TestAppContext) {
+        let (_, log, cx) = open(cx);
+        // Back on the combo, Enter opens the menu again; were it still open, it would pick.
+        press(cx, "tab tab tab enter down tab shift-tab enter");
+        assert_eq!(take(&log), Vec::<String>::new());
     }
 
     #[gpui::test]
