@@ -262,7 +262,11 @@ def main():
     OUT.joinpath("auden-mark.svg").write_text(mark)
 
     with renderer() as render:
-        icons = {s: render(mark, s, s) for s in ICON_SIZES}
+        # small sizes have a hand-hinted drawing on the pixel grid next to the icons
+        icons = {}
+        for s in ICON_SIZES:
+            hinted = OUT / f"icons/auden-{s}.svg"
+            icons[s] = render(hinted.read_text() if hinted.exists() else mark, s, s)
     for size, im in icons.items():
         im.save(OUT / f"icons/auden-{size}.png", optimize=True)
     write_ico(OUT / "icons/auden.ico", [icons[s] for s in ICO_SIZES])

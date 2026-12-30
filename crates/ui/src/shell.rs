@@ -24,7 +24,7 @@ use crate::theme as th;
 use chrono::Datelike;
 use gpui::{
     AnyElement, Context, Div, Entity, FocusHandle, KeyDownEvent, Window, WindowControlArea, div,
-    img, prelude::*, px,
+    prelude::*, px,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -661,17 +661,10 @@ fn today_line(today: chrono::NaiveDate) -> String {
     }
 }
 
-/// The window's title strip: the mark and the product's name. On Windows it replaces the system's
-/// title bar, so it also carries the drag area and the caption buttons.
-fn title_strip() -> Div {
-    let name = kit::row()
-        .flex_1()
-        .h_full()
-        .items_center()
-        .gap(px(th::S_8))
-        .px(px(th::S_16))
-        .child(img(brand::mark()).size(px(16.)))
-        .child(kit::small("Auden"));
+/// The window's title strip. On Windows it replaces the system's title bar, so it also carries
+/// the drag area and the caption buttons.
+fn title_strip(entered: Option<(&str, &str)>) -> Div {
+    let name = brand::title(entered);
     let caption = |id: &'static str, icon: kit::Icon, area: WindowControlArea| {
         kit::ring_border(div().id(id))
             .w(px(44.))
@@ -723,6 +716,12 @@ fn load_dashboard(source: &home::Source) -> Result<dashboard::Data, String> {
 impl Shell {
     /// The window's root, the same on the launcher and in a workspace.
     fn root(&self, cx: &mut Context<Self>) -> Div {
+        let entered = self.source.book.as_deref().filter(|_| !self.in_launcher);
+        let entered = entered.map(|number| {
+            let found = self.launcher.read(cx).find(number);
+            let name = found.map_or_else(|| number.to_owned(), |b| b.name.clone());
+            (name, number.to_owned())
+        });
         div()
             .flex()
             .flex_col()
@@ -742,7 +741,9 @@ impl Shell {
             .text_size(px(th::FS_14))
             .font_family(th::UI_FONT)
             .font_features(th::tabular())
-            .child(title_strip())
+            .child(title_strip(
+                entered.as_ref().map(|(n, b)| (n.as_str(), b.as_str())),
+            ))
     }
 
     /// What is under the title strip; dialogs cover it and leave the strip usable.

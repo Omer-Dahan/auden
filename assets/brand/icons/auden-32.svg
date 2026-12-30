@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+<title>auden, hinted for 32 px</title>
+<defs><linearGradient id="d" gradientUnits="userSpaceOnUse" x1="0" y1="2" x2="0" y2="30"><stop offset="0" stop-color="#17d8f8"/><stop offset="0.5" stop-color="#09b2fd"/><stop offset="1" stop-color="#0163fa"/></linearGradient></defs>
+<path fill="url(#d)" d="M21 5Q21 2 24 2Q25 2 25 3V20.5C25 26 21 30 15.5 30C10 30 6 26.2 6 22C6 17.5 10 14 15.5 14H21ZM21 17H15.5C12 17 9 19.2 9 22C9 24.8 12 27 15.5 27C19 27 21 24.3 21 20.5ZM11 8H14V12H11ZM16 5H19V12H16Z"/>
+</svg>

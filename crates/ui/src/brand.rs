@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use gpui::{AnyElement, Div, Image, ImageFormat, div, img, prelude::*, px};
+use gpui::{AnyElement, Div, Image, ImageFormat, SharedString, div, img, prelude::*, px};
 
 use crate::kit::{self, t};
 use crate::theme as th;
@@ -10,6 +10,9 @@ use crate::theme as th;
 const WORDMARK_LIGHT: &str = include_str!("../../../assets/brand/auden-wordmark-light.svg");
 const WORDMARK_DARK: &str = include_str!("../../../assets/brand/auden-wordmark.svg");
 const ICON: &[u8] = include_bytes!("../../../assets/brand/icons/auden-256.png");
+
+/// Twice the strip's 16 px, from the drawing hinted to that grid.
+const STRIP_ICON: &[u8] = include_bytes!("../../../assets/brand/icons/auden-32.png");
 
 const WORDMARK_HEIGHT: f32 = 36.;
 /// Width over height of the wordmark's view box.
@@ -62,10 +65,45 @@ pub fn header(actions: Option<AnyElement>) -> Div {
 }
 
 /// The small mark of the window's title strip.
-pub fn mark() -> Arc<Image> {
-    static MARK: std::sync::LazyLock<Arc<Image>> =
-        std::sync::LazyLock::new(|| Arc::new(Image::from_bytes(ImageFormat::Png, ICON.to_vec())));
+fn mark() -> Arc<Image> {
+    static MARK: std::sync::LazyLock<Arc<Image>> = std::sync::LazyLock::new(|| {
+        Arc::new(Image::from_bytes(ImageFormat::Png, STRIP_ICON.to_vec()))
+    });
     MARK.clone()
+}
+
+/// The words of the title strip: the product, then past one rule the entered business's name and
+/// the number of its book. All one size; ink and muted tell them apart.
+pub fn title(entered: Option<(&str, &str)>) -> Div {
+    let words = |text: SharedString, color| {
+        div()
+            .text_size(px(th::FS_12))
+            .text_color(color)
+            .whitespace_nowrap()
+            .child(text)
+    };
+    kit::row()
+        .flex_1()
+        .min_w(px(0.))
+        .h_full()
+        .items_center()
+        .gap(px(th::S_8))
+        .px(px(th::S_16))
+        .child(img(mark()).size(px(16.)).flex_none())
+        .child(words("Auden".into(), th::ink()).flex_none())
+        .when_some(entered, |strip, (business, number)| {
+            strip
+                .child(
+                    div()
+                        .flex_none()
+                        .mx(px(th::S_4))
+                        .w(px(1.))
+                        .h(px(th::S_16))
+                        .bg(th::divider()),
+                )
+                .child(words(t(business), th::ink()).min_w(px(0.)).truncate())
+                .child(words(t(&format!("ספר {}", kit::ltr(number))), th::muted()).flex_none())
+        })
 }
 
 /// Shown by X11. Windows takes the icon embedded by the build script.
