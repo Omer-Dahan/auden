@@ -7,7 +7,8 @@
 # AUDEN_DEMO=1 fills it with sample data; AUDEN_DB and AUDEN_BOOK show real files.
 # AUDEN_SIZE=<w>x<h> sizes screen and window; AUDEN_DIALOG=add|invalid opens the add dialog,
 # detail the first customer card or, on documents, the newest tax invoice.
-# On the launcher menu|edit|delete opens the first card's menu, edit dialog or deletion question.
+# On the launcher menu|edit|delete opens the first row's menu, edit dialog or deletion question,
+# and filter|nomatch types a search that keeps one business or none.
 # On documents new|new-filled|new-issued opens the invoice form, fills it, and saves it.
 # On receipts new|new-filled|new-saved does the same with the receipt form, and with AUDEN_DEMO=1
 # donation|donation-saved|donation-expired fills a donation, saves it, or is refused.

@@ -305,7 +305,7 @@ impl Shell {
                 }
             });
         }
-        if in_launcher && matches!(dialog, "menu" | "edit" | "delete") {
+        if in_launcher && matches!(dialog, "menu" | "edit" | "delete" | "filter" | "nomatch") {
             launcher.update(cx, |view, cx| view.script_first(dialog, window, cx));
         }
         if !in_launcher && page == Page::Customers {
@@ -1398,6 +1398,24 @@ mod tests {
         keys(cx, "down up enter");
         assert!(!shell.read_with(cx, |shell, _| shell.in_launcher));
         assert!(launcher.read_with(cx, |l, _| l.find("513456780").is_some()));
+
+        // The arrows move between the rows; Enter opens the one in focus, and Tab reaches its
+        // menu.
+        let entered = |cx: &mut VisualTestContext| {
+            shell.read_with(cx, |shell, _| {
+                (!shell.in_launcher).then(|| shell.source.book.clone())
+            })
+        };
+        keys(cx, "ctrl-b");
+        keys(cx, "enter");
+        let first = entered(cx).expect("the first business");
+        keys(cx, "ctrl-b");
+        keys(cx, "down down enter");
+        let second = entered(cx).expect("the second business");
+        assert_ne!(first, second);
+        keys(cx, "ctrl-b");
+        keys(cx, "down down tab tab enter down escape");
+        assert!(entered(cx).is_none());
     }
 
     #[gpui::test]

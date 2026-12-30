@@ -232,13 +232,15 @@ impl Launcher {
         cx.notify();
     }
 
-    /// `AUDEN_DIALOG=menu|edit|delete`: the first card's menu and what it leads to, for
-    /// screenshots.
+    /// `AUDEN_DIALOG=menu|edit|delete`: the first row's menu and what it leads to, and
+    /// `filter|nomatch`: a search that keeps one business or none. For screenshots.
     pub fn script_first(&mut self, step: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(number) = self.taken().first().map(|b| b.number.clone()) else {
             return;
         };
         match step {
+            "filter" => self.script_search("אלון", cx),
+            "nomatch" => self.script_search("zzz", cx),
             "menu" => kit::open_menu(menu_id(&number)),
             "edit" => self.open_edit(&number, window, cx),
             "delete" => self.ask_delete(&number, window, cx),

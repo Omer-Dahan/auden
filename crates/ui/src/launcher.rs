@@ -1,5 +1,5 @@
-//! The first screen: every registered business (רשימת עוסקים) as a card. Entering one opens its
-//! workspace; `businesses` holds the dialogs that add, edit and delete one.
+//! The first screen: every registered business (רשימת עוסקים) as a row of a ledger. Entering one
+//! opens its workspace; `businesses` holds the dialogs that add, edit and delete one.
 
 use std::path::{Path, PathBuf};
 
@@ -8,7 +8,7 @@ use auden_store::BusinessDb;
 use chrono::NaiveDate;
 use gpui::{
     Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent,
-    SharedString, Stateful, Window, div, prelude::*, px,
+    MouseButton, SharedString, Stateful, Window, div, prelude::*, px,
 };
 
 use crate::businesses::{Deletion, Form};
@@ -67,8 +67,13 @@ pub struct Launcher {
     /// Focus handles of the deletion question's buttons.
     pub(crate) confirm: FocusHandle,
     pub(crate) cancel: FocusHandle,
-    /// One per business of `list`: its enter button.
+    /// One per business of `list`: its row.
     entries: Vec<FocusHandle>,
+    /// The business picked with the arrows or the mouse. While the search hides it, or before
+    /// any pick, the first one shown stands in.
+    selected: Option<BusinessNumber>,
+    /// Focus handle of the empty state's button.
+    first: FocusHandle,
     /// The focus goes to the search box once it is drawn.
     landing: bool,
 }
@@ -89,6 +94,8 @@ impl Launcher {
             confirm: cx.focus_handle(),
             cancel: cx.focus_handle(),
             entries: Vec::new(),
+            selected: None,
+            first: cx.focus_handle().tab_index(0).tab_stop(true),
             landing: true,
         };
         this.reload();
@@ -112,13 +119,20 @@ impl Launcher {
         self.deletion = None;
         self.search.update(cx, |f, cx| f.set("", cx));
         self.reload();
+        self.selected = None;
         self.landing = true;
         cx.notify();
     }
 
     pub fn take_land(&mut self, cx: &gpui::App) -> Option<FocusHandle> {
-        let free = self.form.is_none() && self.deletion.is_none() && !self.is_empty();
-        (std::mem::take(&mut self.landing) && free).then(|| self.search.focus_handle(cx))
+        let free = self.form.is_none() && self.deletion.is_none();
+        (std::mem::take(&mut self.landing) && free).then(|| {
+            if self.is_empty() {
+                self.first.clone()
+            } else {
+                self.search.focus_handle(cx)
+            }
+        })
     }
 
     /// The businesses the search shows, by their place in the list.
@@ -130,7 +144,17 @@ impl Launcher {
             .collect()
     }
 
-    /// Down and Up walk the cards from the search box; Enter there opens the first one.
+    /// The row Enter opens, by its place in the list: the picked one while it is shown.
+    fn current(&self, found: &[usize]) -> Option<usize> {
+        let picked = found.iter().copied().find(|&i| {
+            let business = self.taken().get(i);
+            business.is_some_and(|b| Some(&b.number) == self.selected.as_ref())
+        });
+        picked.or_else(|| found.first().copied())
+    }
+
+    /// Down from the search box goes to the selected row, then Down and Up move between the rows
+    /// and Up from the first goes back. Enter in the search box opens the selected one.
     pub fn screen_key(
         &mut self,
         event: &KeyDownEvent,
@@ -138,26 +162,42 @@ impl Launcher {
         cx: &mut Context<Self>,
     ) {
         let found = self.found(cx);
+        let Some(current) = self.current(&found) else {
+            return;
+        };
         let search = self.search.focus_handle(cx);
-        let shown: Vec<FocusHandle> = found
+        let searching = search.is_focused(window);
+        let in_rows = found
             .iter()
-            .filter_map(|&i| self.entries.get(i).cloned())
-            .collect();
-        let taken = match doc_new::form_key(event, cx) {
-            Some(FormKey::Next) if search.is_focused(window) => {
-                if let Some(business) = found.first().and_then(|&i| self.taken().get(i)) {
+            .filter_map(|&i| self.entries.get(i))
+            .any(|row| row.contains_focused(window, cx));
+        let at = found.iter().position(|&i| i == current).unwrap_or(0);
+        let to = match doc_new::form_key(event, cx) {
+            Some(FormKey::Next) if searching => {
+                if let Some(business) = self.taken().get(current) {
                     cx.emit(Event::Selected(business.number.as_str().to_owned()));
                 }
-                true
+                Some(None)
             }
-            Some(FormKey::Up) => doc_new::walk_offers(&search, &shown, false, window, cx),
-            Some(FormKey::Down) => doc_new::walk_offers(&search, &shown, true, window, cx),
-            _ => false,
+            Some(FormKey::Down) if searching => Some(Some(current)),
+            Some(FormKey::Down) if in_rows => Some(found.get(at + 1).copied().or(Some(current))),
+            Some(FormKey::Up) if in_rows && at == 0 => {
+                doc_new::focus_on(&search, window, cx);
+                Some(None)
+            }
+            Some(FormKey::Up) if in_rows => Some(Some(found[at - 1])),
+            _ => None,
         };
-        if taken {
-            cx.stop_propagation();
-            window.prevent_default();
+        let Some(to) = to else { return };
+        if let Some(i) = to {
+            self.selected = self.taken().get(i).map(|b| b.number.clone());
+            if let Some(row) = self.entries.get(i) {
+                doc_new::focus_on(row, window, cx);
+            }
+            cx.notify();
         }
+        cx.stop_propagation();
+        window.prevent_default();
     }
 
     pub fn escape(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -166,6 +206,10 @@ impl Launcher {
             doc_new::focus_on(&self.search.focus_handle(cx), window, cx);
             cx.stop_propagation();
         }
+    }
+
+    pub(crate) fn script_search(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.search.update(cx, |f, cx| f.set(text, cx));
     }
 
     pub fn find(&self, number: &str) -> Option<&Business> {
@@ -199,101 +243,174 @@ impl Launcher {
             ));
         }
         if self.is_empty() {
-            let empty = kit::empty_state(
-                Icon::Server,
-                t("עדיין אין עוסקים רשומים"),
-                Some(self.add_button(cx)),
-            );
-            return page.child(empty);
+            return page.child(self.first_business(cx));
         }
         while self.entries.len() < self.taken().len() {
-            self.entries
-                .push(cx.focus_handle().tab_index(0).tab_stop(true));
+            self.entries.push(cx.focus_handle().tab_index(0));
         }
         let search = kit::setting(t("חיפוש"))
             .sub(t("לפי שם העסק או מספרו"))
             .card(div().w(px(260.)).child(self.search.clone()));
-        let text = self.search.read(cx).text().to_owned();
-        let cards: Vec<_> = self
-            .taken()
+        let found = self.found(cx);
+        let current = self.current(&found);
+        let total = self.taken().len();
+        let filtered = found.len() < total && !found.is_empty();
+        let count = filtered.then(|| {
+            let line = format!("מוצגים {} מתוך {total} עסקים", found.len());
+            kit::note(t(&line))
+        });
+        let rows: Vec<Div> = found
             .iter()
-            .zip(&self.figures)
             .enumerate()
-            .filter(|(_, (business, _))| matches(business, &text))
-            .map(|(i, (business, figures))| {
+            .map(|(at, &i)| {
+                let business = &self.list.as_deref().unwrap_or_default()[i];
                 let refused = self.refusal(&business.number, cx);
+                let place = Place {
+                    i,
+                    selected: current == Some(i),
+                    focus: self.entries[i].clone().tab_stop(current == Some(i)),
+                };
+                let business = &self.taken()[i];
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(th::S_4))
+                    .when(at > 0, |d| d.border_t_1().border_color(th::line()))
                     .children(refused)
-                    .child(card(i, business, figures.as_ref(), &self.entries[i], cx))
+                    .child(ledger_row(place, business, self.figures[i].as_ref(), cx))
             })
             .collect();
-        let found = if cards.is_empty() {
-            let clear = kit::clear_filter("launcher-clear").on_click(
-                cx.listener(|this, _, _, cx| this.search.update(cx, |f, cx| f.set("", cx))),
-            );
+        let ledger = if rows.is_empty() {
+            let clear =
+                kit::clear_filter("launcher-clear").on_click(cx.listener(|this, _, window, cx| {
+                    this.search.update(cx, |f, cx| f.set("", cx));
+                    doc_new::focus_on(&this.search.focus_handle(cx), window, cx);
+                }));
             kit::no_results(t("אין עוסק שמתאים לחיפוש"), clear)
         } else {
-            div().flex().flex_col().gap(px(th::S_8)).children(cards)
+            kit::card()
+                .p(px(th::S_4))
+                .gap(px(0.))
+                .child(headings())
+                .children(rows)
         };
-        let keys = "Enter כניסה לראשון, חצים בין העסקים, Esc ניקוי החיפוש";
-        page.child(search).child(found).child(kit::note(t(keys)))
+        let keys = "חצים לבחירת עסק, Enter לכניסה, Tab לתפריט, Esc לניקוי החיפוש";
+        page.child(search)
+            .children(count)
+            .child(ledger)
+            .child(kit::note(t(keys)))
+    }
+
+    /// The empty registry: what the screen is for and the way to start.
+    fn first_business(&self, cx: &mut Context<Self>) -> Div {
+        let add = kit::button(
+            "add-first-business",
+            t("הוספת העסק הראשון"),
+            Variant::Primary,
+        )
+        .track_focus(&self.first)
+        .on_click(cx.listener(|this, _, window, cx| this.open_form(window, cx)));
+        let why = "לכל עסק ספר חשבונות נפרד. מתחילים בשם העסק ובמספר העוסק או הח.פ.";
+        kit::card()
+            .py(px(th::S_24))
+            .items_center()
+            .gap(px(th::S_12))
+            .child(kit::icon(Icon::Server, 28., th::subtle()))
+            .child(kit::strong(t("עדיין אין עוסקים רשומים")))
+            .child(kit::para(t(why)))
+            .child(add)
     }
 }
 
-/// A click anywhere on the card enters; the button is the keyboard's way in.
-fn card(
+/// Widths of the ledger's columns after the name.
+const OPEN_W: f32 = 150.;
+const BALANCE_W: f32 = 130.;
+/// The enter button and the menu.
+const ACTIONS_W: f32 = 116.;
+
+/// The columns every row of the ledger lines up under.
+fn columns_row() -> Div {
+    kit::row().items_center().gap(px(th::S_16)).px(px(th::S_12))
+}
+
+fn headings() -> Div {
+    columns_row()
+        .h(px(th::TABLE_HEAD_H))
+        .border_b_1()
+        .border_color(th::divider())
+        .child(kit::fill(kit::small(t("עסק"))).flex_1().min_w(px(0.)))
+        .child(
+            div()
+                .w(px(OPEN_W))
+                .child(kit::figure(kit::small(t("מסמכים פתוחים")))),
+        )
+        .child(
+            div()
+                .w(px(BALANCE_W))
+                .child(kit::figure(kit::small(t("יתרה פתוחה")))),
+        )
+        .child(div().w(px(ACTIONS_W)))
+}
+
+/// Where a row stands in the ledger.
+struct Place {
     i: usize,
+    selected: bool,
+    focus: FocusHandle,
+}
+
+/// A click anywhere on the row enters, as do Enter and Space on the focused row.
+fn ledger_row(
+    place: Place,
     business: &Business,
     figures: Option<&Figures>,
-    focus: &FocusHandle,
     cx: &mut Context<Launcher>,
 ) -> Stateful<Div> {
+    let Place { i, selected, focus } = place;
     let number = business.number.as_str().to_owned();
     let about = format!("{} · {}", business.kind.label(), ltr(&number));
-    let figures = figures.map(|f| {
-        let count = match f.open_documents {
-            0 => "אין מסמכים פתוחים".to_owned(),
-            1 => "מסמך פתוח אחד".to_owned(),
-            n => format!("{n} מסמכים פתוחים"),
-        };
-        let balance = format!("יתרה פתוחה {}", ltr(ils(f.balance)));
-        kit::col()
-            .flex_none()
-            .child(kit::para(t(&balance)).text_color(th::ink()))
-            .child(kit::small(t(&count)))
-    });
+    // A book that was never opened, or cannot be read, has no figures.
+    let open = figures.map_or_else(|| "-".to_owned(), |f| f.open_documents.to_string());
+    let balance = figures.map_or_else(|| "-".to_owned(), |f| ils(f.balance));
     let state = (!business.active).then(|| kit::status(t("לא פעיל"), Tone::Neutral));
     let enter = {
         let number = number.clone();
         kit::button(("enter-business", i), t("כניסה"), Variant::Standard)
-            .track_focus(focus)
+            .tab_stop(selected)
             .on_click(cx.listener(move |_, _, _, cx| {
-                // The card under the button would enter a second time.
+                // The row under the button would enter a second time.
                 cx.stop_propagation();
                 cx.emit(Event::Selected(number.clone()));
             }))
     };
     let menu = div()
         .id(("business-menu", i))
-        // The card under the menu must not be entered.
+        // The row under the menu must not be entered.
         .on_click(|_, _, cx| cx.stop_propagation())
-        .child(more(&business.number, cx));
-    kit::row()
+        .child(more(&business.number, selected, cx));
+    let picked = business.number.clone();
+    let row = columns_row()
         .id(("business", i))
-        .items_center()
-        .gap(px(th::S_20))
-        .p(px(th::S_16))
-        .rounded(px(th::R_POP))
-        .bg(th::surface())
-        .border_1()
-        .border_color(th::line())
-        .shadow(th::lift())
-        .cursor_pointer()
-        .hover(kit::hover_card)
-        .active(kit::press_box)
+        .min_h(px(64.))
+        .py(px(th::S_8))
+        .rounded(px(th::R_CTL))
+        .cursor_pointer();
+    kit::revealable(kit::ring_border(row).track_focus(&focus))
+        .focus_visible(kit::ring)
+        .map(|row| {
+            if selected {
+                kit::selected_row(kit::hover_row(row))
+            } else {
+                row.hover(kit::hover_row)
+            }
+        })
+        .active(kit::press_row)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, cx| {
+                this.selected = Some(picked.clone());
+                cx.notify();
+            }),
+        )
         .on_click(cx.listener(move |_, _, _, cx| cx.emit(Event::Selected(number.clone()))))
         .child(
             kit::col()
@@ -301,19 +418,35 @@ fn card(
                 .min_w(px(0.))
                 .gap(px(th::S_4))
                 .child(
-                    kit::fill(
-                        kit::strong(t(&business.name))
-                            .text_size(px(th::FS_20))
-                            .font_weight(FontWeight::BOLD),
-                    )
-                    .truncate(),
+                    kit::row()
+                        .items_center()
+                        .gap(px(th::S_8))
+                        .child(
+                            kit::strong(t(&business.name))
+                                .min_w(px(0.))
+                                .text_size(px(th::FS_16))
+                                .font_weight(FontWeight::BOLD)
+                                .truncate(),
+                        )
+                        .children(state),
                 )
                 .child(kit::fill(kit::small(t(&about)))),
         )
-        .children(state)
-        .children(figures)
-        .child(enter)
-        .child(menu)
+        .child(div().w(px(OPEN_W)).child(kit::figure(kit::para(ltr(open)))))
+        .child(
+            div()
+                .w(px(BALANCE_W))
+                .child(kit::figure(kit::para(ltr(balance)).text_color(th::ink()))),
+        )
+        .child(
+            kit::row()
+                .w(px(ACTIONS_W))
+                .items_center()
+                .justify_end()
+                .gap(px(th::S_8))
+                .child(enter)
+                .child(menu),
+        )
 }
 
 /// The id of a card's "…" menu.
@@ -321,13 +454,13 @@ pub(crate) fn menu_id(number: &BusinessNumber) -> SharedString {
     format!("business-more-{number}").into()
 }
 
-fn more(number: &BusinessNumber, cx: &mut Context<Launcher>) -> Div {
+fn more(number: &BusinessNumber, stop: bool, cx: &mut Context<Launcher>) -> Div {
     let items = vec![
         MenuItem::new(t("עריכת פרטים")),
         MenuItem::new(t("מחיקה")).danger(),
     ];
     let (view, chosen) = (cx.entity(), number.clone());
-    kit::more(menu_id(number), items, move |i, window, cx| {
+    kit::more_in_row(menu_id(number), stop, items, move |i, window, cx| {
         view.update(cx, |this, cx| match i {
             0 => this.open_edit(&chosen, window, cx),
             _ => this.ask_delete(&chosen, window, cx),
