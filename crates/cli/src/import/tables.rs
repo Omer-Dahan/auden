@@ -13,7 +13,8 @@ use auden_import::columns::{
 };
 use auden_import::table::{self, Cell, Sheet};
 use auden_store::{
-    BookDb, BusinessDb, ImportTemplate, Plan, RowAction, StoreError, create_data_file,
+    BookDb, BusinessDb, ImportTemplate, Plan, RowAction, StoreError, counts_text, create_data_file,
+    section_name, totals_text, validation_text,
 };
 use chrono::{Datelike, NaiveDate};
 use clap::builder::PossibleValuesParser;
@@ -21,7 +22,7 @@ use clap::{Args, Subcommand};
 
 use super::{
     Loaded, OPTIONS_TEMPLATE, PreviewArgs, Refusal, Request, Scope, TEMPLATE, Target, blocking,
-    counts, open_book, save_plan, section_name, totals, validation,
+    open_book, save_plan,
 };
 use crate::journal::CliError;
 
@@ -416,10 +417,10 @@ pub(super) fn preview(
     issues.extend(plan.issues.iter().cloned());
 
     println!("יעד: העסק הנוכחי {}", request.business);
-    print!("{}", counts(&reading.batch, &plan));
-    print!("{}", totals(&reading.batch));
+    print!("{}", counts_text(&reading.batch, &plan));
+    print!("{}", totals_text(&reading.batch));
     print!("{}", date_range(&reading.batch));
-    print!("{}", validation(&issues));
+    print!("{}", validation_text(&issues));
     print!("{}", problems(&issues));
     if blocking(&issues) > 0 {
         let token = request.token(&plan.token)?;

@@ -762,7 +762,11 @@ thread_local! {
     /// first, and the click that follows must not open it again.
     static CLOSED: RefCell<Option<(SharedString, Instant)>> = const { RefCell::new(None) };
     static SWALLOW: Cell<bool> = const { Cell::new(false) };
+    /// Scroll position of the open menu, for one longer than `MENU_MAX_H`.
+    static MENU_SCROLL: gpui::ScrollHandle = gpui::ScrollHandle::new();
 }
+
+const MENU_MAX_H: f32 = 320.;
 
 /// Close the open menu (Tab moves on, a dialog opened, …).
 pub fn close_menu() {
@@ -833,6 +837,7 @@ fn menu(
             };
             cx.stop_propagation();
             set(&id3, to, w);
+            MENU_SCROLL.with(|s| s.scroll_to_item(to));
         });
     let any_checked = items.iter().any(|i| i.checked);
     let list = open.map(|hot| {
@@ -891,6 +896,9 @@ fn menu(
             .flex()
             .flex_col()
             .gap(px(2.))
+            .max_h(px(MENU_MAX_H))
+            .overflow_y_scroll()
+            .track_scroll(&MENU_SCROLL.with(Clone::clone))
             .on_mouse_down_out(move |_, w, _| {
                 close_menu();
                 CLOSED.with(|c| *c.borrow_mut() = Some((id4.clone(), Instant::now())));

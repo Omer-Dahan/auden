@@ -25,6 +25,7 @@ mod export;
 mod home;
 mod identity;
 mod import;
+mod import_report;
 mod import_template;
 mod item;
 mod journal;
@@ -95,6 +96,10 @@ pub use home::{HomeItem, HomeLayout, HomePreset, HomeSection};
 pub use identity::Channel;
 pub use identity::set_channel;
 pub use import::{ImportError, ImportRun, Plan, PlannedRow, RowAction, RunRecord};
+pub use import_report::{
+    BalanceRow, ImportTotals, SectionCount, counts_text, import_money, report_text, section_counts,
+    section_name, totals_text, validation_text,
+};
 pub use import_template::ImportTemplate;
 pub use journal::{PostOutcome, Posted};
 pub use maintenance::{ForeignImport, Imported};

@@ -13,7 +13,7 @@ use auden_store::{BookSettings, BusinessDb, ExpenseAccounts, PaymentAccounts};
 use chrono::{Days, NaiveDate};
 
 use crate::home::Source;
-use crate::import::{SAMPLE_FOLDER, SAMPLE_TABLE};
+use crate::import::{SAMPLE_FOLDER, SAMPLE_JOURNAL, SAMPLE_TABLE};
 
 const NUMBER: &str = "513456780";
 const RECEIVABLE: u32 = 1100;
@@ -238,14 +238,22 @@ pub fn create(dir: &Path, today: NaiveDate) -> Result<Source, Box<dyn Error>> {
 fn sample_sources(dir: &Path) -> std::io::Result<()> {
     std::fs::write(
         dir.join(SAMPLE_TABLE),
-        "\u{FEFF}מספר כרטיס,שם,עיר,טלפון,דוא\"ל,ימי אשראי\r\n\
-         101,משתלת הגליל,כרמיאל,04-5550111,office@galil.example,30\r\n\
-         102,סטודיו רימון,ירושלים,02-5550123,,45\r\n\
-         103,מאפיית השחר,נתניה,09-5550190,shahar@bakery.example,30\r\n\
-         104,דפוס אופק,פתח תקווה,03-5550164,,60\r\n\
-         105,מוסך הכרמל,חיפה,04-5550172,,30\r\n\
-         106,ספריית דעת,רחובות,08-5550135,,30\r\n",
+        "\u{FEFF}מספר כרטיס,שם,עיר,טלפון,דוא\"ל,ימי אשראי,ת\"ז,טלפון נוסף,הערות\r\n\
+         101,משתלת הגליל,כרמיאל,04-5550111,office@galil.example,30,,054-5550111,לקוח ותיק\r\n\
+         102,סטודיו רימון,ירושלים,02-5550123,,45,,,\r\n\
+         103,מאפיית השחר,נתניה,09-5550190,shahar@bakery.example,30,,,\r\n\
+         104,קפה הגינה,ראשון לציון,03-5550142,,45,514280957,,\r\n\
+         105,מוסך הכרמל,חיפה,04-5550172,,30,123456789,,\r\n\
+         106,ספריית דעת,רחובות,08-5550135,,30,,,\r\n",
     )?;
+    let journal = format!(
+        "\u{FEFF}תאריך,חשבון חובה,חשבון זכות,סכום,אסמכתא,פרטים\r\n\
+         04/01/2026,{RECEIVABLE},{INCOME},11800.00,501,מכירה בהקפה\r\n\
+         18/01/2026,{BANK},{RECEIVABLE},11800.00,502,תקבול מלקוח\r\n\
+         02/02/2026,{UTILITIES},{BANK},642.50,503,חשבון חשמל\r\n\
+         15/02/2026,{MATERIALS},{PAYABLE},3920.00,504,רכישת עץ אלון\r\n"
+    );
+    std::fs::write(dir.join(SAMPLE_JOURNAL), journal)?;
     let folder = dir.join(SAMPLE_FOLDER);
     std::fs::create_dir(&folder)?;
     let (ini, data) = uniform_sample();

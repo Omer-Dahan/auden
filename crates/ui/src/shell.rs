@@ -165,7 +165,7 @@ impl Shell {
         cx.observe(&sales, |_, _, cx| cx.notify()).detach();
         let settings = cx.new(|cx| Settings::new(source.db.clone(), source.book.clone(), cx));
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
-        let import = cx.new(|_| Import::new(source.db.clone()));
+        let import = cx.new(|cx| Import::new(source.db.clone(), source.book.clone(), cx));
         cx.observe(&import, |_, _, cx| cx.notify()).detach();
         let menubar = cx.new(Menubar::new);
         cx.observe(&menubar, |_, _, cx| cx.notify()).detach();
@@ -196,6 +196,8 @@ impl Shell {
                 this.sales
                     .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
                 this.settings
+                    .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
+                this.import
                     .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
             }
             this.dashboard = load_dashboard(&this.source);

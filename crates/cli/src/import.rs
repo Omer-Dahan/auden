@@ -2,21 +2,19 @@
 //! writes only what that plan described. Scan and preview never print customer rows.
 //! Directories are uniform exports; single files are tables, handled with [`tables`].
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use auden_core::account::Side;
 use auden_core::business::{Business, BusinessNumber, BusinessType};
 use auden_core::import::{Digest, ImportBatch, Issue, Mapping, Section, Severity};
-use auden_core::money::format_agorot;
-use auden_core::report::Period;
 use auden_import::columns::MappingError;
 use auden_import::table::TableError;
 use auden_import::uniform::{self, Summary, UniformError};
 use auden_store::{
-    BookDb, BusinessDb, Plan, RowAction, RunRecord, StoreError, create_data_dirs, create_data_file,
+    BookDb, BusinessDb, Plan, RunRecord, StoreError, counts_text, create_data_dirs,
+    create_data_file, report_text, section_name, totals_text, validation_text,
 };
 use chrono::{Datelike, NaiveDate};
 use clap::{Args, Subcommand, ValueEnum};
@@ -30,21 +28,6 @@ const TEMPLATE: &str =
     "{about}\n\nשימוש: {usage}\n\nארגומנטים:\n{positionals}\n\nאפשרויות:\n{options}";
 const OPTIONS_TEMPLATE: &str = "{about}\n\nשימוש: {usage}\n\nאפשרויות:\n{options}";
 const PLAN_DIR: &str = "import-plans";
-
-/// The sections of a batch in the order they are applied, with their names.
-const SECTIONS: [(Section, &str); 11] = [
-    (Section::SortCode, "קודי מיון"),
-    (Section::Account, "חשבונות"),
-    (Section::Project, "פרויקטים"),
-    (Section::Customer, "כרטיסים"),
-    (Section::CustomerAccount, "חשבונות כרטיסים"),
-    (Section::Item, "פריטים"),
-    (Section::BankAccount, "חשבונות בנק"),
-    (Section::Opening, "יתרות פתיחה"),
-    (Section::Entry, "פקודות יומן"),
-    (Section::Document, "מסמכים"),
-    (Section::Receipt, "קבלות"),
-];
 
 #[derive(Debug, thiserror::Error)]
 pub enum Refusal {
@@ -484,9 +467,9 @@ fn preview(args: PreviewArgs, db_path: &Path, book: Option<&str>) -> Result<(), 
         Target::Current => "העסק הנוכחי",
     };
     println!("יעד: {target} {}", request.business);
-    print!("{}", counts(&reading.batch, &plan));
-    print!("{}", totals(&reading.batch));
-    print!("{}", validation(&issues));
+    print!("{}", counts_text(&reading.batch, &plan));
+    print!("{}", totals_text(&reading.batch));
+    print!("{}", validation_text(&issues));
     for issue in issues.iter().filter(|i| i.severity != Severity::Warning) {
         // Messages about cards name them, so only the kind of problem is said here.
         let reason = match issue.section {
@@ -568,16 +551,14 @@ fn execute(token: &str, db_path: &Path) -> Result<(), CliError> {
 
     let mut issues = reading.issues.clone();
     issues.extend(done.plan.issues.iter().cloned());
-    let mut report = String::new();
-    let _ = writeln!(report, "מקור: {}", batch.source.system);
-    let _ = writeln!(report, "טביעת אצבע: {}", batch.source.fingerprint);
-    report += &counts(batch, &done.plan);
-    report += &validation(&issues);
     // A table of cards or documents holds no balances to compare.
-    if reading.table.is_none() || !batch.entries.is_empty() || !batch.openings.is_empty() {
-        report += &balance_check(&book, batch, reading.year)?;
-    }
-    report += &rejected(&done.plan, &issues);
+    let balances =
+        if reading.table.is_none() || !batch.entries.is_empty() || !batch.openings.is_empty() {
+            Some(book.import_balances(batch, reading.year)?)
+        } else {
+            None
+        };
+    let mut report = report_text(batch, &done.plan, &issues, balances.as_deref());
     if let Some(table) = &reading.table {
         let path = db.book_path(&request.business)?;
         if let Some(file) = table.write_rejected(&path, token, &done.plan, &issues)? {
@@ -589,187 +570,4 @@ fn execute(token: &str, db_path: &Path) -> Result<(), CliError> {
     println!("ריצת ייבוא {} הושלמה בעסק {}", done.id, request.business);
     print!("{report}");
     Ok(())
-}
-
-fn section_name(section: Section) -> &'static str {
-    SECTIONS
-        .iter()
-        .find(|(known, _)| *known == section)
-        .map_or("מקור", |(_, name)| name)
-}
-
-fn section_len(batch: &ImportBatch, section: Section) -> usize {
-    match section {
-        Section::Source => 0,
-        Section::SortCode => batch.sort_codes.len(),
-        Section::Account => batch.accounts.len(),
-        Section::Project => batch.projects.len(),
-        Section::Customer => batch.customers.len(),
-        Section::CustomerAccount => batch.customer_accounts.len(),
-        Section::Item => batch.items.len(),
-        Section::BankAccount => batch.bank_accounts.len(),
-        Section::Opening => batch.openings.len(),
-        Section::Entry => batch.entries.len(),
-        Section::Document => batch.documents.len(),
-        Section::Receipt => batch.receipts.len(),
-    }
-}
-
-fn counts(batch: &ImportBatch, plan: &Plan) -> String {
-    let mut text = "ישות | נקראו | נוספו | דולגו | נדחו\n".to_owned();
-    for (section, name) in SECTIONS {
-        let read = section_len(batch, section);
-        if read == 0 {
-            continue;
-        }
-        let of = |action| {
-            plan.rows
-                .iter()
-                .filter(|row| row.section == section && row.action == action)
-                .count()
-        };
-        let (added, skipped) = (of(RowAction::Create), of(RowAction::Skip));
-        let _ = writeln!(
-            text,
-            "{name} | {read} | {added} | {skipped} | {}",
-            read - added - skipped
-        );
-    }
-    text
-}
-
-fn totals(batch: &ImportBatch) -> String {
-    let openings = |side| -> i128 {
-        batch
-            .openings
-            .iter()
-            .filter(|row| row.value.side == side)
-            .map(|row| i128::from(row.value.amount))
-            .sum()
-    };
-    let movements: i128 = batch
-        .entries
-        .iter()
-        .flat_map(|row| &row.value.lines)
-        .filter(|line| line.side == Side::Debit)
-        .map(|line| i128::from(line.amount))
-        .sum();
-    let documents: i128 = batch
-        .documents
-        .iter()
-        .map(|row| i128::from(row.value.total))
-        .sum();
-    let receipts: i128 = batch
-        .receipts
-        .iter()
-        .flat_map(|row| &row.value.payments)
-        .map(|payment| i128::from(payment.amount))
-        .sum();
-    format!(
-        "סה\"כ יתרות פתיחה: חובה {}, זכות {}\nסה\"כ תנועות יומן: {}\n\
-         סה\"כ מסמכים: {}\nסה\"כ קבלות: {}\n",
-        money(openings(Side::Debit)),
-        money(openings(Side::Credit)),
-        money(movements),
-        money(documents),
-        money(receipts),
-    )
-}
-
-fn money(agorot: i128) -> String {
-    i64::try_from(agorot).map_or_else(|_| "?".to_owned(), format_agorot)
-}
-
-fn validation(issues: &[Issue]) -> String {
-    let count = |severity| issues.iter().filter(|i| i.severity == severity).count();
-    format!(
-        "בדיקות: חוסמות {}, שונות מהמקור {}, כפולות {}, אזהרות {}\n",
-        count(Severity::Blocking),
-        count(Severity::Difference),
-        count(Severity::Duplicate),
-        count(Severity::Warning),
-    )
-}
-
-/// The closing balance of every account of the source next to the one in the book, debit
-/// positive.
-fn balance_check(book: &BookDb, batch: &ImportBatch, year: i32) -> Result<String, CliError> {
-    let mut source = BTreeMap::<u32, i128>::new();
-    for row in &batch.accounts {
-        source.insert(row.value.code, 0);
-    }
-    let signed = |side, amount: i64| match side {
-        Side::Debit => i128::from(amount),
-        Side::Credit => -i128::from(amount),
-    };
-    for row in &batch.openings {
-        *source.entry(row.value.account).or_default() += signed(row.value.side, row.value.amount);
-    }
-    let mut years = BTreeSet::from([year]);
-    for row in &batch.entries {
-        years.insert(row.value.date.year());
-        for line in &row.value.lines {
-            *source.entry(line.account).or_default() += signed(line.side, line.amount);
-        }
-    }
-    let first = years.first().copied().unwrap_or(year);
-    let last = years.last().copied().unwrap_or(year);
-    let (Some(from), Some(to)) = (
-        NaiveDate::from_ymd_opt(first, 1, 1),
-        NaiveDate::from_ymd_opt(last, 12, 31),
-    ) else {
-        return Err(Refusal::NoSuchYear(year).into());
-    };
-    let period = Period::new(from, to).map_err(StoreError::from)?;
-    let found: BTreeMap<u32, i64> = book
-        .opened_trial_balance(period)?
-        .rows
-        .into_iter()
-        .map(|(_, row)| (row.code, row.balance))
-        .collect();
-    let mut text = "מאזן בוחן מול המקור:\nחשבון | מקור | ספר | התאמה\n".to_owned();
-    let mut wrong = 0;
-    for (code, expected) in &source {
-        let actual = found.get(code).copied().map(i128::from);
-        let same = actual == Some(*expected);
-        wrong += usize::from(!same);
-        let _ = writeln!(
-            text,
-            "{code} | {} | {} | {}",
-            money(*expected),
-            actual.map_or_else(|| "חסר".to_owned(), money),
-            if same { "כן" } else { "לא" }
-        );
-    }
-    let _ = match wrong {
-        0 => writeln!(text, "כל {} החשבונות תואמים למקור", source.len()),
-        _ => writeln!(text, "{wrong} חשבונות אינם תואמים למקור"),
-    };
-    Ok(text)
-}
-
-fn rejected(plan: &Plan, issues: &[Issue]) -> String {
-    let mut text = String::new();
-    for row in &plan.rows {
-        if matches!(row.action, RowAction::Create | RowAction::Skip) {
-            continue;
-        }
-        let reasons: Vec<&str> = issues
-            .iter()
-            .filter(|i| i.section == row.section && i.key == row.key)
-            .filter(|i| i.severity != Severity::Warning)
-            .map(|i| i.message.as_str())
-            .collect();
-        let _ = writeln!(
-            text,
-            "{} {}: {}",
-            section_name(row.section),
-            row.key,
-            reasons.join("; ")
-        );
-    }
-    if text.is_empty() {
-        return "לא נדחו שורות\n".to_owned();
-    }
-    format!("שורות שנדחו:\n{text}")
 }

@@ -184,6 +184,11 @@ impl Entity {
         Self::ALL.into_iter().find(|entity| entity.code() == code)
     }
 
+    /// The target fields a column of this kind of table can be given.
+    pub fn fields(self) -> impl Iterator<Item = Field> {
+        words::of(self).iter().map(|&(field, _)| field)
+    }
+
     /// Each requirement is met when every field of one of its alternatives is mapped.
     fn required(self) -> &'static [&'static [&'static [Field]]] {
         use Field::*;
