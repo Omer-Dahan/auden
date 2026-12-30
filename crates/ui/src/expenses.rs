@@ -12,8 +12,12 @@ use auden_core::expense::{
 use auden_core::money::{format_agorot, parse_agorot};
 use auden_store::{BookDb, ExpenseInvoice, StoreError};
 use chrono::{Datelike, NaiveDate};
-use gpui::{AnyElement, Context, Div, Entity, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, Window, div,
+    prelude::*, px,
+};
 
+use crate::doc_new::{self, FormKey};
 use crate::documents::{day, ils, parse_day};
 use crate::field::Field;
 use crate::kit::{self, Icon, Tone, Variant, ltr, t};
@@ -30,6 +34,15 @@ struct LineText {
     amount: String,
     /// The VAT printed on the supplier's invoice. Empty means the book's rate.
     vat: String,
+}
+
+impl LineText {
+    /// Nothing was typed in it; the account has its default.
+    fn is_blank(&self) -> bool {
+        [&self.description, &self.amount, &self.vat]
+            .into_iter()
+            .all(|text| text.trim().is_empty())
+    }
 }
 
 impl LineText {
@@ -161,6 +174,8 @@ impl Draft {
     }
 }
 
+const KEYS: &str = "Enter לשדה הבא, Ctrl+Enter שמירה, Esc ביטול";
+
 /// What the page needs from the book besides the invoices.
 struct Choices {
     /// Every card that can have been a supplier, by name, and whether it is active.
@@ -251,9 +266,32 @@ struct Form {
     /// A save was attempted, so every error is shown.
     tried: bool,
     failed: Option<String>,
+    /// Cancel was pressed once on a form with something in it.
+    leaving: bool,
 }
 
 impl Form {
+    /// The boxes of the form in the order Enter walks them.
+    fn boxes(&self, cx: &App) -> Vec<FocusHandle> {
+        let lines = self
+            .lines
+            .iter()
+            .flat_map(|l| [&l.description, &l.amount, &l.vat]);
+        [&self.number, &self.date]
+            .into_iter()
+            .chain(lines)
+            .map(|f| f.focus_handle(cx))
+            .collect()
+    }
+
+    /// Something was typed that leaving would lose.
+    fn dirty(&self, cx: &App) -> bool {
+        let draft = self.draft(cx);
+        draft.supplier.is_some()
+            || !draft.number.is_empty()
+            || draft.lines.iter().any(|l| !l.is_blank())
+    }
+
     fn draft(&self, cx: &gpui::App) -> Draft {
         let text = |field: &Entity<Field>| field.read(cx).text().to_owned();
         Draft {
@@ -285,6 +323,9 @@ pub struct Expenses {
     form: Option<Form>,
     /// The number of the invoice that was just recorded.
     saved: Option<u32>,
+    /// What the new form is drawn in: the focus lands on its first control.
+    area: FocusHandle,
+    landing: bool,
 }
 
 fn new_field(latin: bool, text: &str, cx: &mut Context<Expenses>) -> Entity<Field> {
@@ -308,6 +349,8 @@ impl Expenses {
             to: new_field(true, &day(today), cx),
             form: None,
             saved: None,
+            area: cx.focus_handle(),
+            landing: false,
         };
         this.reload();
         this
@@ -381,8 +424,73 @@ impl Expenses {
             next_line: 0,
             tried: false,
             failed: None,
+            leaving: false,
         });
+        self.landing = true;
         self.add_line(cx);
+    }
+
+    pub fn take_land(&mut self) -> Option<FocusHandle> {
+        std::mem::take(&mut self.landing).then(|| self.area.clone())
+    }
+
+    /// Enter in a box goes to the next one; on the last it opens another line.
+    fn next_box(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(form) = &self.form else {
+            return false;
+        };
+        let boxes = form.boxes(cx);
+        let on_last = boxes.last().is_some_and(|f| f.is_focused(window));
+        let filled = form.draft(cx).lines.last().is_some_and(|l| !l.is_blank());
+        if !(on_last && filled) {
+            return doc_new::walk_boxes(&boxes, window, cx);
+        }
+        self.add_line(cx);
+        if let Some(line) = self.form.as_ref().and_then(|f| f.lines.last()) {
+            doc_new::focus_on(&line.description.focus_handle(cx), window, cx);
+        }
+        true
+    }
+
+    /// The keys of the form that act before the focused control sees them.
+    pub fn screen_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.form.is_none() {
+            return;
+        }
+        let taken = match doc_new::form_key(event, cx) {
+            Some(FormKey::Save) => {
+                self.save(cx);
+                true
+            }
+            Some(FormKey::Next) => self.next_box(window, cx),
+            _ => false,
+        };
+        if taken {
+            cx.stop_propagation();
+            window.prevent_default();
+        }
+    }
+
+    pub fn escape(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.form.is_some() && doc_new::is_escape(event) {
+            self.cancel(cx);
+            cx.stop_propagation();
+        }
+    }
+
+    /// Back to the list. A form with something in it asks for a second press.
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        kit::close_menu();
+        match &mut self.form {
+            Some(form) if !form.leaving && form.dirty(cx) => form.leaving = true,
+            _ => self.form = None,
+        }
+        cx.notify();
     }
 
     fn add_line(&mut self, cx: &mut Context<Self>) {
@@ -414,6 +522,17 @@ impl Expenses {
         let (Some(form), Ok(choices)) = (&mut self.form, &self.choices) else {
             return;
         };
+        // A row opened and left empty is not part of the invoice.
+        let blank: Vec<u64> = form
+            .lines
+            .iter()
+            .zip(form.draft(cx).lines)
+            .filter(|(_, text)| text.is_blank())
+            .map(|(line, _)| line.id)
+            .collect();
+        if blank.len() < form.lines.len() {
+            form.lines.retain(|l| !blank.contains(&l.id));
+        }
         form.tried = true;
         form.failed = None;
         cx.notify();
@@ -493,13 +612,14 @@ impl Expenses {
                 .on_click(cx.listener(|this, _, _, cx| this.start_new(cx)));
             return Some(new.into_any_element());
         }
-        let cancel = kit::button("expense-cancel", t("ביטול"), Variant::Standard).on_click(
-            cx.listener(|this, _, _, cx| {
-                kit::close_menu();
-                this.form = None;
-                cx.notify();
-            }),
-        );
+        let leaving = self.form.as_ref().is_some_and(|f| f.leaving);
+        let (label, variant) = if leaving {
+            ("יציאה בלי שמירה", Variant::DangerQuiet)
+        } else {
+            ("ביטול", Variant::Standard)
+        };
+        let cancel = kit::button("expense-cancel", t(label), variant)
+            .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)));
         let save = kit::button("expense-save", t("שמירה"), Variant::Primary)
             .on_click(cx.listener(|this, _, _, cx| this.save(cx)));
         let buttons = kit::row()
@@ -625,11 +745,17 @@ impl Expenses {
             .failed
             .as_ref()
             .map(|e| kit::banner(Tone::Bad, t("החשבונית לא נשמרה"), Some(t(e))));
+        let leaving = form
+            .leaving
+            .then(|| doc_new::leaving_banner("החשבונית עוד לא נשמרה"));
         kit::groups()
+            .track_focus(&self.area)
             .children(failed)
+            .children(leaving)
             .child(self.header(form, choices, &errors, cx))
             .child(self.lines_card(form, choices, &draft, &errors, cx))
             .child(totals_card(draft.totals(choices)))
+            .child(kit::note(t(KEYS)))
     }
 
     fn header(

@@ -18,9 +18,11 @@ use auden_store::{
 };
 use chrono::Datelike;
 use gpui::{
-    AnyElement, Context, Div, Entity as View, PathPromptOptions, SharedString, div, prelude::*, px,
+    AnyElement, Context, Div, Entity as View, Focusable, KeyDownEvent, PathPromptOptions,
+    SharedString, Window, div, prelude::*, px,
 };
 
+use crate::doc_new::{self, FormKey};
 use crate::documents::ils;
 use crate::field::Field;
 use crate::kit::{self, Icon, MenuItem, Tone, Variant, t};
@@ -366,6 +368,10 @@ pub struct Import {
     script: Option<Script>,
     /// Counts the background jobs, so that a slow one cannot replace a newer choice.
     generation: u64,
+    /// The focus goes to the step's first control once it is drawn.
+    landing: bool,
+    /// Escape was pressed once on a table that was read.
+    leaving: bool,
 }
 
 impl Import {
@@ -381,6 +387,8 @@ impl Import {
             saved: None,
             script: None,
             generation: 0,
+            landing: false,
+            leaving: false,
         }
     }
 
@@ -395,10 +403,89 @@ impl Import {
         self.state = State::Source(None);
         self.found = None;
         self.saved = None;
+        self.landing = true;
+        self.leaving = false;
         cx.notify();
     }
 
+    pub fn take_land(&mut self) -> bool {
+        std::mem::take(&mut self.landing)
+    }
+
+    /// The step's main action: next, check or import.
+    fn advance(&mut self, cx: &mut Context<Self>) {
+        match &self.state {
+            State::Reviewing(Step::Detection, _)
+                if matches!(self.found, Some((_, Found::Table { .. }))) =>
+            {
+                self.go(State::Reviewing(Step::Mapping, None), cx)
+            }
+            State::Reviewing(..) => {
+                let blocked = matches!(
+                    &self.found,
+                    Some((_, Found::Table { draft, .. })) if draft.blocker().is_some()
+                );
+                if !blocked {
+                    self.validate(cx);
+                }
+            }
+            State::Validation(..) => self.run(cx),
+            _ => {}
+        }
+    }
+
+    fn step_back(&mut self, step: Step, cx: &mut Context<Self>) {
+        self.script = None;
+        self.go(State::Reviewing(step, None), cx);
+    }
+
+    /// Ctrl+Enter is the step's main action; Enter in the template's name saves it.
+    pub fn screen_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let taken = match doc_new::form_key(event, cx) {
+            Some(FormKey::Save) => {
+                self.advance(cx);
+                true
+            }
+            Some(FormKey::Next) if self.template.focus_handle(cx).is_focused(window) => {
+                self.save_template(cx);
+                true
+            }
+            _ => false,
+        };
+        if taken {
+            cx.stop_propagation();
+            window.prevent_default();
+        }
+    }
+
+    /// One step back. Leaving a table that was read drops its mapping, so it asks twice.
+    pub fn escape(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !doc_new::is_escape(event) {
+            return;
+        }
+        match &self.state {
+            State::Validation(..) => self.step_back(self.review_step(), cx),
+            State::Reviewing(Step::Mapping, _) => self.step_back(Step::Detection, cx),
+            State::Reviewing(Step::Detection, _)
+                if !self.leaving && matches!(self.found, Some((_, Found::Table { .. }))) =>
+            {
+                self.leaving = true;
+                cx.notify();
+            }
+            State::Reviewing(Step::Detection, _) | State::Result(_) => self.restart(cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
     fn go(&mut self, state: State, cx: &mut Context<Self>) {
+        self.landing = true;
+        self.leaving = false;
         self.state = state;
         cx.notify();
     }
@@ -436,6 +523,7 @@ impl Import {
             // The view is gone only when the window closed.
             let _ = view.update(cx, |view, cx| {
                 if view.generation == generation {
+                    view.landing = true;
                     then(view, outcome, cx);
                     cx.notify();
                 }
@@ -683,8 +771,12 @@ impl Import {
             State::Checking | State::Validation(..) | State::Running => 3,
             State::Result(_) => 4,
         };
-        let body = kit::groups().child(steps(step));
-        match &self.state {
+        let leaving = self.leaving.then(|| {
+            let what = t("לחיצה נוספת על Esc תחזור לבחירת מקור");
+            kit::banner(Tone::Warn, t("המקור שנקרא יוסר"), Some(what))
+        });
+        let body = kit::groups().child(steps(step)).children(leaving);
+        let page = match &self.state {
             State::Source(refusal) => body
                 .children(refusal.as_ref().map(|refusal| {
                     kit::banner(Tone::Bad, t("אי אפשר לייבא מהמקור הזה"), Some(t(refusal)))
@@ -737,7 +829,8 @@ impl Import {
                 }))
                 .children(validation_groups(prepared)),
             State::Result(done) => body.children(result_groups(done)),
-        }
+        };
+        page.child(kit::note(t("Ctrl+Enter לשלב הבא, Esc חזרה")))
     }
 
     fn mapping_groups(&self, sheet: &Sheet, draft: &Draft, cx: &mut Context<Self>) -> Vec<Div> {

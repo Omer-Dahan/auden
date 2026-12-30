@@ -128,19 +128,19 @@ pub fn section(page: &Settings, cx: &mut Context<Settings>) -> Div {
         let expired = (!valid && !draft.until.trim().is_empty()).then(|| words.clone());
         rows.push(
             kit::setting(t("מספר תיק במס הכנסה"))
-                .end(div().w(px(260.)).child(page.boxed(&page.tax_file, cx))),
+                .end(div().w(px(260.)).child(page.tax_file.clone())),
         );
         rows.push(
             kit::setting(t("תחילת אישור סעיף 46"))
                 .sub(t("יום/חודש/שנה, אפשר להשאיר ריק"))
                 .err(errors.from.map(|e| t(&e)))
-                .end(div().w(px(160.)).child(page.boxed(&page.from, cx))),
+                .end(div().w(px(160.)).child(page.from.clone())),
         );
         rows.push(
             kit::setting(t("סיום אישור סעיף 46"))
                 .sub((!words.is_empty()).then(|| t(&words)))
                 .err(errors.until.or(expired).map(|e| t(&e)))
-                .end(div().w(px(160.)).child(page.boxed(&page.until, cx))),
+                .end(div().w(px(160.)).child(page.until.clone())),
         );
         rows.push(
             kit::setting(t("חשבון הכנסות מתרומות"))

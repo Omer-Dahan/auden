@@ -5,8 +5,12 @@ use std::path::{Path, PathBuf};
 use auden_core::report::Period;
 use auden_store::{ReportPeriod, ReportTable, SalesBy};
 use chrono::{Datelike, NaiveDate};
-use gpui::{AnyElement, Context, Div, Entity, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, Window, div,
+    prelude::*, px,
+};
 
+use crate::doc_new::{self, FormKey};
 use crate::documents::{day, find, parse_day};
 use crate::field::Field;
 use crate::kit::{self, Icon, Tone, Variant, ltr, t};
@@ -64,6 +68,9 @@ pub struct SalesReports {
     table: Result<ReportTable, String>,
     /// What the last export did.
     exported: Option<Result<PathBuf, String>>,
+    /// What the filters and the table are drawn in: the focus lands on its first control.
+    area: FocusHandle,
+    landing: bool,
 }
 
 fn date_field(date: NaiveDate, cx: &mut Context<SalesReports>) -> Entity<Field> {
@@ -86,6 +93,8 @@ impl SalesReports {
             shown: None,
             table: Err(String::new()),
             exported: None,
+            area: cx.focus_handle(),
+            landing: true,
         };
         this.refresh(cx);
         this
@@ -115,7 +124,38 @@ impl SalesReports {
     }
 
     /// The book may have changed since the last visit.
+    pub fn take_land(&mut self) -> Option<FocusHandle> {
+        std::mem::take(&mut self.landing).then(|| self.area.clone())
+    }
+
+    /// Enter goes from one date to the next, Ctrl+Enter writes the CSV file.
+    pub fn screen_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let taken = match doc_new::form_key(event, cx) {
+            Some(FormKey::Save) => {
+                if self.table.as_ref().is_ok_and(|table| !table.empty) {
+                    self.export(cx);
+                }
+                true
+            }
+            Some(FormKey::Next) => {
+                let boxes = [&self.from, &self.to].map(|field| field.focus_handle(cx));
+                doc_new::walk_boxes(&boxes, window, cx)
+            }
+            _ => false,
+        };
+        if taken {
+            cx.stop_propagation();
+            window.prevent_default();
+        }
+    }
+
     pub fn visit(&mut self, cx: &mut Context<Self>) {
+        self.landing = true;
         self.shown = None;
         self.refresh(cx);
     }
@@ -193,6 +233,7 @@ impl SalesReports {
             Err(e) => kit::banner(Tone::Bad, t("קובץ ה-CSV לא נשמר"), Some(t(e))),
         });
         let groups = kit::groups()
+            .track_focus(&self.area)
             .child(tabs)
             .child(kit::card().child(dates))
             .children(exported);

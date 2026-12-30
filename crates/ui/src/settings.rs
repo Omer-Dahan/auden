@@ -6,9 +6,13 @@ use std::path::{Path, PathBuf};
 use auden_core::account::AccountType;
 use auden_core::document::{DocumentContent, DocumentError};
 use auden_store::{BookDb, BusinessDb, HomeLayout, InstitutionKind, StoreError};
-use gpui::{AnyElement, Context, Div, Entity, KeyDownEvent, SharedString, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, Div, Entity, Focusable, KeyDownEvent, SharedString, Window, div,
+    prelude::*, px,
+};
 
 use crate::dashboard;
+use crate::doc_new::{self, FormKey};
 use crate::documents::day;
 use crate::donation_settings;
 use crate::field::{AccountPicker, Field, Picked};
@@ -30,6 +34,7 @@ const MONTHS: [&str; 12] = [
     "דצמבר",
 ];
 const MONTH_MENU: &str = "settings-month";
+const KEYS: &str = "Enter לשדה הבא, Ctrl+Enter שמירה, Esc ביטול השינויים";
 
 /// The page's values as typed.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -166,6 +171,8 @@ pub struct Settings {
     donation_account: Option<u32>,
     tried: bool,
     failed: Option<String>,
+    /// Escape was pressed once on a page with changes.
+    leaving: bool,
 }
 
 impl Settings {
@@ -209,6 +216,7 @@ impl Settings {
             donation_account: None,
             tried: false,
             failed: None,
+            leaving: false,
         };
         this.visit(cx);
         this
@@ -259,6 +267,7 @@ impl Settings {
         self.exempt = exempt;
         self.tried = false;
         self.failed = None;
+        self.leaving = false;
         cx.notify();
     }
 
@@ -297,16 +306,53 @@ impl Settings {
         cx.notify();
     }
 
-    /// A text box that saves on Enter.
-    pub fn boxed(&self, field: &Entity<Field>, cx: &mut Context<Self>) -> Div {
-        div()
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "enter" {
-                    this.save(cx);
-                    cx.stop_propagation();
+    /// The keys of the page that act before the focused control sees them.
+    pub fn screen_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let taken = match doc_new::form_key(event, cx) {
+            Some(FormKey::Save) => {
+                self.save(cx);
+                true
+            }
+            Some(FormKey::Next) => {
+                let mut fields = vec![
+                    &self.vat,
+                    &self.name,
+                    &self.address,
+                    &self.phone,
+                    &self.email,
+                ];
+                // Drawn only for a public institution; an absent box is never focused.
+                if self.institution.is_some() {
+                    fields.extend([&self.tax_file, &self.from, &self.until]);
                 }
-            }))
-            .child(field.clone())
+                let boxes: Vec<_> = fields.into_iter().map(|f| f.focus_handle(cx)).collect();
+                doc_new::walk_boxes(&boxes, window, cx)
+            }
+            _ => false,
+        };
+        if taken {
+            cx.stop_propagation();
+            window.prevent_default();
+        }
+    }
+
+    /// Drops what was typed and not saved, on the second press.
+    pub fn escape(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !doc_new::is_escape(event) || !self.dirty(cx) {
+            return;
+        }
+        if self.leaving {
+            self.visit(cx);
+        } else {
+            self.leaving = true;
+            cx.notify();
+        }
+        cx.stop_propagation();
     }
 
     /// The home screen as edited; Save stores it.
@@ -315,7 +361,7 @@ impl Settings {
         cx.notify();
     }
 
-    fn dirty(&self, cx: &gpui::App) -> bool {
+    pub(crate) fn dirty(&self, cx: &gpui::App) -> bool {
         self.stored.as_ref().is_ok_and(|s| *s != self.draft(cx))
     }
 
@@ -440,7 +486,7 @@ impl Settings {
         let percent_sign: SharedString = "%".into();
         let books = kit::group(t("מע\"מ ושנת מס")).child(kit::stack(vec![
             row("שיעור מע\"מ", vat_hint, errors.vat)
-                .end(kit::number(self.boxed(&self.vat, cx), percent_sign)),
+                .end(kit::number(boxed(&self.vat), percent_sign)),
             row("תחילת שנת המס", "החודש הראשון בשנת המס של העסק", None).end(month),
         ]));
         let print = kit::group(t("פרטים להדפסה")).child(kit::stack(vec![
@@ -448,24 +494,34 @@ impl Settings {
                 "שם להדפסה",
                 "מופיע בראש כל מסמך",
                 errors.name,
-                self.boxed(&self.name, cx),
+                boxed(&self.name),
             ),
-            text_row("כתובת", "", None, self.boxed(&self.address, cx)),
-            text_row("טלפון", "", None, self.boxed(&self.phone, cx)),
-            text_row("דוא\"ל", "", None, self.boxed(&self.email, cx)),
+            text_row("כתובת", "", None, boxed(&self.address)),
+            text_row("טלפון", "", None, boxed(&self.phone)),
+            text_row("דוא\"ל", "", None, boxed(&self.email)),
         ]));
         let failed = self
             .failed
             .as_ref()
             .map(|e| kit::banner(Tone::Bad, t(e), None));
         let home = home_settings::section(&self.home, &self.preview, cx);
+        let leaving = (self.leaving && self.dirty(cx)).then(|| {
+            let what = t("לחיצה נוספת על Esc תבטל את מה שהוקלד");
+            kit::banner(Tone::Warn, t("השינויים עוד לא נשמרו"), Some(what))
+        });
         kit::groups()
             .children(failed)
+            .children(leaving)
             .child(books)
             .child(print)
             .child(donations)
             .child(home)
+            .child(kit::note(t(KEYS)))
     }
+}
+
+fn boxed(field: &Entity<Field>) -> Div {
+    div().child(field.clone())
 }
 
 #[cfg(test)]

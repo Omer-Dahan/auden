@@ -6,13 +6,18 @@ use std::path::PathBuf;
 use auden_core::customer::CardKind;
 use auden_core::money::parse_agorot;
 use auden_store::{BookDb, OpenInvoice, SupplierPayment};
-use gpui::{AnyElement, Context, Div, Entity, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, Window, div,
+    prelude::*, px,
+};
 
+use crate::doc_new::{self, FormKey};
 use crate::documents::{day, ils, parse_day};
 use crate::field::Field;
 use crate::kit::{self, Icon, Tone, Variant, ltr, t};
 use crate::reports::open_book;
 
+const KEYS: &str = "Enter לשדה הבא, Ctrl+Enter קליטה, Esc ניקוי הטופס";
 const WIDTHS: [f32; 5] = [0.8, 1.2, 1., 1.2, 1.2];
 
 /// The form as typed.
@@ -132,6 +137,11 @@ pub struct SupplierPayments {
     failed: Option<String>,
     /// What to say about the payment that was just recorded.
     saved: Option<String>,
+    /// Escape was pressed once on a form with something in it.
+    leaving: bool,
+    /// What the form is drawn in: the focus lands on its first control.
+    area: FocusHandle,
+    landing: bool,
 }
 
 fn new_field(text: &str, cx: &mut Context<SupplierPayments>) -> Entity<Field> {
@@ -164,6 +174,9 @@ impl SupplierPayments {
             tried: false,
             failed: None,
             saved: None,
+            leaving: false,
+            area: cx.focus_handle(),
+            landing: true,
         };
         this.reload();
         this
@@ -194,6 +207,61 @@ impl SupplierPayments {
         self.supplier = None;
         self.tried = false;
         self.failed = None;
+        self.leaving = false;
+        self.landing = true;
+    }
+
+    pub fn take_land(&mut self) -> Option<FocusHandle> {
+        std::mem::take(&mut self.landing).then(|| self.area.clone())
+    }
+
+    /// Something was typed that clearing would lose.
+    pub(crate) fn dirty(&self, cx: &gpui::App) -> bool {
+        let f = &self.fields;
+        self.supplier.is_some()
+            || [&f.amount, &f.bank, &f.branch, &f.number, &f.due]
+                .into_iter()
+                .any(|field| !field.read(cx).text().is_empty())
+    }
+
+    /// The keys of the form that act before the focused control sees them.
+    pub fn screen_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let taken = match doc_new::form_key(event, cx) {
+            Some(FormKey::Save) => {
+                self.save(cx);
+                true
+            }
+            Some(FormKey::Next) => {
+                let f = &self.fields;
+                let boxes = [&f.date, &f.amount, &f.bank, &f.branch, &f.number, &f.due]
+                    .map(|field| field.focus_handle(cx));
+                doc_new::walk_boxes(&boxes, window, cx)
+            }
+            _ => false,
+        };
+        if taken {
+            cx.stop_propagation();
+            window.prevent_default();
+        }
+    }
+
+    /// Empties the form; with something in it, on the second press.
+    pub fn escape(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !doc_new::is_escape(event) || !self.dirty(cx) {
+            return;
+        }
+        if self.leaving {
+            self.clear(cx);
+        } else {
+            self.leaving = true;
+        }
+        cx.stop_propagation();
+        cx.notify();
     }
 
     /// The book may have changed since the last visit.
@@ -326,11 +394,18 @@ impl SupplierPayments {
             .saved
             .as_ref()
             .map(|text| kit::banner(Tone::Ok, t(text), None));
+        let leaving = self.leaving.then(|| {
+            let what = t("לחיצה נוספת על Esc תמחק את מה שהוקלד");
+            kit::banner(Tone::Warn, t("התשלום עוד לא נקלט"), Some(what))
+        });
         kit::groups()
+            .track_focus(&self.area)
             .children(saved)
             .children(failed)
+            .children(leaving)
             .child(form)
             .children(self.supplier.map(|supplier| self.open_list(supplier, cx)))
+            .child(kit::note(t(KEYS)))
     }
 
     /// What the payment would close.

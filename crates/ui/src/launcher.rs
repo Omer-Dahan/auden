@@ -7,11 +7,12 @@ use auden_core::business::{Business, BusinessNumber};
 use auden_store::BusinessDb;
 use chrono::NaiveDate;
 use gpui::{
-    Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, SharedString, Stateful, div,
-    prelude::*, px,
+    Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent,
+    SharedString, Stateful, Window, div, prelude::*, px,
 };
 
 use crate::businesses::{Deletion, Form};
+use crate::doc_new::{self, FormKey};
 use crate::documents::ils;
 use crate::field::Field;
 use crate::kit::{self, Icon, MenuItem, Tone, Variant, ltr, t};
@@ -66,6 +67,10 @@ pub struct Launcher {
     /// Focus handles of the deletion question's buttons.
     pub(crate) confirm: FocusHandle,
     pub(crate) cancel: FocusHandle,
+    /// One per business of `list`: its enter button.
+    entries: Vec<FocusHandle>,
+    /// The focus goes to the search box once it is drawn.
+    landing: bool,
 }
 
 impl EventEmitter<Event> for Launcher {}
@@ -83,6 +88,8 @@ impl Launcher {
             deletion: None,
             confirm: cx.focus_handle(),
             cancel: cx.focus_handle(),
+            entries: Vec::new(),
+            landing: true,
         };
         this.reload();
         this
@@ -105,7 +112,60 @@ impl Launcher {
         self.deletion = None;
         self.search.update(cx, |f, cx| f.set("", cx));
         self.reload();
+        self.landing = true;
         cx.notify();
+    }
+
+    pub fn take_land(&mut self, cx: &gpui::App) -> Option<FocusHandle> {
+        let free = self.form.is_none() && self.deletion.is_none() && !self.is_empty();
+        (std::mem::take(&mut self.landing) && free).then(|| self.search.focus_handle(cx))
+    }
+
+    /// The businesses the search shows, by their place in the list.
+    fn found(&self, cx: &gpui::App) -> Vec<usize> {
+        let search = self.search.read(cx).text();
+        let all = self.taken().iter().enumerate();
+        all.filter(|(_, b)| matches(b, search))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Down and Up walk the cards from the search box; Enter there opens the first one.
+    pub fn screen_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let found = self.found(cx);
+        let search = self.search.focus_handle(cx);
+        let shown: Vec<FocusHandle> = found
+            .iter()
+            .filter_map(|&i| self.entries.get(i).cloned())
+            .collect();
+        let taken = match doc_new::form_key(event, cx) {
+            Some(FormKey::Next) if search.is_focused(window) => {
+                if let Some(business) = found.first().and_then(|&i| self.taken().get(i)) {
+                    cx.emit(Event::Selected(business.number.as_str().to_owned()));
+                }
+                true
+            }
+            Some(FormKey::Up) => doc_new::walk_offers(&search, &shown, false, window, cx),
+            Some(FormKey::Down) => doc_new::walk_offers(&search, &shown, true, window, cx),
+            _ => false,
+        };
+        if taken {
+            cx.stop_propagation();
+            window.prevent_default();
+        }
+    }
+
+    pub fn escape(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if doc_new::is_escape(event) && !self.search.read(cx).text().is_empty() {
+            self.search.update(cx, |f, cx| f.set("", cx));
+            doc_new::focus_on(&self.search.focus_handle(cx), window, cx);
+            cx.stop_propagation();
+        }
     }
 
     pub fn find(&self, number: &str) -> Option<&Business> {
@@ -146,6 +206,10 @@ impl Launcher {
             );
             return page.child(empty);
         }
+        while self.entries.len() < self.taken().len() {
+            self.entries
+                .push(cx.focus_handle().tab_index(0).tab_stop(true));
+        }
         let search = kit::setting(t("חיפוש"))
             .sub(t("לפי שם העסק או מספרו"))
             .card(div().w(px(260.)).child(self.search.clone()));
@@ -163,7 +227,7 @@ impl Launcher {
                     .flex_col()
                     .gap(px(th::S_4))
                     .children(refused)
-                    .child(card(i, business, figures.as_ref(), cx))
+                    .child(card(i, business, figures.as_ref(), &self.entries[i], cx))
             })
             .collect();
         let found = if cards.is_empty() {
@@ -174,7 +238,8 @@ impl Launcher {
         } else {
             div().flex().flex_col().gap(px(th::S_8)).children(cards)
         };
-        page.child(search).child(found)
+        let keys = "Enter כניסה לראשון, חצים בין העסקים, Esc ניקוי החיפוש";
+        page.child(search).child(found).child(kit::note(t(keys)))
     }
 }
 
@@ -183,6 +248,7 @@ fn card(
     i: usize,
     business: &Business,
     figures: Option<&Figures>,
+    focus: &FocusHandle,
     cx: &mut Context<Launcher>,
 ) -> Stateful<Div> {
     let number = business.number.as_str().to_owned();
@@ -202,13 +268,13 @@ fn card(
     let state = (!business.active).then(|| kit::status(t("לא פעיל"), Tone::Neutral));
     let enter = {
         let number = number.clone();
-        kit::button(("enter-business", i), t("כניסה"), Variant::Standard).on_click(cx.listener(
-            move |_, _, _, cx| {
+        kit::button(("enter-business", i), t("כניסה"), Variant::Standard)
+            .track_focus(focus)
+            .on_click(cx.listener(move |_, _, _, cx| {
                 // The card under the button would enter a second time.
                 cx.stop_propagation();
                 cx.emit(Event::Selected(number.clone()));
-            },
-        ))
+            }))
     };
     let menu = div()
         .id(("business-menu", i))

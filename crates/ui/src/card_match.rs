@@ -1,7 +1,7 @@
 //! Card matching (התאמת כרטיסים): the open debit and credit lines of one account as of a date,
 //! marking a balanced group, undoing a match, and the matching report.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use auden_core::account::{Account, AccountType, Side};
@@ -9,8 +9,11 @@ use auden_core::card_match::{CardLine, LineId, MatchGroup, card_state, check_gro
 use auden_core::journal::{EntryStatus, JournalEntry, JournalLine, parse_date};
 use auden_store::{BookDb, Cell, JournalFilter, ReportTable};
 use chrono::NaiveDate;
-use gpui::{AnyElement, Context, Div, Entity, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, Div, Entity, FocusHandle, KeyDownEvent, Window, div, prelude::*, px,
+};
 
+use crate::doc_new::{self, FormKey};
 use crate::documents::{day, ils, parse_day};
 use crate::field::{AccountPicker, Field, Picked};
 use crate::journal;
@@ -161,7 +164,11 @@ pub struct CardMatching {
     card: Option<Result<Card, String>>,
     failed: Option<(&'static str, String)>,
     done: Option<String>,
+    /// A focus handle for the checkbox of every open line.
+    checks: BTreeMap<LineId, FocusHandle>,
 }
+
+const KEYS: &str = "חצים בין השורות, רווח לסימון, F11 או Ctrl+Enter התאמה, Esc ניקוי";
 
 impl CardMatching {
     pub fn new(db: PathBuf, book: Option<String>, cx: &mut Context<Self>) -> Self {
@@ -198,6 +205,7 @@ impl CardMatching {
             card: None,
             failed: None,
             done: None,
+            checks: BTreeMap::new(),
         };
         this.reload(cx);
         this
@@ -243,6 +251,14 @@ impl CardMatching {
         } else {
             self.selected.clear();
         }
+        self.checks = match &self.card {
+            Some(Ok(card)) => card
+                .open
+                .iter()
+                .map(|l| (l.id, cx.focus_handle().tab_index(0).tab_stop(true)))
+                .collect(),
+            _ => BTreeMap::new(),
+        };
         cx.notify();
     }
 
@@ -458,20 +474,71 @@ impl CardMatching {
             .children(done)
             .children(failed)
             .child(content);
-        self.keys(page, cx)
+        page.child(kit::note(t(KEYS)))
     }
 
-    /// F11 matches the selection.
-    fn keys(&self, content: Div, cx: &mut Context<Self>) -> Div {
-        div()
-            .w_full()
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "f11" && this.tab == Tab::Match {
-                    this.mark(cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .child(content)
+    /// Up and Down walk the checkboxes of a side, Left and Right cross between the sides.
+    fn arrow(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(Ok(card)) = &self.card else {
+            return false;
+        };
+        let column = |side| -> Vec<&FocusHandle> {
+            let lines = card.open.iter().filter(|l| l.side == side);
+            lines.filter_map(|l| self.checks.get(&l.id)).collect()
+        };
+        let sides = [column(Side::Debit), column(Side::Credit)];
+        let found = sides.iter().enumerate().find_map(|(i, lines)| {
+            let row = lines.iter().position(|f| f.is_focused(window))?;
+            Some((i, row))
+        });
+        let Some((side, row)) = found else {
+            return false;
+        };
+        // The page is right to left: debit is on the right.
+        let (side, row) = match key {
+            "up" => (side, row.saturating_sub(1)),
+            "down" => (side, row + 1),
+            "right" => (0, row),
+            "left" => (1, row),
+            _ => return false,
+        };
+        let lines = &sides[side];
+        if let Some(next) = lines.get(row.min(lines.len().saturating_sub(1))) {
+            doc_new::focus_on(next, window, cx);
+        }
+        true
+    }
+
+    /// F11 or Ctrl+Enter matches the selection.
+    pub fn screen_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tab != Tab::Match {
+            return;
+        }
+        let key = &event.keystroke;
+        let save = matches!(doc_new::form_key(event, cx), Some(FormKey::Save));
+        let taken = if save || (key.key == "f11" && !key.modifiers.modified()) {
+            self.mark(cx);
+            true
+        } else {
+            !key.modifiers.modified() && self.arrow(&key.key, window, cx)
+        };
+        if taken {
+            cx.stop_propagation();
+            window.prevent_default();
+        }
+    }
+
+    pub fn escape(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if doc_new::is_escape(event) && !self.selected.is_empty() {
+            self.forget();
+            cx.stop_propagation();
+            cx.notify();
+        }
     }
 
     fn sides(&self, card: &Card, cx: &mut Context<Self>) -> Div {
@@ -534,6 +601,7 @@ impl CardMatching {
     fn check(&self, id: LineId, marked: bool, cx: &mut Context<Self>) -> AnyElement {
         let key = (id.entry as u64) << 16 | id.line as u64;
         kit::tabbable(div().id(("card-line", key)))
+            .when_some(self.checks.get(&id), |d, focus| d.track_focus(focus))
             .size(px(20.))
             .flex_none()
             .flex()
@@ -601,7 +669,7 @@ impl CardMatching {
             .border_t_1()
             .border_color(th::line())
             .child(line);
-        Some(self.keys(bar, cx))
+        Some(bar)
     }
 
     /// The matches of the card, newest first, each with its undo.

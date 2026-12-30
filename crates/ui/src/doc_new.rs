@@ -57,6 +57,18 @@ pub(crate) fn focus_on(next: &FocusHandle, window: &mut Window, cx: &mut App) {
     window.on_next_frame(kit::reveal_focus);
 }
 
+/// Enter in one of `boxes` goes to the one after it; on the last it stays. False when the focus
+/// is in none of them.
+pub(crate) fn walk_boxes(boxes: &[FocusHandle], window: &mut Window, cx: &mut App) -> bool {
+    let Some(at) = boxes.iter().position(|f| f.is_focused(window)) else {
+        return false;
+    };
+    if let Some(next) = boxes.get(at + 1) {
+        focus_on(next, window, cx);
+    }
+    true
+}
+
 /// A focus handle for every name a search box can offer.
 pub(crate) fn offer_handles(cx: &mut App) -> Vec<FocusHandle> {
     (0..OFFERED)

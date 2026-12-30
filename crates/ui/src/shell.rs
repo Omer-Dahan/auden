@@ -23,8 +23,8 @@ use crate::supplier_payments::SupplierPayments;
 use crate::theme as th;
 use chrono::Datelike;
 use gpui::{
-    AnyElement, Context, Div, Entity, FocusHandle, Window, WindowControlArea, div, img, prelude::*,
-    px,
+    AnyElement, Context, Div, Entity, FocusHandle, KeyDownEvent, Window, WindowControlArea, div,
+    img, prelude::*, px,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -140,6 +140,20 @@ impl Page {
             Page::Import => "import",
         }
     }
+}
+
+/// What a screen does with a key, before or after the focused control sees it.
+type Hook<V> = fn(&mut V, &KeyDownEvent, &mut Window, &mut Context<V>);
+
+/// `el` with the keys of the screen drawn in it.
+fn keyed<V: 'static>(el: Div, view: &Entity<V>, first: Hook<V>, escape: Hook<V>) -> Div {
+    let (early, late) = (view.clone(), view.clone());
+    el.capture_key_down(move |event, window, cx| {
+        early.update(cx, |view, cx| first(view, event, window, cx))
+    })
+    .on_key_down(move |event, window, cx| {
+        late.update(cx, |view, cx| escape(view, event, window, cx))
+    })
 }
 
 pub struct Shell {
@@ -445,7 +459,11 @@ impl Shell {
     fn help(&self, cx: &mut Context<Self>) -> Option<Div> {
         self.help.as_ref()?;
         let screen: kit::ScreenKeys = match self.page {
-            _ if self.in_launcher => &[],
+            _ if self.in_launcher => &[
+                ("Enter", "בחיפוש: כניסה לעסק הראשון"),
+                ("↓  ·  ↑", "מעבר בין העסקים"),
+                ("Esc", "ניקוי החיפוש"),
+            ],
             Page::Journal => &[
                 ("Enter", "לשדה הבא, ומהאחרון לשורה חדשה"),
                 ("Ctrl+Enter", "שמירת הפקודה"),
@@ -461,7 +479,30 @@ impl Shell {
                 ("Ctrl+Enter", "שמירת הטופס"),
                 ("Esc", "ביטול הטופס"),
             ],
-            Page::CardMatch => &[("F11", "התאמת השורות שסומנו")],
+            Page::CardMatch => &[
+                ("↓  ·  ↑  ·  →  ·  ←", "מעבר בין השורות ובין הצדדים"),
+                ("F11  ·  Ctrl+Enter", "התאמת השורות שסומנו"),
+                ("Esc", "ניקוי הבחירה"),
+            ],
+            Page::Expenses => &[
+                ("Enter", "בטופס: לשדה הבא, ומהאחרון לשורה חדשה"),
+                ("Ctrl+Enter", "שמירת החשבונית"),
+                ("Esc", "ביטול הטופס"),
+            ],
+            Page::SupplierPayment => &[
+                ("Enter", "לשדה הבא"),
+                ("Ctrl+Enter", "קליטת התשלום"),
+                ("Esc", "ניקוי הטופס"),
+            ],
+            Page::Settings => &[
+                ("Enter", "לשדה הבא"),
+                ("Ctrl+Enter", "שמירה"),
+                ("Esc", "ביטול השינויים"),
+            ],
+            Page::Reports | Page::Sales => {
+                &[("Enter", "מתאריך לתאריך"), ("Ctrl+Enter", "ייצוא CSV")]
+            }
+            Page::Import => &[("Ctrl+Enter", "לשלב הבא"), ("Esc", "שלב אחורה")],
             _ => &[],
         };
         let shell = cx.entity();
@@ -564,7 +605,7 @@ impl Shell {
         }
         let buttons = buttons.into_iter().map(|(id, button)| {
             if !dashboard::action_built(id) {
-                return button;
+                return button.tab_stop(false).cursor_default();
             }
             button.on_click(cx.listener(move |this, _, _, cx| this.act(id, cx)))
         });
@@ -710,6 +751,7 @@ impl Shell {
             .w_full()
             .track_focus(&self.page_focus)
             .child(kit::page_with_header("launcher", brand::header(add), body));
+        let page = keyed(page, &self.launcher, Launcher::screen_key, Launcher::escape);
         let page = kit::enter_page("launcher-enter", page, self.forward);
         let help = self.help(cx);
         self.root(cx)
@@ -728,6 +770,9 @@ impl Render for Shell {
             return self.root(cx).child(Self::content().child(gallery));
         }
         if self.in_launcher {
+            if let Some(land) = self.launcher.update(cx, |view, cx| view.take_land(cx)) {
+                cx.defer_in(window, move |_, window, cx| window.focus(&land, cx));
+            }
             return self.launcher_screen(cx);
         }
         let actions;
@@ -863,6 +908,23 @@ impl Render for Shell {
             // After the landing above, so the form's own box wins.
             cx.defer_in(window, move |_, window, cx| window.focus(&land, cx));
         }
+        // These land on the first control of an area of their page.
+        let area = match self.page {
+            Page::Expenses => self.expenses.update(cx, |view, _| view.take_land()),
+            Page::SupplierPayment => self.payments.update(cx, |view, _| view.take_land()),
+            Page::Reports => self.reports.update(cx, |view, _| view.take_land()),
+            Page::Sales => self.sales.update(cx, |view, _| view.take_land()),
+            Page::Import if self.import.update(cx, |view, _| view.take_land()) => {
+                Some(self.page_focus.clone())
+            }
+            _ => None,
+        };
+        if let Some(area) = area {
+            cx.defer_in(window, move |_, window, cx| {
+                window.focus(&area, cx);
+                window.focus_next(cx);
+            });
+        }
         // A new id on each page replays the entrance.
         let enter = ("page-enter", self.page as usize);
         let card = div()
@@ -918,6 +980,26 @@ impl Render for Shell {
                 .on_key_down(move |event, _, cx| {
                     escape.update(cx, |view, cx| view.escape(event, cx))
                 })
+            })
+            .map(|d| match self.page {
+                Page::Expenses => keyed(d, &self.expenses, Expenses::screen_key, Expenses::escape),
+                Page::SupplierPayment => keyed(
+                    d,
+                    &self.payments,
+                    SupplierPayments::screen_key,
+                    SupplierPayments::escape,
+                ),
+                Page::CardMatch => keyed(
+                    d,
+                    &self.matching,
+                    CardMatching::screen_key,
+                    CardMatching::escape,
+                ),
+                Page::Settings => keyed(d, &self.settings, Settings::screen_key, Settings::escape),
+                Page::Import => keyed(d, &self.import, Import::screen_key, Import::escape),
+                Page::Reports => keyed(d, &self.reports, Reports::screen_key, |_, _, _, _| {}),
+                Page::Sales => keyed(d, &self.sales, SalesReports::screen_key, |_, _, _, _| {}),
+                _ => d,
             })
             .children(veil);
         let dialog = match self.page {
@@ -1242,6 +1324,80 @@ mod tests {
         keys(cx, "enter");
         keys(cx, "escape");
         assert_eq!(receipts.read_with(cx, |r, _| r.scroll_id()), "receipts");
+    }
+
+    #[gpui::test]
+    fn the_remaining_screens_work_with_keys_only(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (shell, cx) = open(cx, dir.path(), "");
+        let (expenses, payments, settings, launcher) = shell.read_with(cx, |shell, _| {
+            (
+                shell.expenses.clone(),
+                shell.payments.clone(),
+                shell.settings.clone(),
+                shell.launcher.clone(),
+            )
+        });
+        let keys = |cx: &mut VisualTestContext, keys: &'static str| {
+            press(cx, keys);
+            cx.run_until_parked();
+        };
+        let type_in = |cx: &mut VisualTestContext, text: &str| {
+            cx.simulate_input(text);
+            cx.run_until_parked();
+        };
+        let form = |cx: &mut VisualTestContext| expenses.read_with(cx, |view, _| view.scroll_id());
+
+        // An untouched expense form leaves on one Escape, a typed one on two.
+        let start = |cx: &mut VisualTestContext| {
+            shell.update(cx, |shell, cx| shell.act("new_expense", cx));
+            cx.run_until_parked();
+        };
+        start(cx);
+        assert_eq!(form(cx), "expenses-new");
+        keys(cx, "escape");
+        assert_eq!(form(cx), "expenses");
+        start(cx);
+        // The supplier has the focus, the invoice number is the next stop.
+        keys(cx, "tab");
+        type_in(cx, "88");
+        keys(cx, "escape");
+        assert_eq!(form(cx), "expenses-new");
+        keys(cx, "escape");
+        assert_eq!(form(cx), "expenses");
+
+        // The payment form opens on the supplier; Escape twice empties it.
+        shell.update_in(cx, |shell, window, cx| {
+            shell.arrive(Target::SupplierPayment, window, cx)
+        });
+        cx.run_until_parked();
+        keys(cx, "tab tab");
+        type_in(cx, "150");
+        let typed = |cx: &mut VisualTestContext| payments.read_with(cx, |p, cx| p.dirty(cx));
+        keys(cx, "escape");
+        assert!(typed(cx));
+        keys(cx, "escape");
+        assert!(!typed(cx));
+
+        // Settings: the VAT box first, Enter goes on without saving, Escape twice reverts.
+        keys(cx, "ctrl-7");
+        type_in(cx, "1");
+        keys(cx, "enter");
+        type_in(cx, "x");
+        let dirty = |cx: &mut VisualTestContext| settings.read_with(cx, |s, cx| s.dirty(cx));
+        assert!(dirty(cx));
+        keys(cx, "escape");
+        assert!(dirty(cx));
+        keys(cx, "escape");
+        assert!(!dirty(cx));
+
+        // The launcher opens on the search; Enter enters the first business found.
+        keys(cx, "ctrl-b");
+        assert!(shell.read_with(cx, |shell, _| shell.in_launcher));
+        type_in(cx, "513456780");
+        keys(cx, "down up enter");
+        assert!(!shell.read_with(cx, |shell, _| shell.in_launcher));
+        assert!(launcher.read_with(cx, |l, _| l.find("513456780").is_some()));
     }
 
     #[gpui::test]

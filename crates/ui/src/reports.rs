@@ -8,8 +8,12 @@ use auden_core::report::Period;
 use auden_core::vat::vat_period;
 use auden_store::{BookDb, BusinessDb, Cell, ReportPeriod, ReportTable, StoreError};
 use chrono::{Datelike, NaiveDate};
-use gpui::{AnyElement, Context, Div, Entity, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, Window, div,
+    prelude::*, px,
+};
 
+use crate::doc_new::{self, FormKey};
 use crate::documents::{day, ils, parse_day};
 use crate::field::Field;
 use crate::kit::{self, Icon, Tone, Variant, ltr, t};
@@ -192,6 +196,9 @@ pub struct Reports {
     table: Result<ReportTable, String>,
     /// What the last export did.
     exported: Option<Result<PathBuf, String>>,
+    /// What the filters and the table are drawn in: the focus lands on its first control.
+    area: FocusHandle,
+    landing: bool,
 }
 
 fn date_field(date: NaiveDate, cx: &mut Context<Reports>) -> Entity<Field> {
@@ -218,6 +225,8 @@ impl Reports {
             shown: None,
             table: Err(String::new()),
             exported: None,
+            area: cx.focus_handle(),
+            landing: true,
         };
         this.refresh(cx);
         this
@@ -254,7 +263,38 @@ impl Reports {
     }
 
     /// The book may have changed since the last visit.
+    pub fn take_land(&mut self) -> Option<FocusHandle> {
+        std::mem::take(&mut self.landing).then(|| self.area.clone())
+    }
+
+    /// Enter goes from one date to the next, Ctrl+Enter writes the CSV file.
+    pub fn screen_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let taken = match doc_new::form_key(event, cx) {
+            Some(FormKey::Save) => {
+                if self.table.as_ref().is_ok_and(|table| !table.empty) {
+                    self.export(cx);
+                }
+                true
+            }
+            Some(FormKey::Next) => {
+                let boxes = [&self.from, &self.to, &self.as_of].map(|field| field.focus_handle(cx));
+                doc_new::walk_boxes(&boxes, window, cx)
+            }
+            _ => false,
+        };
+        if taken {
+            cx.stop_propagation();
+            window.prevent_default();
+        }
+    }
+
     pub fn visit(&mut self, cx: &mut Context<Self>) {
+        self.landing = true;
         self.shown = None;
         self.refresh(cx);
     }
@@ -304,7 +344,9 @@ impl Reports {
             let why = "הדוחות יופיעו אחרי בחירת עסק";
             return div().child(kit::no_business(Icon::Pulse, why));
         }
-        let groups = kit::groups().child(self.controls(cx));
+        let groups = kit::groups()
+            .track_focus(&self.area)
+            .child(self.controls(cx));
         let exported = self.exported.as_ref().map(|result| match result {
             Ok(path) => kit::banner(
                 Tone::Ok,
