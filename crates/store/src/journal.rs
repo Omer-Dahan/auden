@@ -6,7 +6,7 @@ use chrono::NaiveDate;
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 
-use crate::{BookDb, StoreError, edit, project};
+use crate::{BookDb, EditError, StoreError, cheque, edit, project, receipt};
 
 pub(crate) const SELECT: &str =
     "SELECT id, date, reference, number, description, status FROM journal_entry";
@@ -26,13 +26,113 @@ pub struct Posted {
     pub outcome: PostOutcome,
 }
 
+/// Where an entry came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceKind {
+    Manual,
+    Document,
+    Receipt,
+    /// Money moving at the bank: a deposit or a supplier payment.
+    Bank,
+}
+
+impl SourceKind {
+    pub const ALL: [Self; 4] = [Self::Manual, Self::Document, Self::Receipt, Self::Bank];
+
+    /// Stable code used on the command line.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Document => "document",
+            Self::Receipt => "receipt",
+            Self::Bank => "bank",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Manual => "ידני",
+            Self::Document => "מסמך",
+            Self::Receipt => "קבלה",
+            Self::Bank => "בנק",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntrySource {
+    pub kind: SourceKind,
+    /// Names the source record, absent for a manual entry.
+    pub name: Option<String>,
+}
+
+/// Why an entry, or a part of it, cannot be changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EntryLock {
+    /// A source record owns the entry, nothing in it can change.
+    Source(String),
+    /// A pad invoice that was cancelled or credited, by its number.
+    Reversed(u32),
+    /// Matched to a bank statement line of this date: the date and lines cannot change.
+    BankMatched(String),
+    /// The date is in a closed tax year.
+    ClosedYear,
+}
+
+impl EntryLock {
+    /// The message the refused edit gets.
+    pub fn message(&self) -> String {
+        StoreError::from(self.clone()).to_string()
+    }
+}
+
+impl From<EntryLock> for StoreError {
+    fn from(lock: EntryLock) -> Self {
+        match lock {
+            EntryLock::Source(name) => EditError::GeneratedEntry(name).into(),
+            EntryLock::Reversed(number) => EditError::ReversedInvoice(number).into(),
+            EntryLock::BankMatched(date) => EditError::BankMatched(date).into(),
+            EntryLock::ClosedYear => Self::ClosedYear,
+        }
+    }
+}
+
+/// What to narrow the journal by. An absent part does not narrow.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct JournalFilter {
+    pub from: Option<NaiveDate>,
+    pub to: Option<NaiveDate>,
+    /// Entries with a line of this account.
+    pub account: Option<u32>,
+    /// Part of the reference or of the description.
+    pub text: Option<String>,
+    /// In agorot: the amount of one line, or the total of the entry.
+    pub amount: Option<i64>,
+    pub source: Option<SourceKind>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundEntry {
+    pub id: i64,
+    pub entry: JournalEntry,
+    pub source: EntrySource,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryDetail {
+    pub id: i64,
+    pub entry: JournalEntry,
+    pub source: EntrySource,
+    pub locks: Vec<EntryLock>,
+}
+
 impl BookDb {
     /// Validates and stores an entry. Posting is idempotent per reference and number: a repeat
     /// of a stored entry is not stored again, and a different one under the same pair is refused.
     /// A new entry may not take a reference of the documents the system numbers.
     pub fn post_entry(&self, entry: &JournalEntry) -> Result<Posted, StoreError> {
         entry.validate()?;
-        self.post_checked(entry, is_reserved(entry.reference.trim()))
+        self.post_checked(entry, edit::is_generated(entry.reference.trim()))
     }
 
     /// [`Self::post_entry`] without the refusal, for the entry of a stored source record.
@@ -82,6 +182,169 @@ impl BookDb {
             })
             .collect()
     }
+
+    /// The entries of both statuses that pass the filter, oldest first.
+    pub fn find_entries(&self, filter: &JournalFilter) -> Result<Vec<FoundEntry>, StoreError> {
+        if let (Some(from), Some(to)) = (filter.from, filter.to)
+            && from > to
+        {
+            return Err(JournalError::InvalidPeriod { from, to }.into());
+        }
+        let text = filter.text.as_deref().map(str::trim);
+        // One snapshot, so that headers, lines and sources agree.
+        let tx = self.connection().unchecked_transaction()?;
+        let mut statement = tx.prepare(&format!(
+            "{SELECT} AS e WHERE (?1 IS NULL OR date >= ?1) AND (?2 IS NULL OR date <= ?2) \
+             AND (?3 IS NULL OR EXISTS (SELECT 1 FROM journal_line \
+                 WHERE entry_id = e.id AND account = ?3)) \
+             AND (?4 IS NULL OR instr(lower(reference), lower(?4)) > 0 \
+                 OR instr(lower(description), lower(?4)) > 0) \
+             AND (?5 IS NULL OR EXISTS (SELECT 1 FROM journal_line \
+                 WHERE entry_id = e.id AND amount = ?5) \
+                 OR (SELECT SUM(amount) FROM journal_line \
+                 WHERE entry_id = e.id AND side = 'debit') = ?5) \
+             ORDER BY date, id"
+        ))?;
+        let headers = statement
+            .query_map(
+                params![
+                    filter.from.map(|date| date.to_string()),
+                    filter.to.map(|date| date.to_string()),
+                    filter.account,
+                    text,
+                    filter.amount,
+                ],
+                header_from_row,
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut found = Vec::new();
+        for (id, mut entry) in headers {
+            let source = read_source(&tx, id, &entry)?;
+            if filter.source.is_some_and(|kind| kind != source.kind) {
+                continue;
+            }
+            entry.lines = read_lines(&tx, id)?;
+            found.push(FoundEntry { id, entry, source });
+        }
+        Ok(found)
+    }
+
+    /// One entry with its lines, its source and everything that locks it.
+    pub fn entry_detail(&self, id: i64) -> Result<EntryDetail, StoreError> {
+        let tx = self.connection().unchecked_transaction()?;
+        let (_, mut entry) = tx
+            .query_row(&format!("{SELECT} WHERE id = ?1"), [id], header_from_row)
+            .optional()?
+            .ok_or(EditError::EntryIdNotFound(id))?;
+        entry.lines = read_lines(&tx, id)?;
+        let source = read_source(&tx, id, &entry)?;
+        let mut locks: Vec<_> = source_lock(&tx, &entry, &source)?.into_iter().collect();
+        locks.extend(matched_on(&tx, id)?.map(EntryLock::BankMatched));
+        let closed: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM closed_period WHERE ?1 >= first_day AND ?1 < next_day)",
+            [entry.date.to_string()],
+            |row| row.get(0),
+        )?;
+        if closed {
+            locks.push(EntryLock::ClosedYear);
+        }
+        Ok(EntryDetail {
+            id,
+            entry,
+            source,
+            locks,
+        })
+    }
+}
+
+/// The record links come first: an imported entry may carry any reference.
+fn read_source(
+    conn: &Connection,
+    id: i64,
+    entry: &JournalEntry,
+) -> Result<EntrySource, StoreError> {
+    let historical: Option<(String, u32)> = conn
+        .query_row(
+            "SELECT d.kind, d.number FROM historical_document h \
+             JOIN document d ON d.id = h.document_id WHERE h.entry_id = ?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    if let Some((kind, number)) = historical {
+        let kind: DocumentKind = kind.parse()?;
+        return Ok(EntrySource {
+            kind: SourceKind::Document,
+            name: Some(format!("{} {number} (מסמך היסטורי שיובא)", kind.label())),
+        });
+    }
+    let image: Option<String> = conn
+        .query_row(
+            "SELECT image FROM imported_document WHERE entry_id = ?1",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(image) = image {
+        return Ok(EntrySource {
+            kind: SourceKind::Document,
+            name: Some(format!("מסמך סרוק {image}")),
+        });
+    }
+    let reference = entry.reference.as_str();
+    if !edit::is_generated(reference) {
+        return Ok(EntrySource {
+            kind: SourceKind::Manual,
+            name: None,
+        });
+    }
+    let original = reference.trim_start_matches("ביטול ");
+    let kind = if original == receipt::REFERENCE {
+        SourceKind::Receipt
+    } else if original == cheque::PAYMENT || edit::is_deposit(original) {
+        SourceKind::Bank
+    } else {
+        SourceKind::Document
+    };
+    Ok(EntrySource {
+        kind,
+        name: Some(format!("{reference} {}", entry.number)),
+    })
+}
+
+/// The lock the source puts on the whole entry, if any.
+fn source_lock(
+    conn: &Connection,
+    entry: &JournalEntry,
+    source: &EntrySource,
+) -> Result<Option<EntryLock>, StoreError> {
+    let Some(name) = &source.name else {
+        return Ok(None);
+    };
+    let pad = DocumentKind::PadInvoice;
+    // A historical or scanned pad invoice is named differently and stays locked.
+    if *name != format!("{} {}", pad.label(), entry.number) {
+        return Ok(Some(EntryLock::Source(name.clone())));
+    }
+    let reversed: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM document d WHERE d.kind = ?1 AND d.number = ?2 \
+         AND (EXISTS (SELECT 1 FROM document_cancellation WHERE document_id = d.id) \
+         OR EXISTS (SELECT 1 FROM credit_note WHERE document_id = d.id)))",
+        params![pad.code(), entry.number],
+        |row| row.get(0),
+    )?;
+    Ok(reversed.then_some(EntryLock::Reversed(entry.number)))
+}
+
+/// The date of the first statement line matched to the entry.
+fn matched_on(conn: &Connection, id: i64) -> Result<Option<String>, StoreError> {
+    let date = conn.query_row(
+        "SELECT MIN(r.value_date) FROM bank_match m \
+         JOIN bank_statement_row r ON r.id = m.statement_row WHERE m.entry_id = ?1",
+        [id],
+        |row| row.get(0),
+    )?;
+    Ok(date)
 }
 
 /// Stores a validated entry inside a transaction of the caller.
@@ -110,29 +373,38 @@ fn post_in(conn: &Connection, entry: &JournalEntry) -> Result<Posted, StoreError
     })
 }
 
+/// Refuses an entry that a source record owns. A pad invoice is written by hand, so its entry
+/// stays editable until the invoice is cancelled or credited.
+pub(crate) fn require_unowned(
+    conn: &Connection,
+    id: i64,
+    entry: &JournalEntry,
+) -> Result<(), StoreError> {
+    let source = read_source(conn, id, entry)?;
+    match source_lock(conn, entry, &source)? {
+        Some(lock) => Err(lock.into()),
+        None => Ok(()),
+    }
+}
+
+/// Refuses an entry with a line matched to the bank statement.
+pub(crate) fn require_unmatched(conn: &Connection, id: i64) -> Result<(), StoreError> {
+    match matched_on(conn, id)? {
+        Some(date) => Err(EditError::BankMatched(date).into()),
+        None => Ok(()),
+    }
+}
+
 /// [`BookDb::post_entry`] for a validated entry of an imported file, inside a transaction of
 /// the caller. Entries the book already has are left alone, generated ones included.
 pub(crate) fn import_entry(conn: &Connection, entry: &JournalEntry) -> Result<Posted, StoreError> {
     let posted = post_in(conn, entry)?;
     let reference = entry.reference.trim();
-    if posted.outcome == PostOutcome::Created && is_reserved(reference) {
+    if posted.outcome == PostOutcome::Created && edit::is_generated(reference) {
         // The caller's transaction is dropped on the error, taking the entry back.
         return Err(StoreError::ReservedReference(reference.to_owned()));
     }
     Ok(posted)
-}
-
-/// Whether the reference belongs to a series the system numbers, so that an entry written by
-/// hand under it would block the document of that number for good.
-fn is_reserved(reference: &str) -> bool {
-    if let Some(cancelled) = reference.strip_prefix("ביטול ") {
-        return is_reserved(cancelled);
-    }
-    // The short codes of the document kinds are never written as references.
-    edit::is_generated(reference)
-        && DocumentKind::ALL
-            .iter()
-            .all(|kind| kind.code() != reference)
 }
 
 fn repost(

@@ -101,7 +101,9 @@ pub use import_report::{
     section_name, totals_text, validation_text,
 };
 pub use import_template::ImportTemplate;
-pub use journal::{PostOutcome, Posted};
+pub use journal::{
+    EntryDetail, EntryLock, EntrySource, FoundEntry, JournalFilter, PostOutcome, Posted, SourceKind,
+};
 pub use maintenance::{ForeignImport, Imported};
 pub use management::NumberSeries;
 pub use opening::YearAuditRow;

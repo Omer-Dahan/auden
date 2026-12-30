@@ -5,7 +5,10 @@ use std::path::Path;
 use auden_core::account::Side;
 use auden_core::journal::{EntryStatus, JournalEntry, JournalError, JournalLine, parse_date};
 use auden_core::money::{format_agorot, parse_agorot};
-use auden_store::{BookDb, BusinessDb, EntryEdit, PostOutcome, Signature, StoreError};
+use auden_store::{
+    BookDb, BusinessDb, EntryEdit, EntrySource, JournalFilter, PostOutcome, Signature, SourceKind,
+    StoreError,
+};
 use clap::{Args, Subcommand};
 
 const OPTIONS_TEMPLATE: &str = "{about}\n\nשימוש: {usage}\n\nאפשרויות:\n{options}";
@@ -19,18 +22,21 @@ pub enum JournalCommand {
                           --debit <חשבון:סכום> --credit <חשבון:סכום> [אפשרויות]"
     )]
     Post(PostArgs),
-    /// פקודות היומן בתקופה
+    /// פקודות היומן, עם אפשרות לסינון
     #[command(
         help_template = OPTIONS_TEMPLATE,
-        override_usage = "auden --book <מספר עסק> journal list --from <תאריך> --to <תאריך>"
+        override_usage = "auden --book <מספר עסק> journal list [אפשרויות]"
     )]
-    List {
-        /// מתאריך (YYYY-MM-DD)
-        #[arg(long, value_name = "תאריך")]
-        from: String,
-        /// עד תאריך (YYYY-MM-DD)
-        #[arg(long, value_name = "תאריך")]
-        to: String,
+    List(ListArgs),
+    /// פקודה אחת: שורות, מקור ונעילות
+    #[command(
+        help_template = "{about}\n\nשימוש: {usage}\n\n{positionals}\n\n{options}",
+        override_usage = "auden --book <מספר עסק> journal show <מזהה>"
+    )]
+    Show {
+        /// מזהה הפקודה, כפי שמופיע ב-journal list
+        #[arg(value_name = "מזהה")]
+        id: i64,
     },
     /// עדכון פקודת יומן שנקלטה ידנית
     #[command(
@@ -39,6 +45,28 @@ pub enum JournalCommand {
                           --reason <סיבה> [אפשרויות]"
     )]
     Edit(EditArgs),
+}
+
+#[derive(Args)]
+pub struct ListArgs {
+    /// מתאריך (YYYY-MM-DD)
+    #[arg(long, value_name = "תאריך")]
+    from: Option<String>,
+    /// עד תאריך (YYYY-MM-DD)
+    #[arg(long, value_name = "תאריך")]
+    to: Option<String>,
+    /// פקודות עם שורה בחשבון
+    #[arg(long, value_name = "חשבון")]
+    account: Option<u32>,
+    /// טקסט באסמכתא או בתיאור
+    #[arg(long, value_name = "טקסט")]
+    text: Option<String>,
+    /// סכום של שורה או סה\"כ הפקודה
+    #[arg(long, value_name = "סכום")]
+    amount: Option<String>,
+    /// מקור: manual, document, receipt או bank
+    #[arg(long, value_name = "מקור")]
+    source: Option<String>,
 }
 
 #[derive(Args)]
@@ -129,6 +157,8 @@ impl PostArgs {
 
 #[derive(Debug, thiserror::Error)]
 pub enum CliError {
+    #[error("מקור לא מוכר: {0} (אפשרי: manual, document, receipt, bank)")]
+    Source(String),
     #[error(transparent)]
     Import(#[from] crate::import::Refusal),
     #[error("ערך לא תקין: {0} (בתבנית מזהה:on|off, ואפשר להוסיף :מקום)")]
@@ -205,6 +235,73 @@ fn edit(book: &BookDb, args: EditArgs) -> Result<(), CliError> {
     Ok(())
 }
 
+fn list(book: &BookDb, args: ListArgs) -> Result<(), CliError> {
+    let source = |code: String| {
+        SourceKind::ALL
+            .into_iter()
+            .find(|kind| kind.code() == code)
+            .ok_or(CliError::Source(code))
+    };
+    let filter = JournalFilter {
+        from: args.from.as_deref().map(parse_date).transpose()?,
+        to: args.to.as_deref().map(parse_date).transpose()?,
+        account: args.account,
+        text: args.text,
+        amount: args.amount.as_deref().map(parse_agorot).transpose()?,
+        source: args.source.map(source).transpose()?,
+    };
+    let found = book.find_entries(&filter)?;
+    match (filter.from, filter.to) {
+        (Some(from), Some(to)) => println!("פקודות יומן לתקופה {from} עד {to}"),
+        (Some(from), None) => println!("פקודות יומן מתאריך {from}"),
+        (None, Some(to)) => println!("פקודות יומן עד תאריך {to}"),
+        (None, None) => println!("פקודות יומן"),
+    }
+    if found.is_empty() {
+        println!("לא נמצאו פקודות");
+    }
+    for row in found {
+        print_entry(&row.entry, row.id, &row.source);
+    }
+    Ok(())
+}
+
+fn show(book: &BookDb, id: i64) -> Result<(), CliError> {
+    let detail = book.entry_detail(id)?;
+    print_entry(&detail.entry, detail.id, &detail.source);
+    if detail.locks.is_empty() {
+        println!("אין נעילות, אפשר לעדכן את הפקודה");
+    }
+    for lock in detail.locks {
+        println!("נעילה: {}", lock.message());
+    }
+    Ok(())
+}
+
+fn print_entry(entry: &JournalEntry, id: i64, source: &EntrySource) {
+    let name = source
+        .name
+        .as_ref()
+        .map_or_else(String::new, |name| format!(": {name}"));
+    println!(
+        "{} | אסמכתא {} מספר {} | {} | {} | מזהה {id} | מקור {}{name}",
+        entry.date,
+        entry.reference,
+        entry.number,
+        entry.status.label(),
+        entry.description,
+        source.kind.label(),
+    );
+    for line in &entry.lines {
+        println!(
+            "    {} | {} {}",
+            line.account,
+            line.side.label(),
+            format_agorot(line.amount),
+        );
+    }
+}
+
 fn parse_line(text: &str, side: Side) -> Result<JournalLine, CliError> {
     let invalid = || CliError::Line(text.to_owned());
     let (account, rest) = text.split_once(':').ok_or_else(invalid)?;
@@ -234,32 +331,8 @@ pub fn run(command: JournalCommand, db_path: &Path, business: &str) -> Result<()
             println!("{message}, מספר {}", posted.id);
         }
         JournalCommand::Edit(args) => edit(&book, args)?,
-        JournalCommand::List { from, to } => {
-            let (from, to) = (parse_date(&from)?, parse_date(&to)?);
-            let entries = book.list_entries(from, to)?;
-            println!("פקודות יומן לתקופה {from} עד {to}");
-            if entries.is_empty() {
-                println!("לא נמצאו פקודות");
-            }
-            for entry in entries {
-                println!(
-                    "{} | אסמכתא {} מספר {} | {} | {}",
-                    entry.date,
-                    entry.reference,
-                    entry.number,
-                    entry.status.label(),
-                    entry.description,
-                );
-                for line in entry.lines {
-                    println!(
-                        "    {} | {} {}",
-                        line.account,
-                        line.side.label(),
-                        format_agorot(line.amount),
-                    );
-                }
-            }
-        }
+        JournalCommand::List(args) => list(&book, args)?,
+        JournalCommand::Show { id } => show(&book, id)?,
     }
     Ok(())
 }

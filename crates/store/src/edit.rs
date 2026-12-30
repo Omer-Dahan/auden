@@ -3,6 +3,7 @@
 
 use auden_core::account::Side;
 use auden_core::customer::CardKind;
+use auden_core::deposit::DepositKind;
 use auden_core::document::DocumentKind;
 use auden_core::expense::{ExpenseContent, ExpenseError, ExpenseLine, ExpenseTarget, LABEL};
 use auden_core::journal::{JournalEntry, JournalLine};
@@ -20,8 +21,16 @@ pub enum EditError {
     EmptyReason,
     #[error("לא נמצאה פקודה עם אסמכתא {0} ומספר {1}")]
     EntryNotFound(String, u32),
-    #[error("פקודה עם אסמכתא {0} נוצרה ממסמך, יש לעדכן את המסמך עצמו")]
+    #[error("הפקודה שייכת למקור: {0}. יש לעדכן את המקור עצמו ולא את הפקודה")]
     GeneratedEntry(String),
+    #[error("חשבונית מפנקס מספר {0} בוטלה או זוכתה, אי אפשר לשנות את פקודתה")]
+    ReversedInvoice(u32),
+    #[error(
+        "הפקודה מותאמת לתנועה בדף הבנק מתאריך {0}. יש לבטל את ההתאמה לפני שינוי התאריך או השורות"
+    )]
+    BankMatched(String),
+    #[error("לא נמצאה פקודה מספר {0}")]
+    EntryIdNotFound(i64),
     #[error("לכרטיס {0} יש מסמכי מכירה, קבלות או ריטיינרים, אי אפשר להפוך אותו לספק בלבד")]
     HasSales(i64),
     #[error("לכרטיס {0} יש חשבוניות ספק, אי אפשר להפוך אותו ללקוח בלבד")]
@@ -138,8 +147,8 @@ impl BookDb {
         Ok(count)
     }
 
-    /// Edits an entry that was posted by hand. The result must still balance. Returns the number
-    /// of changed fields.
+    /// Edits an entry that no source record owns: one posted by hand, or that of a pad invoice.
+    /// The result must still balance. Returns the number of changed fields.
     pub fn edit_entry(
         &self,
         reference: &str,
@@ -149,8 +158,10 @@ impl BookDb {
     ) -> Result<usize, StoreError> {
         require_signed(by)?;
         let reference = reference.trim();
-        if is_generated(reference) {
-            return Err(EditError::GeneratedEntry(reference.to_owned()).into());
+        // Refused before the lookup, so that a missing entry of a source gets the same answer.
+        if is_generated(reference) && reference != DocumentKind::PadInvoice.label() {
+            let owner = format!("{reference} {number}");
+            return Err(EditError::GeneratedEntry(owner).into());
         }
         let tx = self.write()?;
         let (id, mut entry) = tx
@@ -162,6 +173,7 @@ impl BookDb {
             .optional()?
             .ok_or_else(|| EditError::EntryNotFound(reference.to_owned(), number))?;
         entry.lines = journal::read_lines(&tx, id)?;
+        journal::require_unowned(&tx, id, &entry)?;
         let new = JournalEntry {
             date: edit.date.unwrap_or(entry.date),
             description: edit
@@ -175,6 +187,9 @@ impl BookDb {
         let changes = entry_changes(&entry, &new);
         if changes.is_empty() {
             return Ok(0);
+        }
+        if new.date != entry.date || new.lines != entry.lines {
+            journal::require_unmatched(&tx, id)?;
         }
         write_entry(&tx, id, &entry, &new)?;
         audit(&tx, "journal", id, by, &changes)?;
@@ -300,10 +315,18 @@ fn require_signed(by: Signature<'_>) -> Result<(), EditError> {
 }
 
 /// Whether entries under the reference are written by the system from a source record.
+/// Only the exact references the system writes count, so that a hand-posted "הפקדת בעלים" or
+/// "order" stays a manual entry.
 pub(crate) fn is_generated(reference: &str) -> bool {
-    reference.starts_with("ביטול ")
-        || reference.starts_with("הפקדת ")
-        || reference.parse::<DocumentKind>().is_ok()
+    if let Some(cancelled) = reference.strip_prefix("ביטול ") {
+        return is_generated(cancelled);
+    }
+    // The parser also takes the short codes of the kinds, which are never written as references.
+    let document = reference
+        .parse::<DocumentKind>()
+        .is_ok_and(|kind| kind.code() != reference);
+    document
+        || is_deposit(reference)
         || [
             receipt::REFERENCE,
             cheque::PAYMENT,
@@ -313,6 +336,15 @@ pub(crate) fn is_generated(reference: &str) -> bool {
             PurchaseKind::ImportDeclaration.label(),
         ]
         .contains(&reference)
+}
+
+/// Whether the reference is that of the entry of a deposit.
+pub(crate) fn is_deposit(reference: &str) -> bool {
+    reference.strip_prefix("הפקדת ").is_some_and(|kind| {
+        [DepositKind::Cash, DepositKind::Cheque]
+            .iter()
+            .any(|deposit| deposit.label() == kind)
+    })
 }
 
 /// A card keeps a kind that fits the records that refer to it.
