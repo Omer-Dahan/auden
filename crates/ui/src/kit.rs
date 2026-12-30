@@ -9,12 +9,14 @@ use crate::documents::{day, ils};
 use crate::theme::{self as th, is_rtl};
 use chrono::NaiveDate;
 use gpui::{
-    Anchor, Animation, AnimationElement, AnimationExt, AnyElement, App, Bounds, BoxShadow, Div,
-    Element, ElementId, FocusHandle, FontWeight, GlobalElementId, Hsla, InspectorElementId,
-    KeyBinding, LayoutId, MouseButton, Pixels, SharedString, Stateful, Svg, Window, actions,
-    anchored, deferred, div, ease_out_quint, point, prelude::*, pulsating_between, px, svg,
+    Anchor, Animation, AnimationElement, AnimationExt, AnyElement, App, Bounds, BoxShadow,
+    ClickEvent, Div, Element, ElementId, FocusHandle, FontWeight, GlobalElementId, Hsla,
+    InspectorElementId, KeyBinding, LayoutId, MouseButton, Pixels, SharedString, Stateful, Svg,
+    Window, actions, anchored, deferred, div, ease_out_quint, point, prelude::*, pulsating_between,
+    px, svg,
 };
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -1438,7 +1440,17 @@ pub fn more(
     items: Vec<MenuItem>,
     on_pick: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> Div {
-    let trigger = icon_button(id.clone(), Icon::More, 18., th::ink());
+    more_in_row(id, true, items, on_pick)
+}
+
+/// `more` inside a row of `RowNav`: a tab stop only while the row is the current one.
+pub fn more_in_row(
+    id: SharedString,
+    stop: bool,
+    items: Vec<MenuItem>,
+    on_pick: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> Div {
+    let trigger = icon_button(id.clone(), Icon::More, 18., th::ink()).tab_stop(stop);
     menu(id, trigger, items, on_pick)
 }
 
@@ -1613,6 +1625,119 @@ pub fn empty(text: SharedString) -> Div {
         .child(para(text))
 }
 
+// ---------------------------------------------------------------- rows
+//
+// The rows of a list are one tab stop: arrows, Home and End move between them, Enter opens the one
+// in focus. The controls inside a row are tab stops in the current row only.
+
+/// The focus of one list, kept by its view across renders.
+#[derive(Default)]
+pub struct RowNav(Rc<RefCell<NavState>>);
+
+#[derive(Default)]
+struct NavState {
+    /// By record id, so the focus stays on its record when the list is filtered.
+    handles: HashMap<i64, FocusHandle>,
+    current: Option<i64>,
+}
+
+/// One row's place in its list.
+pub struct NavRow {
+    id: i64,
+    at: usize,
+    /// The ids and handles of the list, in the order shown.
+    list: Rc<[(i64, FocusHandle)]>,
+    state: Rc<RefCell<NavState>>,
+    current: bool,
+}
+
+impl RowNav {
+    /// The rows of this frame, one for each of `ids`, in the order shown.
+    pub fn rows(&self, ids: &[i64], cx: &mut App) -> Vec<NavRow> {
+        let mut state = self.0.borrow_mut();
+        state.handles.retain(|id, _| ids.contains(id));
+        let current = state.current.filter(|id| ids.contains(id));
+        let current = current.or_else(|| ids.first().copied());
+        let list: Rc<[(i64, FocusHandle)]> = ids
+            .iter()
+            .map(|&id| {
+                let handle = state.handles.entry(id).or_insert_with(|| cx.focus_handle());
+                let stop = Some(id) == current;
+                (id, handle.clone().tab_index(0).tab_stop(stop))
+            })
+            .collect();
+        ids.iter()
+            .enumerate()
+            .map(|(at, &id)| NavRow {
+                id,
+                at,
+                list: list.clone(),
+                state: self.0.clone(),
+                current: Some(id) == current,
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+impl RowNav {
+    /// The row in focus.
+    pub fn focused(&self, window: &Window) -> Option<i64> {
+        let state = self.0.borrow();
+        let mut handles = state.handles.iter();
+        handles
+            .find(|(_, handle)| handle.is_focused(window))
+            .map(|(&id, _)| id)
+    }
+}
+
+impl NavRow {
+    pub fn id(&self) -> i64 {
+        self.id
+    }
+
+    /// Whether Tab stops here; the controls inside follow it.
+    pub fn is_current(&self) -> bool {
+        self.current
+    }
+
+    /// Make `el` this row's focusable part. What Enter does is the caller's `on_click`.
+    pub fn attach(self, el: Stateful<Div>) -> Stateful<Div> {
+        let NavRow {
+            id,
+            at,
+            list,
+            state,
+            ..
+        } = self;
+        let handle = list[at].1.clone();
+        let pressed = state.clone();
+        revealable(el.track_focus(&handle).focus_visible(ring))
+            .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                pressed.borrow_mut().current = Some(id);
+            })
+            .on_key_down(move |event, window, cx| {
+                // A control inside the row keeps its own keys.
+                if !handle.is_focused(window) || event.keystroke.modifiers.modified() {
+                    return;
+                }
+                let last = list.len() - 1;
+                let to = match event.keystroke.key.as_str() {
+                    "up" => at.saturating_sub(1),
+                    "down" => (at + 1).min(last),
+                    "home" => 0,
+                    "end" => last,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                let (id, next) = &list[to];
+                state.borrow_mut().current = Some(*id);
+                window.focus(next, cx);
+                reveal_focus(window, cx);
+            })
+    }
+}
+
 // ---------------------------------------------------------------- table
 
 /// An amount as every screen shows it: shekels, two decimals.
@@ -1643,6 +1768,23 @@ pub fn table(
     table_in(headers, widths, figures, rows, &[])
 }
 
+/// `table` whose rows are one navigation unit (`RowNav`); Enter on a row calls `open` with its id.
+/// A click beside a row's controls opens nothing, as before.
+pub fn table_nav(
+    headers: Vec<SharedString>,
+    widths: &[f32],
+    figures: &[usize],
+    rows: Vec<(NavRow, Vec<AnyElement>)>,
+    open: impl Fn(i64, &mut Window, &mut App) + 'static,
+) -> Div {
+    let (nav, rows): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+    let open: RowOpen = Rc::new(open);
+    let nav = nav.into_iter().map(|row| (row, open.clone())).collect();
+    table_of(headers, widths, figures, rows, &[], nav)
+}
+
+type RowOpen = Rc<dyn Fn(i64, &mut Window, &mut App)>;
+
 /// How the gallery holds a row of `table_in`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum RowState {
@@ -1658,6 +1800,17 @@ pub fn table_in(
     figures: &[usize],
     rows: Vec<Vec<AnyElement>>,
     forced: &[(usize, RowState)],
+) -> Div {
+    table_of(headers, widths, figures, rows, forced, Vec::new())
+}
+
+fn table_of(
+    headers: Vec<SharedString>,
+    widths: &[f32],
+    figures: &[usize],
+    rows: Vec<Vec<AnyElement>>,
+    forced: &[(usize, RowState)],
+    nav: Vec<(NavRow, RowOpen)>,
 ) -> Div {
     let actions = headers
         .last()
@@ -1697,8 +1850,9 @@ pub fn table_in(
                 .map(|(i, h)| cell(i).child(small(h))),
         );
     let last = rows.len().saturating_sub(1);
+    let mut nav = nav.into_iter();
     let body = rows.into_iter().enumerate().map(|(n, cells)| {
-        line()
+        let row = line()
             .min_h(px(th::ROW_H))
             .py(px(6.))
             .items_center()
@@ -1721,7 +1875,20 @@ pub fn table_in(
                 } else {
                     cell(i).child(div().min_w(px(0.)).truncate().child(c))
                 }
-            }))
+            }));
+        match nav.next() {
+            Some((place, open)) => {
+                let id = place.id();
+                let row = place.attach(row.id(("row", id as u64)));
+                row.on_click(move |event, window, cx| {
+                    if matches!(event, ClickEvent::Keyboard(_)) {
+                        open(id, window, cx);
+                    }
+                })
+                .into_any_element()
+            }
+            None => row.into_any_element(),
+        }
     });
     // The heading is painted after the rows, over a gap of its height, so it can stay on top.
     let pinned = Pinned {

@@ -1061,4 +1061,53 @@ mod tests {
         }
         assert!(seen > 40);
     }
+
+    #[gpui::test]
+    fn rows_are_one_tab_stop_moved_by_arrows_and_opened_by_enter(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (shell, cx) = open(cx, dir.path(), "");
+        macro_rules! walk {
+            ($key:literal, $view:ident) => {{
+                press(cx, $key);
+                cx.run_until_parked();
+                let view = shell.read_with(cx, |shell, _| shell.$view.clone());
+                let row = |cx: &mut VisualTestContext| {
+                    cx.run_until_parked();
+                    cx.update(|window, cx| view.read(cx).row_focus(window))
+                };
+                let tab_to_row = |cx: &mut VisualTestContext| {
+                    for _ in 0..60 {
+                        if row(cx).0.is_some() {
+                            break;
+                        }
+                        press(cx, "tab");
+                    }
+                    row(cx).0.expect($key)
+                };
+                let first = tab_to_row(cx);
+                press(cx, "down");
+                let second = row(cx).0.expect($key);
+                assert_ne!(second, first, $key);
+                press(cx, "up up");
+                assert_eq!(row(cx).0, Some(first), $key);
+                press(cx, "end");
+                let last = row(cx).0.expect($key);
+                assert_ne!(last, first, $key);
+                press(cx, "down");
+                assert_eq!(row(cx).0, Some(last), $key);
+                press(cx, "home down");
+                assert_eq!(row(cx).0, Some(second), $key);
+                // Leaving and coming back lands on the same row: the others are not tab stops.
+                press(cx, "shift-tab");
+                assert_eq!(row(cx).0, None, $key);
+                assert_eq!(tab_to_row(cx), second, $key);
+                assert!(!row(cx).1, $key);
+                press(cx, "enter");
+                assert!(row(cx).1, $key);
+            }};
+        }
+        walk!("ctrl-1", journal);
+        walk!("ctrl-2", documents);
+        walk!("ctrl-5", customers);
+    }
 }

@@ -175,6 +175,7 @@ pub struct Customers {
     search: Entity<Field>,
     /// The card being looked at; `None` shows the list.
     shown: Option<i64>,
+    rows: kit::RowNav,
     form: Option<Form>,
     /// The card waiting for the user to confirm its deletion.
     deleting: Option<i64>,
@@ -199,6 +200,7 @@ impl Customers {
             cards: Ok(Vec::new()),
             search: new_field(false, cx),
             shown: None,
+            rows: Default::default(),
             form: None,
             deleting: None,
             refused: None,
@@ -360,10 +362,11 @@ impl Customers {
     }
 
     /// The "…" of one card.
-    fn row_menu(&self, id: i64, cx: &mut Context<Self>) -> Div {
+    fn row_menu(&self, id: i64, stop: bool, cx: &mut Context<Self>) -> Div {
         let view = cx.entity();
-        kit::more(
+        kit::more_in_row(
             format!("card-more-{id}").into(),
+            stop,
             vec![MenuItem::new(t("מחיקת כרטיס")).danger()],
             move |_, window, cx| {
                 view.update(cx, |this, cx| {
@@ -373,6 +376,12 @@ impl Customers {
                 })
             },
         )
+    }
+
+    /// The row in focus and whether a record is open, for the keystroke tests.
+    #[cfg(test)]
+    pub fn row_focus(&self, window: &gpui::Window) -> (Option<i64>, bool) {
+        (self.rows.focused(window), self.shown.is_some())
     }
 
     /// The page body.
@@ -417,10 +426,13 @@ impl Customers {
             .card(div().w(px(260.)).child(self.search.clone()));
         let shown: Vec<&CustomerCard> = cards.iter().filter(|c| matches(c, &text)).collect();
         let last = shown.len().saturating_sub(1);
-        let rows: Vec<Div> = shown
+        let ids: Vec<i64> = shown.iter().map(|c| c.id).collect();
+        let nav = self.rows.rows(&ids, cx);
+        let rows: Vec<Div> = nav
             .into_iter()
+            .zip(shown)
             .enumerate()
-            .map(|(n, card)| {
+            .map(|(n, (nav, card))| {
                 let (id, customer) = (card.id, &card.customer);
                 let mut about =
                     format!("כרטיס {} · {}", ltr(id.to_string()), customer.kind.label());
@@ -437,6 +449,7 @@ impl Customers {
                     .icon(Icon::People)
                     .sub(t(&about))
                     .end(end);
+                let current = nav.is_current();
                 // The menu sits beside the clickable part, so opening it does not open the card.
                 kit::row()
                     .items_center()
@@ -445,7 +458,7 @@ impl Customers {
                     .when(n == last, |d| d.rounded_b(px(th::R_POP)))
                     .hover(kit::hover_row)
                     .child(
-                        kit::tabbable(kit::ring_border(div().id(("card", id as u64))))
+                        nav.attach(kit::ring_border(div().id(("card", id as u64))))
                             .flex_1()
                             .min_w(px(0.))
                             .rounded(px(th::R_CTL))
@@ -458,7 +471,7 @@ impl Customers {
                             }))
                             .child(open),
                     )
-                    .child(div().px(px(th::S_8)).child(self.row_menu(id, cx)))
+                    .child(div().px(px(th::S_8)).child(self.row_menu(id, current, cx)))
             })
             .collect();
         let found = if rows.is_empty() {
@@ -477,7 +490,7 @@ impl Customers {
         let head = kit::setting(t(&customer.name))
             .icon(Icon::People)
             .sub(t(customer.kind.label()))
-            .card(self.row_menu(card.id, cx));
+            .card(self.row_menu(card.id, true, cx));
         let value = |label: &str, about: &str, value: String| {
             let value = if value.is_empty() {
                 kit::para(t("לא הוזן"))

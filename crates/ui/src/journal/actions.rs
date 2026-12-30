@@ -354,6 +354,7 @@ impl Journal {
     pub(super) fn mark_box(
         &self,
         found: &FoundEntry,
+        current: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !markable(found) {
@@ -363,6 +364,7 @@ impl Journal {
         let marked = self.selected.contains(&id);
         let check = marked.then(|| kit::icon(Icon::Check, 14., th::on_signal()));
         let boxed = kit::tabbable(div().id(("journal-mark", id as u64)))
+            .tab_stop(current)
             .size(px(20.))
             .flex_none()
             .flex()

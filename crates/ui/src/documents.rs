@@ -82,6 +82,7 @@ pub struct Documents {
     to: Entity<Field>,
     /// The document being looked at; `None` shows the list.
     shown: Option<i64>,
+    rows: kit::RowNav,
     /// The outcome of saving the shown document for printing.
     printed: Option<print_action::Outcome>,
     /// The invoice being written.
@@ -105,6 +106,7 @@ impl Documents {
             from: new_field(cx),
             to: new_field(cx),
             shown: None,
+            rows: Default::default(),
             printed: None,
             form: None,
         };
@@ -238,6 +240,12 @@ impl Documents {
         Some(back.into_any_element())
     }
 
+    /// The row in focus and whether a record is open, for the keystroke tests.
+    #[cfg(test)]
+    pub fn row_focus(&self, window: &gpui::Window) -> (Option<i64>, bool) {
+        (self.rows.focused(window), self.shown.is_some())
+    }
+
     /// The page body.
     pub fn body(&mut self, cx: &mut Context<Self>) -> Div {
         if self.book.is_none() {
@@ -350,13 +358,23 @@ impl Documents {
         // A date that is still being typed leaves that side of the range open.
         let (from, to) = (from.ok().flatten(), to.ok().flatten());
         let kind = self.kind.checked_sub(1).map(|i| DocumentKind::ALL[i]);
-        let rows: Vec<Vec<AnyElement>> = loaded
+        let listed: Vec<&Document> = loaded
             .documents
             .iter()
             .filter(|d| kind.is_none_or(|k| d.content.kind == k))
             .filter(|d| from.is_none_or(|day| d.content.date >= day))
             .filter(|d| to.is_none_or(|day| d.content.date <= day))
-            .map(|d| self.row(d, loaded.customer(d.content.customer), cx))
+            .collect();
+        let ids: Vec<i64> = listed.iter().map(|d| d.id).collect();
+        let nav = self.rows.rows(&ids, cx);
+        let rows: Vec<_> = nav
+            .into_iter()
+            .zip(listed)
+            .map(|(nav, d)| {
+                let customer = loaded.customer(d.content.customer);
+                let cells = self.row(d, customer, nav.is_current(), cx);
+                (nav, cells)
+            })
             .collect();
         let found = if rows.is_empty() {
             let clear =
@@ -372,12 +390,30 @@ impl Documents {
             let headers = ["סוג", "מספר", "תאריך", "לקוח", "סה\"כ"].map(t);
             let mut headers = headers.to_vec();
             headers.push("".into());
-            kit::table(headers, &[1.5, 0.7, 1.1, 2., 1.2, 1.4], &[2, 4], rows)
+            let view = cx.entity();
+            let widths = [1.5, 0.7, 1.1, 2., 1.2, 1.4];
+            kit::table_nav(headers, &widths, &[2, 4], rows, move |id, _, cx| {
+                view.update(cx, |this, cx| this.open_row(id, cx))
+            })
         };
         kit::groups().child(filters).child(found)
     }
 
-    fn row(&self, document: &Document, customer: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// A row's "view".
+    fn open_row(&mut self, id: i64, cx: &mut Context<Self>) {
+        kit::close_menu();
+        self.shown = Some(id);
+        self.printed = None;
+        cx.notify();
+    }
+
+    fn row(
+        &self,
+        document: &Document,
+        customer: &str,
+        current: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let id = document.id;
         let number = document.number.unwrap_or_default().to_string();
         let kind = kit::col().child(t(document.content.kind.label())).children(
@@ -385,17 +421,13 @@ impl Documents {
                 .is_cancelled()
                 .then(|| kit::status(t("מבוטל"), Tone::Neutral)),
         );
-        let view = kit::button(("document-view", id as u64), t("צפייה"), Variant::Subtle).on_click(
-            cx.listener(move |this, _, _, cx| {
-                kit::close_menu();
-                this.shown = Some(id);
-                this.printed = None;
-                cx.notify();
-            }),
-        );
+        let view = kit::button(("document-view", id as u64), t("צפייה"), Variant::Subtle)
+            .tab_stop(current)
+            .on_click(cx.listener(move |this, _, _, cx| this.open_row(id, cx)));
         let copy = number.clone();
-        let more = kit::more(
+        let more = kit::more_in_row(
             format!("document-more-{id}").into(),
+            current,
             vec![MenuItem::new(t("העתקת מספר המסמך"))],
             move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())),
         );

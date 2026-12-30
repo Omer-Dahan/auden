@@ -142,6 +142,7 @@ pub struct Journal {
     /// 0 is every status, then draft and open.
     status: usize,
     shown: Option<Result<Shown, String>>,
+    rows: kit::RowNav,
     /// The entry being typed. It stays while the user looks at other pages.
     form: Option<Form>,
     /// Drafts marked for posting together.
@@ -194,6 +195,7 @@ impl Journal {
             source: 0,
             status: 0,
             shown: None,
+            rows: Default::default(),
             form: None,
             selected: BTreeSet::new(),
             asking: None,
@@ -407,6 +409,12 @@ impl Journal {
         Some(back.into_any_element())
     }
 
+    /// The row in focus and whether a record is open, for the keystroke tests.
+    #[cfg(test)]
+    pub fn row_focus(&self, window: &gpui::Window) -> (Option<i64>, bool) {
+        (self.rows.focused(window), self.shown.is_some())
+    }
+
     /// The page body.
     pub fn body(&mut self, cx: &mut Context<Self>) -> Div {
         if self.book.is_none() {
@@ -503,13 +511,26 @@ impl Journal {
                 .on_click(cx.listener(|this, _, _, cx| this.clear(cx)));
             kit::no_results(t("אין פקודות שמתאימות לסינון"), clear)
         } else {
-            let rows = loaded.found.iter().take(SHOWN);
-            let rows = rows.map(|f| self.row(loaded, f, cx)).collect();
+            let listed = loaded.found.iter().take(SHOWN);
+            let ids: Vec<i64> = listed.clone().map(|f| f.id).collect();
+            let nav = self.rows.rows(&ids, cx);
+            let rows = nav.into_iter().zip(listed).map(|(nav, f)| {
+                let cells = self.row(loaded, f, nav.is_current(), cx);
+                (nav, cells)
+            });
+            let rows = rows.collect();
             let mut headers = ["תאריך", "אסמכתא", "תיאור", "חובה", "זכות", "סכום"]
                 .map(t)
                 .to_vec();
             headers.push("".into());
-            kit::table(headers, &[1.1, 1.2, 1.7, 1.4, 1.4, 1.2, 1.], &[0, 5], rows)
+            let view = cx.entity();
+            kit::table_nav(
+                headers,
+                &[1.1, 1.2, 1.7, 1.4, 1.4, 1.2, 1.],
+                &[0, 5],
+                rows,
+                move |id, _, cx| view.update(cx, |this, cx| this.show(id, cx)),
+            )
         };
         let count = loaded.found.len();
         let more = (count > SHOWN).then(|| {
@@ -527,7 +548,13 @@ impl Journal {
             .children(more)
     }
 
-    fn row(&self, loaded: &Loaded, found: &FoundEntry, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn row(
+        &self,
+        loaded: &Loaded,
+        found: &FoundEntry,
+        current: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let entry = &found.entry;
         let id = found.id;
         // With an account picked, the figure is that account's part and its side.
@@ -562,6 +589,7 @@ impl Journal {
                     .then(closed_mark),
             );
         let view = kit::button(("journal-view", id as u64), t("צפייה"), Variant::Subtle)
+            .tab_stop(current)
             .on_click(cx.listener(move |this, _, _, cx| this.show(id, cx)));
         vec![
             kit::date(entry.date).into_any_element(),
@@ -577,7 +605,7 @@ impl Journal {
             kit::row()
                 .items_center()
                 .gap(px(th::S_8))
-                .children(self.mark_box(found, cx))
+                .children(self.mark_box(found, current, cx))
                 .child(view)
                 .into_any_element(),
         ]
