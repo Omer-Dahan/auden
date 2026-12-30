@@ -524,9 +524,9 @@ fn recent_rows(recent: &[Recent]) -> Vec<Vec<AnyElement>> {
                 div()
                     .child(ltr(document.number.to_string()))
                     .into_any_element(),
-                div().child(ltr(day(document.date))).into_any_element(),
+                kit::date(document.date).into_any_element(),
                 div().child(t(&document.customer)).into_any_element(),
-                div().child(amount(document.total)).into_any_element(),
+                kit::money(document.total).into_any_element(),
                 kit::status(t(document.state.label()), document.state.tone()).into_any_element(),
             ]
         })
@@ -559,6 +559,7 @@ fn recent_section(
             kit::table(
                 headers.to_vec(),
                 &[1.3, 0.7, 1.1, 2., 1.2, 0.9],
+                &[2, 4],
                 recent_rows(recent),
             )
         }

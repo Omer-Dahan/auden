@@ -443,6 +443,19 @@ pub(crate) fn cell_text(cell: &Cell) -> String {
     }
 }
 
+/// The columns that hold amounts or other numbers in any row.
+pub(crate) fn figure_columns(table: &ReportTable) -> Vec<usize> {
+    let number = |cell: &Cell| matches!(cell, Cell::Money(_) | Cell::Code(_));
+    (0..table.headers.len())
+        .filter(|&i| {
+            table
+                .rows
+                .iter()
+                .any(|row| row.cells.get(i).is_some_and(number))
+        })
+        .collect()
+}
+
 fn grid(kind: Kind, table: &ReportTable) -> Div {
     let headers = if kind == Kind::Aging {
         AGING_HEADERS.iter().map(|h| t(h)).collect()
@@ -466,7 +479,7 @@ fn grid(kind: Kind, table: &ReportTable) -> Div {
                 .collect()
         })
         .collect();
-    kit::table(headers, kind.widths(), rows)
+    kit::table(headers, kind.widths(), &figure_columns(table), rows)
 }
 
 #[cfg(test)]

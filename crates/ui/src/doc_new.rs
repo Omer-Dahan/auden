@@ -484,8 +484,8 @@ impl NewDocument {
         let header = line_row(
             kit::small(t("פריט או תיאור חופשי")),
             kit::small(t("כמות")),
-            kit::small(t("מחיר ליחידה ₪")),
-            kit::small(t("סה\"כ שורה")),
+            kit::figure(kit::small(t("מחיר ליחידה ₪"))),
+            kit::figure(kit::small(t("סה\"כ שורה"))),
             div(),
         );
         let mut card = kit::card().gap(px(th::S_8)).child(header);
@@ -579,7 +579,7 @@ fn line_row(
         .child(div().flex_1().min_w(px(0.)).child(description))
         .child(div().w(px(72.)).flex_none().child(quantity))
         .child(div().w(px(112.)).flex_none().child(price))
-        .child(div().w(px(104.)).flex_none().child(total))
+        .child(div().w(px(104.)).flex_none().child(kit::figure(total)))
         .child(kit::row().w(px(64.)).flex_none().child(end))
 }
 

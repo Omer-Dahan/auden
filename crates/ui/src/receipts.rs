@@ -571,7 +571,12 @@ impl Receipts {
             let headers = ["מספר", "תאריך", "לקוח", "סכום", "הוקצה", "לא הוקצה"].map(t);
             let mut headers = headers.to_vec();
             headers.push("".into());
-            kit::table(headers, &[0.6, 1.1, 1.6, 1.1, 1.1, 1.1, 1.8], rows)
+            kit::table(
+                headers,
+                &[0.6, 1.1, 1.6, 1.1, 1.1, 1.1, 1.8],
+                &[1, 3, 4, 5],
+                rows,
+            )
         };
         let open: Vec<Vec<AnyElement>> = loaded
             .open
@@ -582,8 +587,8 @@ impl Receipts {
                     cell(t(e.kind.label())),
                     cell(ltr(number)),
                     cell(t(loaded.name(e.item.customer))),
-                    cell(ltr(ils(e.total))),
-                    cell(ltr(ils(e.item.balance))),
+                    kit::money(e.total).into_any_element(),
+                    kit::money(e.item.balance).into_any_element(),
                 ]
             })
             .collect();
@@ -593,6 +598,7 @@ impl Receipts {
                     .map(t)
                     .to_vec(),
                 &[1.3, 0.6, 2., 1.2, 1.2],
+                &[3, 4],
                 open,
             ))
         });
@@ -647,11 +653,11 @@ impl Receipts {
         });
         vec![
             title.into_any_element(),
-            cell(ltr(day(receipt.content.date))),
+            kit::date(receipt.content.date).into_any_element(),
             cell(t(customer)),
-            cell(ltr(ils(receipt.total))),
-            cell(ltr(ils(allocated))),
-            cell(ltr(ils(receipt.unallocated))),
+            kit::money(receipt.total).into_any_element(),
+            kit::money(allocated).into_any_element(),
+            kit::money(receipt.unallocated).into_any_element(),
             div().children(actions).into_any_element(),
         ]
     }
@@ -841,7 +847,7 @@ impl Receipts {
             kit::small(t("מסמך")),
             kit::small(t("תאריך")),
             kit::small(t("יתרה פתוחה")),
-            kit::small(t("סכום לסגירה ₪")),
+            kit::figure(kit::small(t("סכום לסגירה ₪"))),
             kit::small(t("יתרה אחרי")),
             div(),
         );
@@ -862,10 +868,10 @@ impl Receipts {
                 .on_click(cx.listener(move |this, _, _, cx| this.fill_balance(index, cx)));
             let row = closing_row(
                 div().child(t(&name)),
-                div().child(ltr(day(document.date))),
-                div().child(ltr(ils(document.balance))),
+                kit::date(document.date),
+                kit::money(document.balance),
                 field.clone(),
-                div().child(ltr(ils(document.balance - typed))),
+                kit::money(document.balance - typed),
                 all,
             );
             let error = error
@@ -896,10 +902,10 @@ fn closing_row(
 ) -> Div {
     kit::columns()
         .child(div().flex_1().min_w(px(0.)).child(name))
-        .child(div().w(px(88.)).flex_none().child(date))
-        .child(div().w(px(100.)).flex_none().child(balance))
+        .child(div().w(px(88.)).flex_none().child(kit::figure(date)))
+        .child(div().w(px(100.)).flex_none().child(kit::figure(balance)))
         .child(div().w(px(112.)).flex_none().child(amount))
-        .child(div().w(px(100.)).flex_none().child(after))
+        .child(div().w(px(100.)).flex_none().child(kit::figure(after)))
         .child(kit::row().w(px(96.)).flex_none().child(end))
 }
 

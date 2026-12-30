@@ -375,13 +375,13 @@ fn grid(invoices: &[OpenInvoice]) -> Div {
             vec![
                 cell(ltr(i.number.to_string())),
                 cell(ltr(&i.supplier_number)),
-                cell(ltr(day(i.due))),
-                cell(ltr(ils(i.total))),
-                cell(ltr(ils(i.open))),
+                kit::date(i.due).into_any_element(),
+                kit::money(i.total).into_any_element(),
+                kit::money(i.open).into_any_element(),
             ]
         })
         .collect();
-    kit::table(headers, &WIDTHS, rows)
+    kit::table(headers, &WIDTHS, &[2, 3, 4], rows)
 }
 
 #[cfg(test)]

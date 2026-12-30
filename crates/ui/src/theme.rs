@@ -238,19 +238,84 @@ pub fn veil() -> Hsla {
     alpha(0x000000, 0.45)
 }
 
-/// Equal-width digits, so amounts line up down a column.
+/// Asks a face for equal-width digits. The built-in one has no such feature: `fonts` evens its
+/// digits instead.
 pub fn tabular() -> FontFeatures {
     FontFeatures(Arc::new(vec![("tnum".to_owned(), 1)]))
 }
 
 /// The two weights the app draws with, built in so no machine falls back to another face.
 pub fn fonts() -> Vec<Cow<'static, [u8]>> {
-    vec![
-        Cow::Borrowed(include_bytes!(
-            "../../../assets/fonts/Assistant-Regular.ttf"
-        )),
-        Cow::Borrowed(include_bytes!("../../../assets/fonts/Assistant-Bold.ttf")),
+    [
+        &include_bytes!("../../../assets/fonts/Assistant-Regular.ttf")[..],
+        &include_bytes!("../../../assets/fonts/Assistant-Bold.ttf")[..],
     ]
+    .map(|font| Cow::Owned(tabular_digits(font)))
+    .into()
+}
+
+/// Big-endian number of `len` bytes at `at`.
+fn be(font: &[u8], at: usize, len: usize) -> usize {
+    font[at..at + len]
+        .iter()
+        .fold(0, |n, &b| n << 8 | usize::from(b))
+}
+
+/// Where a table of a TrueType file starts.
+fn sfnt_table(font: &[u8], tag: &[u8; 4]) -> Option<usize> {
+    (0..be(font, 4, 2))
+        .map(|i| 12 + 16 * i)
+        .find(|&at| font[at..at + 4] == *tag)
+        .map(|at| be(font, at + 8, 4))
+}
+
+/// Where the `hmtx` entry (advance, left side bearing) of each digit's glyph is.
+fn digit_metrics(font: &[u8]) -> Option<[usize; 10]> {
+    let cmap = sfnt_table(font, b"cmap")?;
+    let hmtx = sfnt_table(font, b"hmtx")?;
+    let long = be(font, sfnt_table(font, b"hhea")? + 34, 2);
+    // The segmented Unicode subtable.
+    let sub = (0..be(font, cmap + 2, 2))
+        .map(|i| cmap + be(font, cmap + 8 + 8 * i, 4))
+        .find(|&at| be(font, at, 2) == 4)?;
+    let twice = be(font, sub + 6, 2);
+    let (ends, starts) = (sub + 14, sub + 16 + twice);
+    let (deltas, offsets) = (starts + twice, starts + 2 * twice);
+    let mut found = [0; 10];
+    for (digit, entry) in found.iter_mut().enumerate() {
+        let code = usize::from(b'0') + digit;
+        let segment = (0..twice)
+            .step_by(2)
+            .find(|&s| code <= be(font, ends + s, 2) && code >= be(font, starts + s, 2))?;
+        let glyph = match be(font, offsets + segment, 2) {
+            0 => code,
+            offset => {
+                let start = be(font, starts + segment, 2);
+                be(font, offsets + segment + offset + 2 * (code - start), 2)
+            }
+        };
+        let glyph = (glyph + be(font, deltas + segment, 2)) & 0xffff;
+        // Glyphs past the long entries share one advance and cannot be widened alone.
+        (glyph < long).then_some(())?;
+        *entry = hmtx + 4 * glyph;
+    }
+    Some(found)
+}
+
+/// The font with every digit as wide as the widest, a narrower one centred in that width.
+fn tabular_digits(font: &[u8]) -> Vec<u8> {
+    let mut out = font.to_vec();
+    let Some(digits) = digit_metrics(font) else {
+        return out;
+    };
+    let widest = digits.iter().map(|&at| be(font, at, 2)).max().unwrap_or(0);
+    for at in digits {
+        let spare = widest - be(font, at, 2);
+        let bearing = i16::from_be_bytes([font[at + 2], font[at + 3]]) + (spare / 2) as i16;
+        out[at..at + 2].copy_from_slice(&(widest as u16).to_be_bytes());
+        out[at + 2..at + 4].copy_from_slice(&bearing.to_be_bytes());
+    }
+    out
 }
 
 pub const S_4: f32 = 4.;
@@ -293,6 +358,15 @@ pub const MONO_FONT: &str = if cfg!(windows) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_digit_of_the_built_in_font_is_equally_wide() {
+        for font in fonts() {
+            let digits = digit_metrics(&font).expect("the digits are in the font");
+            let widths = digits.map(|at| be(&font, at, 2));
+            assert_eq!(widths, [widths[0]; 10]);
+        }
+    }
 
     /// Body text. Nothing below is large enough for the 3:1 that large text is allowed, so
     /// placeholders, headings and disabled labels are held to it too.

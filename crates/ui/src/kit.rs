@@ -5,7 +5,9 @@
 // The shell uses only part of the kit; the screens that follow use the rest.
 #![allow(dead_code)]
 
+use crate::documents::{day, ils};
 use crate::theme::{self as th, is_rtl};
+use chrono::NaiveDate;
 use gpui::{
     Anchor, Animation, AnimationElement, AnimationExt, AnyElement, App, Bounds, BoxShadow, Div,
     Element, ElementId, FocusHandle, FontWeight, GlobalElementId, Hsla, InspectorElementId,
@@ -1303,10 +1305,32 @@ pub fn empty(text: SharedString) -> Div {
 
 // ---------------------------------------------------------------- table
 
+/// An amount as every screen shows it: shekels, two decimals.
+pub fn money(agorot: i64) -> Div {
+    div().child(ltr(ils(agorot)))
+}
+
+/// A date as every screen shows it: dd/mm/yyyy.
+pub fn date(date: NaiveDate) -> Div {
+    div().child(ltr(day(date)))
+}
+
+/// A figure or a date in a fixed-width column of a line editor, or its heading: flush right.
+pub fn figure(content: impl IntoElement) -> Div {
+    div().w_full().flex().justify_end().child(content)
+}
+
 /// Table in its own card. `widths[i]` = flex weight of column i. Columns mirror in RTL; an empty
-/// last header is the actions column and hugs the end side. The row under the pointer is marked.
-pub fn table(headers: Vec<SharedString>, widths: &[f32], rows: Vec<Vec<AnyElement>>) -> Div {
-    table_in(headers, widths, rows, &[])
+/// last header is the actions column and hugs the end side. The columns named in `figures`
+/// (amounts, dates, counts) are flush right under their headings in both directions and are never
+/// cut; text in the others ends in "…". The row under the pointer is marked.
+pub fn table(
+    headers: Vec<SharedString>,
+    widths: &[f32],
+    figures: &[usize],
+    rows: Vec<Vec<AnyElement>>,
+) -> Div {
+    table_in(headers, widths, figures, rows, &[])
 }
 
 /// How the gallery holds a row of `table_in`.
@@ -1321,6 +1345,7 @@ pub enum RowState {
 pub fn table_in(
     headers: Vec<SharedString>,
     widths: &[f32],
+    figures: &[usize],
     rows: Vec<Vec<AnyElement>>,
     forced: &[(usize, RowState)],
 ) -> Div {
@@ -1329,6 +1354,8 @@ pub fn table_in(
         .is_some_and(|h| h.is_empty())
         .then(|| headers.len() - 1);
     let weights: Vec<f32> = widths.to_vec();
+    let figures: Vec<usize> = figures.to_vec();
+    let right = figures.clone();
     let cell = move |i: usize| {
         let d = div()
             .min_w(px(0.))
@@ -1337,7 +1364,7 @@ pub fn table_in(
             .flex_grow(weights.get(i).copied().unwrap_or(1.))
             .flex_shrink(1.)
             .flex_basis(px(0.));
-        if is_rtl() != (Some(i) == actions) {
+        if right.contains(&i) || is_rtl() != (Some(i) == actions) {
             d.justify_end()
         } else {
             d
@@ -1376,9 +1403,11 @@ pub fn table_in(
                 None => d,
             })
             .children(cells.into_iter().enumerate().map(|(i, c)| {
-                // A long name ends in "…" inside its column; the actions are never cut.
+                // A long name ends in "…" inside its column; figures and actions are never cut.
                 if Some(i) == actions {
                     cell(i).child(c)
+                } else if figures.contains(&i) {
+                    cell(i).child(div().flex_none().whitespace_nowrap().child(c))
                 } else {
                     cell(i).child(div().min_w(px(0.)).truncate().child(c))
                 }

@@ -2,6 +2,7 @@
 //! leads here. States are forced through the helpers the live controls use, so what is drawn here
 //! is what the app draws; the words are made-up samples.
 
+use chrono::NaiveDate;
 use gpui::{AnyElement, Context, Div, Entity, SharedString, Stateful, Window, div, prelude::*, px};
 
 use crate::field::{Field, Held};
@@ -204,19 +205,22 @@ impl Gallery {
     }
 
     fn tables(&self) -> Div {
-        let headers = || ["לקוח", "מצב", "סכום"].map(t).to_vec();
-        let row = |name: &str, state: &str, tone: Tone, sum: &str| -> Vec<AnyElement> {
+        let headers = || ["לקוח", "תאריך", "מצב", "סכום"].map(t).to_vec();
+        let row = |name: &str, day: u32, state: &str, tone: Tone, sum: i64| -> Vec<AnyElement> {
+            let date = NaiveDate::from_ymd_opt(2026, 11, day).unwrap_or_default();
             vec![
                 kit::value(t(name)).into_any_element(),
+                kit::date(date).into_any_element(),
                 kit::status(t(state), tone).into_any_element(),
-                kit::value(kit::ltr(sum)).into_any_element(),
+                kit::money(sum).into_any_element(),
             ]
         };
+        let long = "שורה לחוצה עם שם לקוח ארוך מאוד שלא נכנס בעמודה ולכן נחתך בסופו";
         let rows = vec![
-            row("שורה רגילה", "שולם", Tone::Ok, "1,180.00"),
-            row("שורה בריחוף", "פתוח", Tone::Accent, "24,500.50"),
-            row("שורה נבחרת", "באיחור", Tone::Bad, "312.40"),
-            row("שורה לחוצה", "שולם", Tone::Ok, "96.00"),
+            row("שורה רגילה", 1, "שולם", Tone::Ok, 118_000),
+            row("שורה בריחוף", 11, "פתוח", Tone::Accent, 2_450_050),
+            row("שורה נבחרת", 17, "באיחור", Tone::Bad, 31_240),
+            row(long, 28, "שולם", Tone::Ok, 111_111_111),
         ];
         let forced = [
             (1, RowState::Hover),
@@ -225,7 +229,13 @@ impl Gallery {
         ];
         kit::groups()
             .gap(px(th::S_12))
-            .child(kit::table_in(headers(), &[3., 2., 1.], rows, &forced))
+            .child(kit::table_in(
+                headers(),
+                &[2., 1., 1., 1.2],
+                &[1, 3],
+                rows,
+                &forced,
+            ))
             .child(kit::empty_state(
                 Icon::Document,
                 t("עדיין לא הופקו מסמכים"),

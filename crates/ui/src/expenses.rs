@@ -685,9 +685,9 @@ impl Expenses {
         let header = line_row(
             kit::small(t("חשבון הוצאה")),
             kit::small(t("תיאור")),
-            kit::small(t("לפני מע\"מ ₪")),
-            kit::small(t("מע\"מ ₪")),
-            kit::small(t("סה\"כ שורה")),
+            kit::figure(kit::small(t("לפני מע\"מ ₪"))),
+            kit::figure(kit::small(t("מע\"מ ₪"))),
+            kit::figure(kit::small(t("סה\"כ שורה"))),
             div(),
         );
         let rate = format!(
@@ -782,7 +782,7 @@ fn line_row(
         .child(div().flex_1().min_w(px(0.)).child(description))
         .child(div().w(px(104.)).flex_none().child(amount))
         .child(div().w(px(88.)).flex_none().child(vat))
-        .child(div().w(px(104.)).flex_none().child(total))
+        .child(div().w(px(104.)).flex_none().child(kit::figure(total)))
         .child(kit::row().w(px(64.)).flex_none().child(end))
 }
 
@@ -819,12 +819,12 @@ fn grid(choices: &Choices, invoices: &[ExpenseInvoice], totals: ExpenseTotals) -
         .map(|i| {
             vec![
                 cell(ltr(i.number.to_string())),
-                cell(ltr(day(i.content.date))),
+                kit::date(i.content.date).into_any_element(),
                 cell(choices.supplier_name(i.content.supplier).to_owned()),
                 cell(ltr(&i.content.supplier_number)),
-                cell(ltr(ils(i.totals.subtotal))),
-                cell(ltr(ils(i.totals.vat))),
-                cell(ltr(ils(i.totals.total))),
+                kit::money(i.totals.subtotal).into_any_element(),
+                kit::money(i.totals.vat).into_any_element(),
+                kit::money(i.totals.total).into_any_element(),
             ]
         })
         .collect();
@@ -838,7 +838,7 @@ fn grid(choices: &Choices, invoices: &[ExpenseInvoice], totals: ExpenseTotals) -
         sum(ltr(ils(totals.vat))),
         sum(ltr(ils(totals.total))),
     ]);
-    kit::table(headers, &LIST_WIDTHS, rows)
+    kit::table(headers, &LIST_WIDTHS, &[1, 4, 5, 6], rows)
 }
 
 #[cfg(test)]

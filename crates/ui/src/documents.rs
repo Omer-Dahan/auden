@@ -367,7 +367,7 @@ impl Documents {
             let headers = ["סוג", "מספר", "תאריך", "לקוח", "סה\"כ"].map(t);
             let mut headers = headers.to_vec();
             headers.push("".into());
-            kit::table(headers, &[1.5, 0.7, 1.1, 2., 1.2, 1.4], rows)
+            kit::table(headers, &[1.5, 0.7, 1.1, 2., 1.2, 1.4], &[2, 4], rows)
         };
         kit::groups().child(filters).child(found)
     }
@@ -402,13 +402,9 @@ impl Documents {
         vec![
             kind.into_any_element(),
             div().child(ltr(&number)).into_any_element(),
-            div()
-                .child(ltr(day(document.content.date)))
-                .into_any_element(),
+            kit::date(document.content.date).into_any_element(),
             div().child(t(customer)).into_any_element(),
-            div()
-                .child(ltr(ils(document.totals.total)))
-                .into_any_element(),
+            kit::money(document.totals.total).into_any_element(),
             actions.into_any_element(),
         ]
     }
@@ -450,7 +446,7 @@ fn detail(document: &Document, customer: &str) -> Div {
                 div()
                     .child(ltr(format_quantity(line.quantity)))
                     .into_any_element(),
-                div().child(ltr(ils(line.unit_price))).into_any_element(),
+                kit::money(line.unit_price).into_any_element(),
                 div().child(ltr(total)).into_any_element(),
             ]
         })
@@ -460,6 +456,7 @@ fn detail(document: &Document, customer: &str) -> Div {
             .map(t)
             .to_vec(),
         &[2.6, 0.7, 1.2, 1.2],
+        &[1, 2, 3],
         lines,
     );
 

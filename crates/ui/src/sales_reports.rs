@@ -10,7 +10,7 @@ use gpui::{AnyElement, Context, Div, Entity, div, prelude::*, px};
 use crate::documents::{day, find, parse_day};
 use crate::field::Field;
 use crate::kit::{self, Icon, Tone, Variant, ltr, t};
-use crate::reports::{cell_text, export_dir, open_book, period_text, write_csv};
+use crate::reports::{cell_text, export_dir, figure_columns, open_book, period_text, write_csv};
 
 const VIEWS: [SalesBy; 3] = [SalesBy::Month, SalesBy::Customer, SalesBy::Item];
 
@@ -268,7 +268,7 @@ fn grid(by: SalesBy, table: &ReportTable) -> Div {
                 .collect()
         })
         .collect();
-    kit::table(headers, widths(by), rows)
+    kit::table(headers, widths(by), &figure_columns(table), rows)
 }
 
 #[cfg(test)]

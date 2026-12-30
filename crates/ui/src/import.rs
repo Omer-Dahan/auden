@@ -819,6 +819,7 @@ impl Import {
             .child(kit::table(
                 vec![t("עמודה בקובץ"), t("דוגמה"), t("מצב"), "".into()],
                 &[1.3, 1.6, 1., 1.6],
+                &[],
                 rows,
             ))
             .children(mapping.rules(sheet).iter().map(|rule| kit::note(t(rule))));
@@ -885,8 +886,7 @@ fn column_row(
         .rows
         .iter()
         .filter_map(|row| row.cells.get(at))
-        .find(|cell| **cell != Cell::Empty)
-        .map(Cell::text);
+        .find(|cell| **cell != Cell::Empty);
     let state = match column.field {
         Some(_) => kit::status(t("ממופה"), Tone::Ok),
         None if column.candidates.is_empty() => kit::status(t("פתוח"), Tone::Neutral),
@@ -923,7 +923,7 @@ fn column_row(
     );
     vec![
         cell(data(&column.header)),
-        cell(example.map_or_else(|| t("ריק"), |text| data(&text))),
+        example.map_or_else(|| cell(t("ריק")), preview_cell),
         state.into_any_element(),
         choice.into_any_element(),
     ]
@@ -985,6 +985,7 @@ fn totals_group(prepared: &Prepared) -> Option<Div> {
         kit::group(t("סכומים: הקובץ מול הספר")).child(kit::table(
             vec![t("סכום"), t("בקובץ"), t("בספר היום")],
             &[2., 1.5, 1.5],
+            &[1, 2],
             rows,
         ))
     })
@@ -1011,6 +1012,7 @@ fn counts_group(counts: &[SectionCount], done: bool) -> Div {
     kit::group(t(title)).child(kit::table(
         vec![t("ישות"), t("נקראו"), t(added), t(skipped), t(rejected)],
         &[2., 1., 1., 1., 1.],
+        &[1, 2, 3, 4],
         rows,
     ))
 }
@@ -1152,6 +1154,7 @@ fn balances_group(rows: &[BalanceRow]) -> Div {
         .child(kit::table(
             vec![t("חשבון"), t("במקור"), t("בספר"), t("התאמה")],
             &[1., 1.5, 1.5, 1.],
+            &[1, 2],
             lines,
         ))
         .children((more > 0).then(|| kit::note(t(&format!("ועוד {} חשבונות", grouped(more))))))
@@ -1262,6 +1265,14 @@ fn fact(label: &str, value: SharedString) -> Div {
     kit::setting(t(label)).end(kit::value(value))
 }
 
+/// A value of the source. A typed date is shown like every other date; text stays as written.
+fn preview_cell(value: &Cell) -> AnyElement {
+    match value {
+        Cell::Date(date) => kit::date(*date).into_any_element(),
+        other => cell(data(&other.text())),
+    }
+}
+
 fn cell(value: SharedString) -> AnyElement {
     div().child(value).into_any_element()
 }
@@ -1298,6 +1309,7 @@ fn export_groups(
         kit::group(t("רשומות")).child(kit::table(
             vec![t("סוג"), t("רשומה"), t("כמות")],
             &[3., 1., 1.],
+            &[2],
             counts,
         )),
     ];
@@ -1318,6 +1330,7 @@ fn export_groups(
             kit::group(t("החשבונות הראשונים כפי שייקראו")).child(kit::table(
                 vec![t("קוד"), t("שם"), t("סוג")],
                 &[1., 3., 1.5],
+                &[],
                 accounts,
             )),
         );
@@ -1414,14 +1427,27 @@ fn table_groups(path: &Path, format: Format, sheet: &Sheet, detection: &Detectio
         .take(PREVIEW_ROWS)
         .map(|row| {
             (0..shown)
-                .map(|at| {
-                    let text = row.cells.get(at).map(Cell::text).unwrap_or_default();
-                    cell(data(&text))
-                })
+                .map(|at| preview_cell(row.cells.get(at).unwrap_or(&Cell::Empty)))
                 .collect()
         })
         .collect();
     let hidden = width - shown;
+    // A column whose every value reads as a number or a date is aligned as one.
+    let figures: Vec<usize> = (0..shown)
+        .filter(|&at| {
+            let mut values = sheet
+                .rows
+                .iter()
+                .take(PREVIEW_ROWS)
+                .filter_map(|row| row.cells.get(at))
+                .filter(|value| **value != Cell::Empty)
+                .peekable();
+            values.peek().is_some()
+                && values.all(|value| {
+                    value.number().is_some() || value.date(Some(DateOrder::DayFirst)).is_some()
+                })
+        })
+        .collect();
     vec![
         kit::group(t("מה זוהה")).child(entity),
         kit::group(t("מה נמצא")).child(kit::stack(facts)),
@@ -1430,7 +1456,7 @@ fn table_groups(path: &Path, format: Format, sheet: &Sheet, detection: &Detectio
                 // "Another source" is already beside the page title.
                 kit::empty_state(Icon::Document, t("בקובץ אין שורות נתונים"), None)
             } else {
-                kit::table(headers, &vec![1.; shown], rows)
+                kit::table(headers, &vec![1.; shown], &figures, rows)
             })
             .children((hidden > 0).then(|| kit::note(t(&format!("ועוד {hidden} עמודות"))))),
     ]
