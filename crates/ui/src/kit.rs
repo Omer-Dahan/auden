@@ -987,6 +987,8 @@ pub enum Variant {
     Primary,
     /// Outline: every other action.
     Standard,
+    /// A thin frame and plain text: the way out of a confirmation, beside the action it backs off from.
+    Quiet,
     /// Outline with a danger label: destructive, available at rest without shouting.
     DangerQuiet,
     /// Red fill: the destructive button of a confirmation dialog only.
@@ -1030,6 +1032,7 @@ pub fn button(id: impl Into<ElementId>, label: SharedString, variant: Variant) -
             } else {
                 th::danger()
             }),
+        Variant::Quiet => base.border_color(th::line_strong()).text_color(th::ink()),
         Variant::Subtle | Variant::SubtleDanger => {
             base.px(px(th::S_8))
                 .text_color(if variant == Variant::Subtle {
@@ -1047,7 +1050,7 @@ fn button_hover<S: Styled>(variant: Variant, s: S) -> S {
     match variant {
         Variant::Primary => s.bg(th::signal_hover()).shadow(th::glow(true)),
         Variant::Danger => s.bg(th::step(th::danger(), 0.05)).shadow(th::raise()),
-        Variant::Standard | Variant::DangerQuiet => hover_card(s),
+        Variant::Standard | Variant::DangerQuiet | Variant::Quiet => hover_card(s),
         Variant::Subtle => hover_link(s),
         Variant::SubtleDanger => underline(s, th::danger()),
     }
@@ -2058,7 +2061,8 @@ pub struct Dialog {
     pub on_close: DialogAction,
 }
 
-/// The confirm dialog. `ok`/`cancel` are its buttons' focus handles: the owner focuses `cancel` (the safe
+/// The confirm dialog: a title that says what will happen, one sentence about what follows, the
+/// action (in the danger tone when it destroys) and a quiet Cancel. `ok`/`cancel` are its buttons' focus handles: the owner focuses `cancel` (the safe
 /// choice) when it opens; Tab cycles between the two only; Enter presses the focused one (GPUI's
 /// keyboard click, so no binding of our own may take the key), Esc cancels.
 pub fn dialog(d: &Dialog, ok: &FocusHandle, cancel: &FocusHandle) -> Div {
@@ -2102,7 +2106,7 @@ pub fn dialog(d: &Dialog, ok: &FocusHandle, cancel: &FocusHandle) -> Div {
                 button("dlg-ok", d.ok_label.clone(), ok_variant)
                     .track_focus(ok)
                     .on_click(move |_, window, cx| confirm(window, cx)),
-                button("dlg-cancel", t("ביטול"), Variant::Standard)
+                button("dlg-cancel", t("ביטול"), Variant::Quiet)
                     .track_focus(cancel)
                     .on_click(move |_, window, cx| close2(window, cx)),
             )

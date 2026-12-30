@@ -61,6 +61,7 @@ impl Gallery {
         let tones = [
             (Variant::Primary, "ראשי"),
             (Variant::Standard, "משני"),
+            (Variant::Quiet, "משני שקט"),
             (Variant::Subtle, "שקוף"),
             (Variant::Danger, "הרסני"),
             (Variant::DangerQuiet, "הרסני שקט"),
@@ -315,7 +316,7 @@ impl Gallery {
             t("למחוק את הכרטיס?"),
             t("אי אפשר לבטל את המחיקה."),
             kit::button("kit-dlg-ok", t("מחיקה"), Variant::Danger),
-            kit::button("kit-dlg-cancel", t("ביטול"), Variant::Standard),
+            kit::button("kit-dlg-cancel", t("ביטול"), Variant::Quiet),
         );
         let form = kit::form_card(
             t("עסק חדש"),

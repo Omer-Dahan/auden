@@ -440,7 +440,7 @@ impl Journal {
             let question = kit::Dialog {
                 title: t("לרשום סופית?"),
                 body: t(&format!(
-                    "מספר הטיוטות שיירשמו: {}. פקודה סופית לא נמחקת, ותיקון שלה נעשה בסטורנו.",
+                    "מספר הטיוטות שיירשמו: {}, ופקודה סופית לא נמחקת אלא מתוקנת בסטורנו.",
                     ltr(ids.len().to_string())
                 )),
                 ok_label: t("רישום סופי"),
@@ -471,7 +471,7 @@ impl Journal {
         } else {
             kit::disabled_button("journal-ask-ok", t(label))
         };
-        let cancel = kit::button("journal-ask-cancel", t("ביטול"), Variant::Standard).on_click(
+        let cancel = kit::button("journal-ask-cancel", t("ביטול"), Variant::Quiet).on_click(
             cx.listener(|this, _, _, cx| {
                 this.asking = None;
                 cx.notify();
@@ -498,7 +498,7 @@ impl Journal {
             "journal-ask",
             &self.dialog_focus,
             t(&asking.title()),
-            [confirm, cancel],
+            [cancel, confirm],
             asking.failed.as_deref().map(t),
             rows,
             move |cx| {
