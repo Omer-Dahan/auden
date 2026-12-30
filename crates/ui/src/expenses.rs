@@ -673,7 +673,7 @@ impl Expenses {
             .child(dated("עד תאריך", &self.to));
         let saved = self.saved.map(|number| {
             let title = format!("חשבונית הוצאה {} נשמרה", ltr(number.to_string()));
-            kit::banner(Tone::Ok, t(&title), None)
+            kit::saved(t(&title), None)
         });
         let groups = kit::groups()
             .children(saved)

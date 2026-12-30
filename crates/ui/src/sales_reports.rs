@@ -13,8 +13,11 @@ use gpui::{
 use crate::doc_new::{self, FormKey};
 use crate::documents::{day, find, parse_day};
 use crate::field::Field;
-use crate::kit::{self, Icon, Tone, Variant, ltr, t};
-use crate::reports::{cell_text, export_dir, figure_columns, open_book, period_text, write_csv};
+use crate::kit::Progress;
+use crate::kit::{self, Icon, Tone, Variant, t};
+use crate::reports::{
+    CSV, cell_text, export_dir, figure_columns, open_book, period_text, write_csv,
+};
 
 const VIEWS: [SalesBy; 3] = [SalesBy::Month, SalesBy::Customer, SalesBy::Item];
 
@@ -67,7 +70,7 @@ pub struct SalesReports {
     shown: Option<Query>,
     table: Result<ReportTable, String>,
     /// What the last export did.
-    exported: Option<Result<PathBuf, String>>,
+    exported: Option<Progress>,
     /// What the filters and the table are drawn in: the focus lands on its first control.
     area: FocusHandle,
     landing: bool,
@@ -178,9 +181,12 @@ impl SalesReports {
             return;
         };
         let file = format!("{book}-sales-{}-{}_{}.csv", slug(self.by), p.from(), p.to());
-        self.exported =
-            Some(write_csv(&export_dir(&self.db), &file, table).map_err(|e| e.to_string()));
-        cx.notify();
+        let (dir, table) = (export_dir(&self.db), table.clone());
+        let job = move || match write_csv(&dir, &file, &table) {
+            Ok(path) => Ok(path.display().to_string()),
+            Err(error) => Err(error.to_string()),
+        };
+        kit::in_background(self, job, |view| &mut view.exported, cx);
     }
 
     /// `AUDEN_DIALOG=<view>[-export]`, for example `item-export`: picks the view and writes
@@ -224,14 +230,10 @@ impl SalesReports {
         let dates = kit::filter_bar()
             .child(dated("מתאריך", &self.from))
             .child(dated("עד תאריך", &self.to));
-        let exported = self.exported.as_ref().map(|result| match result {
-            Ok(path) => kit::banner(
-                Tone::Ok,
-                t("קובץ ה-CSV נשמר"),
-                Some(ltr(path.display().to_string()).into()),
-            ),
-            Err(e) => kit::banner(Tone::Bad, t("קובץ ה-CSV לא נשמר"), Some(t(e))),
-        });
+        let exported = self
+            .exported
+            .as_ref()
+            .map(|state| kit::progress(state, &CSV));
         let groups = kit::groups()
             .track_focus(&self.area)
             .child(tabs)

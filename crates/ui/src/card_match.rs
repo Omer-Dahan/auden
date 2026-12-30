@@ -455,10 +455,7 @@ impl CardMatching {
             .failed
             .as_ref()
             .map(|(title, e)| kit::banner(Tone::Bad, t(title), Some(t(e))));
-        let done = self
-            .done
-            .as_ref()
-            .map(|text| kit::banner(Tone::Ok, t(text), None));
+        let done = self.done.as_ref().map(|text| kit::saved(t(text), None));
         let content = match &self.card {
             None => kit::empty_state(Icon::Book, t("בוחרים חשבון כדי לראות את הכרטיס"), None),
             Some(Err(e)) => kit::banner(Tone::Bad, t("אי אפשר להציג את הכרטיס"), Some(t(e))),

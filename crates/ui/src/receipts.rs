@@ -23,6 +23,7 @@ use gpui::{
 use crate::doc_new::{self, FormKey};
 use crate::documents::{day, ils, parse_day};
 use crate::field::Field;
+use crate::kit::Progress;
 use crate::kit::{self, Icon, MenuItem, Tone, Variant, ltr, t};
 use crate::print_action;
 use crate::theme as th;
@@ -381,7 +382,7 @@ pub struct Receipts {
     /// What the last save did, shown above the list.
     saved: Option<String>,
     /// The outcome of saving a receipt for printing.
-    printed: Option<print_action::Outcome>,
+    printed: Option<Progress>,
 }
 
 fn new_field(latin: bool, cx: &mut Context<Receipts>) -> Entity<Field> {
@@ -868,10 +869,7 @@ impl Receipts {
     }
 
     fn lists(&self, loaded: &Loaded, cx: &mut Context<Self>) -> Div {
-        let saved = self
-            .saved
-            .as_ref()
-            .map(|text| kit::banner(Tone::Ok, t(text), None));
+        let saved = self.saved.as_ref().map(|text| kit::saved(t(text), None));
         let rows: Vec<Vec<AnyElement>> = loaded
             .receipts
             .iter()
@@ -942,11 +940,10 @@ impl Receipts {
         // One visible action, the harmless one; the rest are behind "…".
         let actions = self.book.clone().map(|book| {
             let source = PrintSource::Receipt(number);
-            let done: fn(&mut Self, print_action::Outcome) =
-                |this, outcome| this.printed = Some(outcome);
+            let slot: print_action::Slot<Self> = |this| &mut this.printed;
             let copy = (self.db.clone(), book.clone(), source, Mark::Copy);
             let id = ("receipt-copy", u64::from(number));
-            let copy = print_action::button(id, ("שמירת העתק", Variant::Subtle), copy, done, cx);
+            let copy = print_action::button(id, ("שמירת העתק", Variant::Subtle), copy, slot, cx);
             let original = (self.db.clone(), book, source, Mark::Original);
             let mut items = vec![MenuItem::new(t("שמירת מקור"))];
             if receipt.unallocated > 0 {
@@ -958,7 +955,7 @@ impl Receipts {
                 items,
                 move |i, _, cx| {
                     view.update(cx, |this, cx| match i {
-                        0 => print_action::save(original.clone(), done, cx),
+                        0 => print_action::save(original.clone(), slot, cx),
                         _ => this.start(Some(receipt.clone()), cx),
                     })
                 },

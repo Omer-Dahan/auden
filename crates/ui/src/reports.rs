@@ -17,6 +17,7 @@ use crate::doc_new::{self, FormKey};
 use crate::documents::{day, ils, parse_day};
 use crate::field::Field;
 use crate::kit::{self, Icon, Tone, Variant, ltr, t};
+use crate::kit::{Progress, Wording};
 
 pub(crate) const MONTHS: [&str; 13] = [
     "כל השנה",
@@ -170,6 +171,12 @@ pub(crate) fn export_dir(db: &Path) -> PathBuf {
         .unwrap_or_else(|| db.with_file_name("exports"))
 }
 
+pub(crate) const CSV: Wording = Wording {
+    busy: "מייצאים קובץ CSV…",
+    done: "קובץ ה-CSV נשמר",
+    failed: "קובץ ה-CSV לא נשמר",
+};
+
 pub(crate) fn write_csv(dir: &Path, name: &str, table: &ReportTable) -> std::io::Result<PathBuf> {
     auden_store::create_data_dirs(dir)?;
     let path = dir.join(name);
@@ -195,7 +202,7 @@ pub struct Reports {
     shown: Option<Query>,
     table: Result<ReportTable, String>,
     /// What the last export did.
-    exported: Option<Result<PathBuf, String>>,
+    exported: Option<Progress>,
     /// What the filters and the table are drawn in: the focus lands on its first control.
     area: FocusHandle,
     landing: bool,
@@ -310,9 +317,12 @@ impl Reports {
             return;
         };
         let name = file_name(book, self.kind, table.period);
-        self.exported =
-            Some(write_csv(&export_dir(&self.db), &name, table).map_err(|e| e.to_string()));
-        cx.notify();
+        let (dir, table) = (export_dir(&self.db), table.clone());
+        let job = move || match write_csv(&dir, &name, &table) {
+            Ok(path) => Ok(path.display().to_string()),
+            Err(error) => Err(error.to_string()),
+        };
+        kit::in_background(self, job, |view| &mut view.exported, cx);
     }
 
     /// `AUDEN_DIALOG=<report>[-export]`, for example `vat-export`: picks the report and writes
@@ -347,14 +357,10 @@ impl Reports {
         let groups = kit::groups()
             .track_focus(&self.area)
             .child(self.controls(cx));
-        let exported = self.exported.as_ref().map(|result| match result {
-            Ok(path) => kit::banner(
-                Tone::Ok,
-                t("קובץ ה-CSV נשמר"),
-                Some(ltr(path.display().to_string()).into()),
-            ),
-            Err(e) => kit::banner(Tone::Bad, t("קובץ ה-CSV לא נשמר"), Some(t(e))),
-        });
+        let exported = self
+            .exported
+            .as_ref()
+            .map(|state| kit::progress(state, &CSV));
         let groups = groups.children(exported);
         match &self.table {
             Err(e) => groups.child(kit::banner(

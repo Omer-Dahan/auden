@@ -390,10 +390,7 @@ impl SupplierPayments {
             .failed
             .as_ref()
             .map(|e| kit::banner(Tone::Bad, t("התשלום לא נקלט"), Some(t(e))));
-        let saved = self
-            .saved
-            .as_ref()
-            .map(|text| kit::banner(Tone::Ok, t(text), None));
+        let saved = self.saved.as_ref().map(|text| kit::saved(t(text), None));
         let leaving = self.leaving.then(|| {
             let what = t("לחיצה נוספת על Esc תמחק את מה שהוקלד");
             kit::banner(Tone::Warn, t("התשלום עוד לא נקלט"), Some(what))

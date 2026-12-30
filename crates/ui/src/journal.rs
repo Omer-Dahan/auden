@@ -1595,7 +1595,7 @@ impl Journal {
             .saved
             .as_ref()
             .filter(|_| !form.dirty(cx))
-            .map(|saved| kit::banner(Tone::Ok, t(saved), None));
+            .map(|saved| kit::saved(t(saved), None));
         let failed = form
             .failed
             .as_ref()

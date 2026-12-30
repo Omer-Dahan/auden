@@ -10,9 +10,10 @@ use gpui::{AnyElement, Context, Div, Entity, div, prelude::*, px};
 
 use crate::documents::{day, ils};
 use crate::field::Field;
+use crate::kit::Progress;
 use crate::kit::{self, Icon, Tone, Variant, ltr, t};
 use crate::print_action;
-use crate::reports::{export_dir, open_book, write_csv};
+use crate::reports::{CSV, export_dir, open_book, write_csv};
 
 const HEADERS: [&str; 6] = [
     "קבלה",
@@ -44,8 +45,8 @@ pub struct DonorSummaries {
     shown: Option<String>,
     donors: Result<(i32, Vec<DonorSummary>), String>,
     /// What the last export did.
-    exported: Option<Result<PathBuf, String>>,
-    printed: Option<print_action::Outcome>,
+    exported: Option<Progress>,
+    printed: Option<Progress>,
 }
 
 impl DonorSummaries {
@@ -122,14 +123,16 @@ impl DonorSummaries {
             Some(customer) => format!("{book}-donations-{year}-{customer}.csv"),
             None => format!("{book}-donations-{year}.csv"),
         };
-        let written = open_book(&self.db, book)
-            .and_then(|book| book.donor_table(*year, only))
-            .map_err(|e| e.to_string())
-            .and_then(|table| {
-                write_csv(&export_dir(&self.db), &file, &table).map_err(|e| e.to_string())
-            });
-        self.exported = Some(written);
-        cx.notify();
+        let (db, book, year) = (self.db.clone(), book.clone(), *year);
+        let job = move || {
+            let table = open_book(&db, &book)
+                .and_then(|book| book.donor_table(year, only))
+                .map_err(|e| e.to_string())?;
+            write_csv(&export_dir(&db), &file, &table)
+                .map(|path| path.display().to_string())
+                .map_err(|e| e.to_string())
+        };
+        kit::in_background(self, job, |view| &mut view.exported, cx);
     }
 
     /// `AUDEN_DIALOG=sample[-export]`, on the demo only: issues a few donations of this year
@@ -170,14 +173,10 @@ impl DonorSummaries {
         let filters = kit::filter_bar()
             .child(typed("שנת מס", 100., &self.year))
             .child(typed("תורם", 220., &self.donor));
-        let exported = self.exported.as_ref().map(|result| match result {
-            Ok(path) => kit::banner(
-                Tone::Ok,
-                t("קובץ ה-CSV נשמר"),
-                Some(ltr(path.display().to_string()).into()),
-            ),
-            Err(e) => kit::banner(Tone::Bad, t("קובץ ה-CSV לא נשמר"), Some(t(e))),
-        });
+        let exported = self
+            .exported
+            .as_ref()
+            .map(|state| kit::progress(state, &CSV));
         let groups = kit::groups()
             .child(kit::card().child(filters))
             .children(exported)
@@ -259,7 +258,7 @@ impl DonorSummaries {
             ("donor-letter", donor.customer.unsigned_abs()),
             ("שמירת מכתב", Variant::Standard),
             target,
-            |this: &mut Self, outcome| this.printed = Some(outcome),
+            |this: &mut Self| &mut this.printed,
             cx,
         );
         let footer = kit::row()

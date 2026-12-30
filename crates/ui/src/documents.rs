@@ -15,6 +15,7 @@ use gpui::{AnyElement, ClipboardItem, Context, Div, Entity, div, prelude::*, px}
 
 use crate::doc_new::{self, NewDocument};
 use crate::field::Field;
+use crate::kit::Progress;
 use crate::kit::{self, Icon, MenuItem, Tone, Variant, ltr, t};
 use crate::print_action;
 use crate::theme as th;
@@ -84,7 +85,7 @@ pub struct Documents {
     shown: Option<i64>,
     rows: kit::RowNav,
     /// The outcome of saving the shown document for printing.
-    printed: Option<print_action::Outcome>,
+    printed: Option<Progress>,
     /// The invoice being written.
     form: Option<Entity<NewDocument>>,
 }
@@ -337,9 +338,9 @@ impl Documents {
             .map(|(index, (name, source))| {
                 let mut button = |id, label, mark| {
                     let target = (self.db.clone(), book.clone(), source, mark);
-                    let done = |this: &mut Self, outcome| this.printed = Some(outcome);
+                    let slot: print_action::Slot<Self> = |this| &mut this.printed;
                     let look = (label, Variant::Standard);
-                    print_action::button((id, index as u64), look, target, done, cx)
+                    print_action::button((id, index as u64), look, target, slot, cx)
                 };
                 let buttons = kit::row()
                     .gap(px(th::S_8))

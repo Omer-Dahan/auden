@@ -10,7 +10,7 @@ use crate::theme::{self as th, is_rtl};
 use chrono::NaiveDate;
 use gpui::{
     Anchor, Animation, AnimationElement, AnimationExt, AnyElement, App, Bounds, BoxShadow,
-    ClickEvent, Div, Element, ElementId, FocusHandle, FontWeight, GlobalElementId, Hsla,
+    ClickEvent, Context, Div, Element, ElementId, FocusHandle, FontWeight, GlobalElementId, Hsla,
     InspectorElementId, KeyBinding, LayoutId, MouseButton, Pixels, SharedString, Stateful, Svg,
     Window, actions, anchored, deferred, div, ease_out_quint, point, prelude::*, pulsating_between,
     px, svg,
@@ -109,6 +109,82 @@ pub fn busy_dot(id: impl Into<ElementId>, color: Hsla) -> AnimationElement<Div> 
                 .with_easing(pulsating_between(0.2, 1.0)),
             |el, a| el.opacity(a),
         )
+}
+
+// ---------------------------------------------------------------- feedback
+//
+// One vocabulary: `busy` while a long action runs, `saved` when it worked, a `Tone::Bad` banner
+// when it did not.
+
+/// Where a long action stands, for the page that started it.
+#[derive(Debug)]
+pub enum Progress {
+    Busy,
+    /// The path that was written.
+    Done(String),
+    Failed(String),
+}
+
+/// The words of one long action in its three states.
+pub struct Wording {
+    pub busy: &'static str,
+    pub done: &'static str,
+    pub failed: &'static str,
+}
+
+/// The busy marker: a pulsing dot and what is being done, where the outcome will appear.
+pub fn busy(label: &str, detail: Option<SharedString>) -> Div {
+    card().child(
+        row()
+            .items_center()
+            .justify_center()
+            .gap(px(th::S_12))
+            .py(px(th::S_20))
+            .child(busy_dot("busy", th::signal()))
+            .child(para(t(label)))
+            .children(detail.map(small)),
+    )
+}
+
+/// The one success confirmation.
+pub fn saved(title: SharedString, detail: Option<SharedString>) -> Div {
+    banner(Tone::Ok, title, detail)
+}
+
+pub fn progress(state: &Progress, words: &Wording) -> Div {
+    match state {
+        Progress::Busy => busy(words.busy, None),
+        Progress::Done(path) => saved(t(words.done), Some(ltr(path.clone()).into())),
+        Progress::Failed(error) => banner(Tone::Bad, t(words.failed), Some(t(error))),
+    }
+}
+
+/// Runs `job` off the UI thread with `slot` showing it as busy. A page that cleared the slot
+/// meanwhile has moved on, and the outcome is dropped.
+pub fn in_background<V: 'static>(
+    view: &mut V,
+    job: impl FnOnce() -> Result<String, String> + Send + 'static,
+    slot: fn(&mut V) -> &mut Option<Progress>,
+    cx: &mut Context<V>,
+) {
+    *slot(view) = Some(Progress::Busy);
+    cx.notify();
+    let job = cx.background_executor().spawn(async move { job() });
+    cx.spawn(async move |view, cx| {
+        let outcome = job.await;
+        // The view is gone only when the window closed.
+        let _ = view.update(cx, |view, cx| {
+            let slot = slot(view);
+            if matches!(slot, Some(Progress::Busy)) {
+                *slot = Some(match outcome {
+                    Ok(path) => Progress::Done(path),
+                    Err(error) => Progress::Failed(error),
+                });
+                cx.notify();
+            }
+        });
+    })
+    .detach();
 }
 
 // ---------------------------------------------------------------- keyboard

@@ -782,9 +782,11 @@ impl Import {
                     kit::banner(Tone::Bad, t("אי אפשר לייבא מהמקור הזה"), Some(t(refusal)))
                 }))
                 .child(source_card(cx)),
-            State::Reading(path) => body.child(busy("קוראים את המקור…", Some(file_name(path)))),
-            State::Checking => body.child(busy("בודקים מול הספר…", None)),
-            State::Running => body.child(busy("מייבאים…", None)),
+            State::Reading(path) => {
+                body.child(kit::busy("קוראים את המקור…", Some(file_name(path))))
+            }
+            State::Checking => body.child(kit::busy("בודקים מול הספר…", None)),
+            State::Running => body.child(kit::busy("מייבאים…", None)),
             State::Reviewing(step, refusal) => {
                 let body = body.children(refusal.as_ref().map(|refusal| {
                     kit::banner(Tone::Bad, t("הבדיקה לא הושלמה"), Some(t(refusal)))
@@ -940,7 +942,7 @@ impl Import {
                 kit::setting(t("שם התבנית")).sub(t(about)).end(control),
             ]))
             .children(self.saved.as_ref().map(|saved| match saved {
-                Ok(name) => kit::banner(Tone::Ok, t(&format!("התבנית {name} נשמרה")), None),
+                Ok(name) => kit::saved(t(&format!("התבנית {name} נשמרה")), None),
                 Err(refusal) => kit::banner(Tone::Bad, t("התבנית לא נשמרה"), Some(t(refusal))),
             }));
         vec![
@@ -1020,19 +1022,6 @@ fn column_row(
         state.into_any_element(),
         choice.into_any_element(),
     ]
-}
-
-fn busy(label: &str, detail: Option<SharedString>) -> Div {
-    kit::card().child(
-        kit::row()
-            .items_center()
-            .justify_center()
-            .gap(px(th::S_12))
-            .py(px(th::S_20))
-            .child(kit::busy_dot("import-busy", th::signal()))
-            .child(kit::para(t(label)))
-            .children(detail.map(kit::small)),
-    )
 }
 
 /// `1240` as `1,240`.

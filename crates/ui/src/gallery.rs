@@ -337,20 +337,38 @@ impl Gallery {
     }
 
     fn toasts(&self) -> Div {
-        let toast = |id: usize, text: &str| kit::Toast {
-            id,
-            tone: Tone::Ok,
-            text: t(text),
+        let toast = |id: usize, tone: Tone, text: &str| {
+            kit::toast_box(&kit::Toast {
+                id,
+                tone,
+                text: t(text),
+            })
         };
-        kit::row()
-            .items_start()
-            .gap(px(th::S_24))
+        kit::col()
+            .gap(px(th::S_8))
+            .child(toast(0, Tone::Ok, "הקבלה נשמרה"))
+            .child(toast(1, Tone::Accent, "שער המטבע עודכן"))
+            .child(toast(2, Tone::Warn, "שתי שורות דולגו בייבוא"))
+            .child(toast(3, Tone::Bad, "הקובץ לא נשמר"))
             // Halfway through the fade and rise.
-            .child(kit::toast_at(
-                kit::toast_box(&toast(0, "נשמר, בכניסה")),
-                90.,
-            ))
-            .child(kit::toast_box(&toast(1, "נשמר, במקומו")))
+            .child(kit::toast_at(toast(4, Tone::Ok, "נשמר, בכניסה"), 90.))
+    }
+
+    /// A long action in its three states.
+    fn progress(&self) -> Div {
+        let words = kit::Wording {
+            busy: "מייצאים קובץ CSV…",
+            done: "קובץ ה-CSV נשמר",
+            failed: "קובץ ה-CSV לא נשמר",
+        };
+        let states = [
+            kit::Progress::Busy,
+            kit::Progress::Done("exports/trial-balance.csv".into()),
+            kit::Progress::Failed("אין הרשאת כתיבה לתיקייה".into()),
+        ];
+        kit::groups()
+            .gap(px(th::S_8))
+            .children(states.iter().map(|state| kit::progress(state, &words)))
     }
 
     fn marks(&self) -> Div {
@@ -392,6 +410,7 @@ impl Render for Gallery {
             .child(section("שורות הגדרה ומתגים", self.settings()))
             .child(section("חלונות", self.dialogs()))
             .child(section("הודעה קופצת", self.toasts()))
+            .child(section("פעולה ארוכה", self.progress()))
             .child(section("סמלים", self.marks()));
         let subtitle: SharedString = t("כל רכיב בכל מצב, לבדיקה בעין");
         kit::page("kit", t("גלריית רכיבים"), subtitle, None, body)
