@@ -96,6 +96,13 @@ impl Page {
         }
     }
 
+    /// Where the page lies along the category bar: home, then each category's pages.
+    fn rank(self) -> (usize, usize) {
+        let category = self.category().map_or(0, |c| c + 1);
+        let within = Page::ALL.into_iter().position(|p| p == self);
+        (category, within.unwrap_or_default())
+    }
+
     /// Scroll position is kept per page under this id, and `AUDEN_PAGE` names it.
     fn id(self) -> &'static str {
         match self {
@@ -117,6 +124,8 @@ pub struct Shell {
     /// On the launcher no business is entered and there is no category bar.
     in_launcher: bool,
     page: Page,
+    /// The last move went further along the navigation: the side the page enters from.
+    forward: bool,
     dashboard: Result<dashboard::Data, String>,
     source: home::Source,
     launcher: Entity<Launcher>,
@@ -183,6 +192,7 @@ impl Shell {
             if let launcher::Event::Selected(number) = event {
                 kit::close_menu();
                 this.in_launcher = false;
+                this.forward = true;
                 this.source.book = Some(number.clone());
                 this.page = Page::Home;
                 this.customers
@@ -272,6 +282,7 @@ impl Shell {
         Shell {
             in_launcher,
             page,
+            forward: !in_launcher,
             dashboard,
             source,
             launcher,
@@ -293,6 +304,9 @@ impl Shell {
     /// Show `page` with what is stored now.
     fn show(&mut self, page: Page, cx: &mut Context<Self>) {
         kit::close_menu();
+        if page != self.page {
+            self.forward = page.rank() > self.page.rank();
+        }
         self.page = page;
         match page {
             Page::Home => self.dashboard = load_dashboard(&self.source),
@@ -317,6 +331,7 @@ impl Shell {
             Target::Launcher => {
                 kit::close_menu();
                 self.in_launcher = true;
+                self.forward = false;
                 self.launcher.update(cx, |view, cx| view.visit(cx));
                 cx.notify();
             }
@@ -496,6 +511,7 @@ impl Shell {
             .min_h(px(0.))
             .w_full()
             .child(kit::page_with_header("launcher", brand::header(add), body));
+        let page = kit::enter_page("launcher-enter", page, self.forward);
         self.root(cx)
             .child(Self::content().child(page).children(dialog))
     }
@@ -608,6 +624,8 @@ impl Render for Shell {
                     menubar.update(cx, |bar, cx| bar.close(cx));
                 })
         });
+        // A new id on each page replays the entrance.
+        let enter = ("page-enter", self.page as usize);
         let card = div()
             .relative()
             .flex_1()
@@ -615,10 +633,15 @@ impl Render for Shell {
             .w_full()
             .map(|d| match self.page {
                 // A long form: Save stays in view while it scrolls.
-                Page::Settings => d.child(kit::page_with_pinned_title(
-                    scroll_id, title, subtitle, actions, body,
-                )),
-                _ => d.child(kit::page(scroll_id, title, subtitle, actions, body)),
+                Page::Settings => {
+                    let page =
+                        kit::page_with_pinned_title(scroll_id, title, subtitle, actions, body);
+                    d.child(kit::enter_page(enter, page, self.forward))
+                }
+                _ => {
+                    let page = kit::page(scroll_id, title, subtitle, actions, body);
+                    d.child(kit::enter_page(enter, page, self.forward))
+                }
             })
             .children(veil);
         let dialog = match self.page {

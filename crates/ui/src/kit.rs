@@ -26,18 +26,61 @@ use std::time::{Duration, Instant};
 /// How long a toast stays; its fade-out is timed against this.
 pub const TOAST_LIFETIME: Duration = Duration::from_secs(4);
 
-/// Fade in and rise `rise` px over `ms` on mount. Changing `id` replays it (a new page, a new dialog).
-pub fn enter<E: IntoElement + Styled + 'static>(
+/// A page arriving: how long, and how far from its side it starts.
+pub const PAGE_MS: u64 = 140;
+pub const PAGE_SHIFT: f32 = 16.;
+/// A dialog arriving: the card settles from `DIALOG_SCALE` of its width while the veil fades.
+pub const DIALOG_MS: u64 = 150;
+pub const VEIL_MS: u64 = 150;
+pub const DIALOG_SCALE: f32 = 0.97;
+
+/// The widths of the two dialog cards.
+const CONFIRM_W: f32 = 440.;
+const FORM_W: f32 = 560.;
+
+fn arrive<E: IntoElement + Styled + 'static>(
     id: impl Into<ElementId>,
     el: E,
     ms: u64,
-    rise: f32,
+    at: impl Fn(E, f32) -> E + 'static,
 ) -> AnimationElement<E> {
-    el.with_animation(
-        id,
-        Animation::new(Duration::from_millis(ms)).with_easing(ease_out_quint()),
-        move |el, d| el.opacity(d).relative().top(px(rise * (1. - d))),
-    )
+    let animation = Animation::new(Duration::from_millis(ms)).with_easing(ease_out_quint());
+    el.with_animation(id, animation, at)
+}
+
+/// A page fading in from the side it lies on: `forward` is further along the navigation, which is
+/// the left in RTL. Changing `id` replays it.
+pub fn enter_page<E: IntoElement + Styled + 'static>(
+    id: impl Into<ElementId>,
+    el: E,
+    forward: bool,
+) -> AnimationElement<E> {
+    let from = if forward == is_rtl() {
+        -PAGE_SHIFT
+    } else {
+        PAGE_SHIFT
+    };
+    arrive(id, el, PAGE_MS, move |el, d| {
+        el.opacity(d).relative().left(px(from * (1. - d)))
+    })
+}
+
+/// A dialog card of width `w` settling into place. GPUI cannot scale an element, so the box grows
+/// around contents of a fixed width, which therefore never rewrap.
+fn enter_dialog<E: IntoElement + Styled + 'static>(
+    id: impl Into<ElementId>,
+    card: E,
+    w: f32,
+) -> AnimationElement<E> {
+    arrive(id, card, DIALOG_MS, move |el, d| {
+        el.opacity(d)
+            .w(px(w * (DIALOG_SCALE + (1. - DIALOG_SCALE) * d)))
+    })
+}
+
+fn enter_veil(id: impl Into<ElementId>) -> AnimationElement<Div> {
+    let veil = div().absolute().inset_0().bg(th::veil());
+    arrive(id, veil, VEIL_MS, |el, d| el.opacity(d))
 }
 
 /// A small pulsing dot for "working…" states.
@@ -1590,7 +1633,6 @@ pub fn dialog(d: &Dialog, ok: &FocusHandle, cancel: &FocusHandle) -> Div {
     } else {
         Variant::Primary
     };
-    let veil = th::veil();
     div()
         .absolute()
         .inset_0()
@@ -1599,13 +1641,9 @@ pub fn dialog(d: &Dialog, ok: &FocusHandle, cancel: &FocusHandle) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        // The veil fades in under the card; the card fades and rises a little.
-        .child(div().absolute().inset_0().bg(veil).with_animation(
-            "dlg-veil",
-            Animation::new(Duration::from_millis(160)),
-            |el, d| el.opacity(d),
-        ))
-        .child(enter(
+        // The veil fades in under the card; the card fades and settles.
+        .child(enter_veil("dlg-veil"))
+        .child(enter_dialog(
             "dlg-card",
             dialog_frame(
                 d.title.clone(),
@@ -1624,8 +1662,7 @@ pub fn dialog(d: &Dialog, ok: &FocusHandle, cancel: &FocusHandle) -> Div {
             .on_action(move |_: &FocusNext, window, cx| swap(window, cx))
             .on_action(move |_: &FocusPrev, window, cx| swap2(window, cx))
             .on_click(|_, _, cx| cx.stop_propagation()),
-            180,
-            8.,
+            CONFIRM_W,
         ))
 }
 
@@ -1637,7 +1674,7 @@ pub fn dialog_frame(
     cancel: Stateful<Div>,
 ) -> Div {
     div()
-        .w(px(440.))
+        .w(px(CONFIRM_W))
         .rounded(px(th::R_POP))
         .bg(th::overlay())
         .border_1()
@@ -1646,8 +1683,10 @@ pub fn dialog_frame(
         .overflow_hidden()
         .flex()
         .flex_col()
+        .items_center()
         .child(
             div()
+                .w(px(CONFIRM_W - 2.))
                 .p(px(th::S_24))
                 .flex()
                 .flex_col()
@@ -1664,6 +1703,7 @@ pub fn dialog_frame(
         // Buttons on their own strip, two equal halves, as in Windows' dialogs.
         .child(
             row()
+                .w(px(CONFIRM_W - 2.))
                 .gap(px(th::S_8))
                 .p(px(th::S_24))
                 // The dialog's own rounding does not clip its children.
@@ -1719,8 +1759,8 @@ pub fn form_dialog(
         .flex()
         .items_center()
         .justify_center()
-        .child(div().absolute().inset_0().bg(th::veil()))
-        .child(enter((id, 0usize), card, 180, 8.))
+        .child(enter_veil((id, 1usize)))
+        .child(enter_dialog((id, 0usize), card, FORM_W))
 }
 
 /// The card of `form_dialog`.
@@ -1736,7 +1776,10 @@ pub fn form_card(
             .py(px(3.))
             .when(i > 0, |d| d.border_t_1().border_color(th::line()))
     });
+    // Inside the card's border.
+    let inner = px(FORM_W - 2.);
     let title = row()
+        .w(inner)
         .items_center()
         .gap(px(th::S_8))
         .px(px(th::S_16))
@@ -1752,20 +1795,28 @@ pub fn form_card(
         )
         .children(buttons);
     div()
-        .w(px(560.))
+        .w(px(FORM_W))
         .max_h(gpui::relative(0.96))
         .flex()
         .flex_col()
+        .items_center()
+        .overflow_hidden()
         .rounded(px(th::R_POP))
         .bg(th::overlay())
         .border_1()
         .border_color(th::divider())
         .shadow(th::float())
         .child(title)
-        .children(failed.map(|e| div().p(px(th::S_12)).child(banner(Tone::Bad, e, None))))
+        .children(failed.map(|e| {
+            div()
+                .w(inner)
+                .p(px(th::S_12))
+                .child(banner(Tone::Bad, e, None))
+        }))
         .child(
             div()
                 .id("form-rows")
+                .w(inner)
                 .min_h(px(0.))
                 .overflow_y_scroll()
                 .flex()
