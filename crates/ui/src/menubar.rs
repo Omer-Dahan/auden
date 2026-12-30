@@ -245,6 +245,8 @@ pub struct Menubar {
     /// The open category and its highlighted row.
     open: Option<(usize, Option<usize>)>,
     handles: Vec<FocusHandle>,
+    /// Whether the keyboard put the highlight of the open menu where it is.
+    keyed: bool,
 }
 
 impl Menubar {
@@ -256,6 +258,7 @@ impl Menubar {
         Menubar {
             open: None,
             handles,
+            keyed: false,
         }
     }
 
@@ -290,20 +293,23 @@ impl Menubar {
                     self.open(to, cx);
                 }
             }
-            "up" | "down" => match self.open {
-                Some((open, hot)) if open == c => {
-                    let rows = built(c);
-                    if rows.is_empty() {
-                        return;
+            "up" | "down" => {
+                self.keyed = true;
+                match self.open {
+                    Some((open, hot)) if open == c => {
+                        let rows = built(c);
+                        if rows.is_empty() {
+                            return;
+                        }
+                        let at = hot.and_then(|h| rows.iter().position(|&r| r == h));
+                        let step = if key == "down" { 1 } else { rows.len() - 1 };
+                        let to = at.map_or(0, |a| (a + step) % rows.len());
+                        self.open = Some((c, Some(rows[to])));
+                        cx.notify();
                     }
-                    let at = hot.and_then(|h| rows.iter().position(|&r| r == h));
-                    let step = if key == "down" { 1 } else { rows.len() - 1 };
-                    let to = at.map_or(0, |a| (a + step) % rows.len());
-                    self.open = Some((c, Some(rows[to])));
-                    cx.notify();
+                    _ => self.open(c, cx),
                 }
-                _ => self.open(c, cx),
-            },
+            }
             "escape" if self.open.is_some() => self.close(cx),
             _ => return,
         }
@@ -312,6 +318,7 @@ impl Menubar {
 
     /// The Enter / Space of a focused category, or a mouse click on it.
     fn click(&mut self, c: usize, keyboard: bool, cx: &mut Context<Self>) {
+        self.keyed = keyboard;
         match self.open {
             Some((open, hot)) if open == c => match hot.filter(|_| keyboard) {
                 Some(row) => {
@@ -423,8 +430,7 @@ impl Menubar {
         let per_column = commands.len().div_ceil(commands.len().div_ceil(fits));
         let mut rows = Vec::with_capacity(commands.len());
         for (i, &command) in commands.iter().enumerate() {
-            let base = kit::row()
-                .id(("command", i))
+            let base = kit::ring_border(kit::row().id(("command", i)))
                 .h(px(ROW_H))
                 .w_full()
                 .px(px(th::S_12))
@@ -438,6 +444,7 @@ impl Menubar {
                 Some(to) => base
                     .cursor_pointer()
                     .when(hot == Some(i), |d| d.bg(th::menu_hover()))
+                    .when(hot == Some(i) && self.keyed, kit::ring)
                     .hover(|s| s.bg(th::menu_hover()))
                     .on_click(cx.listener(move |this, _, _, cx| this.pick(to, cx)))
                     .child(label),

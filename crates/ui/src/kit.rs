@@ -82,20 +82,15 @@ fn halo(color: Hsla, spread: f32, inset: bool) -> BoxShadow {
     }
 }
 
-/// The keyboard focus ring (only for keyboard focus: `focus_visible`): the control's 1 px border
-/// turns accent plus a 1 px inset line inside it, so a 2 px accent ring that also works on
-/// transparent controls. The control needs a border (`ring_border` for borderless ones).
+/// The one focus treatment (controls get it on keyboard focus only: `focus_visible`): a 2 px
+/// accent ring with a 1 px line of the background colour inside it, which keeps it apart from an
+/// accent fill. It is drawn inside the control's box, so nothing moves and a scroll area cannot clip
+/// it. The control needs a 1 px border (`ring_border` for borderless ones).
 pub fn ring<S: Styled>(s: S) -> S {
-    s.border_color(th::signal())
-        .shadow(vec![halo(th::signal(), 1., true)])
-}
-
-/// Ring for boxed buttons: a 2 px ink outline, 2 px away from the button.
-/// (An outer halo only works under an opaque fill: under a transparent one it shows as a fill.)
-pub fn ring_on_fill<S: Styled>(s: S) -> S {
-    s.shadow(vec![
-        halo(th::ink(), 4., false),
-        halo(th::ground(), 2., false),
+    // Later shadows paint over earlier ones: ground up to 3 px in, then accent up to 2 px.
+    s.border_color(th::signal()).shadow(vec![
+        halo(th::ground(), 3., true),
+        halo(th::signal(), 2., true),
     ])
 }
 
@@ -644,8 +639,7 @@ pub fn button(id: impl Into<ElementId>, label: SharedString, variant: Variant) -
                 })
         }
     };
-    base.focus_visible(move |s| button_focus(variant, s))
-        .hover(move |s| button_hover(variant, s))
+    base.hover(move |s| button_hover(variant, s))
         .active(move |s| button_press(variant, s))
 }
 
@@ -665,13 +659,6 @@ fn button_press<S: Styled>(variant: Variant, s: S) -> S {
         Variant::Subtle | Variant::SubtleDanger => s.bg(th::wash_strong()),
         // Held down, a boxed button sinks by a pixel.
         _ => s.relative().top(px(1.)).shadow(th::pressed()),
-    }
-}
-
-fn button_focus<S: Styled>(variant: Variant, s: S) -> S {
-    match variant {
-        Variant::Subtle | Variant::SubtleDanger => ring(s),
-        _ => ring_on_fill(s),
     }
 }
 
@@ -695,7 +682,7 @@ pub fn button_in(
     match state {
         State::Rest => b,
         State::Hover => button_hover(variant, b),
-        State::Focus => button_focus(variant, b),
+        State::Focus => ring(b),
         // The pointer is still over a button that is held down.
         State::Pressed => button_press(variant, button_hover(variant, b)),
     }
@@ -820,8 +807,8 @@ impl MenuItem {
 }
 
 thread_local! {
-    /// The open menu (at most one) and its highlighted item.
-    static MENU: RefCell<Option<(SharedString, usize)>> = const { RefCell::new(None) };
+    /// The open menu (at most one), its highlighted item and whether the keyboard put it there.
+    static MENU: RefCell<Option<(SharedString, usize, bool)>> = const { RefCell::new(None) };
     /// The menu that a mouse press just closed, and when: a press on its own button closes it here
     /// first, and the click that follows must not open it again.
     static CLOSED: RefCell<Option<(SharedString, Instant)>> = const { RefCell::new(None) };
@@ -839,7 +826,7 @@ pub fn close_menu() {
 
 /// Show the menu `id` as open, on its first item.
 pub fn open_menu(id: SharedString) {
-    MENU.with(|m| *m.borrow_mut() = Some((id, 0)));
+    MENU.with(|m| *m.borrow_mut() = Some((id, 0, false)));
 }
 
 /// `trigger` with a menu under it. Mouse: click opens, click elsewhere closes. Keyboard, on the
@@ -854,15 +841,15 @@ fn menu(
     let open = MENU.with(|m| {
         m.borrow()
             .as_ref()
-            .filter(|(o, _)| *o == id)
-            .map(|(_, i)| *i)
+            .filter(|(o, ..)| *o == id)
+            .map(|&(_, i, keyed)| (i, keyed))
     });
     let (n, first) = (
         items.len(),
         items.iter().position(|i| i.checked).unwrap_or(0),
     );
-    let set = |id: &SharedString, i: usize, w: &mut Window| {
-        MENU.with(|m| *m.borrow_mut() = Some((id.clone(), i)));
+    let set = |id: &SharedString, i: usize, keyed: bool, w: &mut Window| {
+        MENU.with(|m| *m.borrow_mut() = Some((id.clone(), i, keyed)));
         w.refresh();
     };
     let (id1, id2, id3, id4) = (id.clone(), id.clone(), id.clone(), id.clone());
@@ -878,12 +865,12 @@ fn menu(
         .on_click(move |ev, w, cx| {
             let swallow = SWALLOW.with(|s| s.replace(false));
             match open {
-                Some(i) if ev.is_keyboard() => {
+                Some((i, _)) if ev.is_keyboard() => {
                     close_menu();
                     w.refresh();
                     pick1(i, w, cx);
                 }
-                None if ev.is_keyboard() || !swallow => set(&id2, first, w),
+                None if ev.is_keyboard() || !swallow => set(&id2, first, ev.is_keyboard(), w),
                 _ => {}
             }
         })
@@ -894,17 +881,17 @@ fn menu(
                     w.refresh();
                     return cx.stop_propagation();
                 }
-                ("down", Some(i)) => (i + 1) % n.max(1),
-                ("up", Some(i)) => (i + n.max(1) - 1) % n.max(1),
+                ("down", Some((i, _))) => (i + 1) % n.max(1),
+                ("up", Some((i, _))) => (i + n.max(1) - 1) % n.max(1),
                 ("down" | "up", None) => first,
                 _ => return,
             };
             cx.stop_propagation();
-            set(&id3, to, w);
+            set(&id3, to, true, w);
             MENU_SCROLL.with(|s| s.scroll_to_item(to));
         });
-    let list = open.map(|hot| {
-        let rows = menu_rows(&id, items, hot, move |i, w, cx| {
+    let list = open.map(|(hot, keyed)| {
+        let rows = menu_rows(&id, items, hot, keyed, move |i, w, cx| {
             close_menu();
             w.refresh();
             pick(i, w, cx);
@@ -961,11 +948,12 @@ pub fn menu_box(id: impl Into<ElementId>) -> Stateful<Div> {
         .overflow_y_scroll()
 }
 
-/// The items of an open menu, `hot` highlighted; a destructive one stands apart under a rule.
+/// The items of an open menu, `hot` highlighted (and ringed when `keyed`); a destructive one stands apart under a rule.
 pub fn menu_rows(
     id: &SharedString,
     items: Vec<MenuItem>,
     hot: usize,
+    keyed: bool,
     pick: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> Vec<AnyElement> {
     let pick = Rc::new(pick);
@@ -979,8 +967,7 @@ pub fn menu_rows(
                 .bg(th::line())
                 .into_any_element()
         });
-        let entry = row()
-            .id((id.clone(), i))
+        let entry = ring_border(row().id((id.clone(), i)))
             .items_center()
             .gap(px(th::S_12))
             .px(px(th::S_12))
@@ -989,6 +976,7 @@ pub fn menu_rows(
             .rounded(px(th::R_CTL))
             .cursor_pointer()
             .when(i == hot, hover_item)
+            .when(i == hot && keyed, ring)
             .hover(hover_item)
             .on_click(move |_, w, cx| pick(i, w, cx))
             .when(any_checked, |d| {

@@ -111,7 +111,13 @@ impl Gallery {
         items.push(kit::MenuItem::new(t("מחיקה")).danger());
         let open = kit::menu_box("kit-open")
             .w(px(220.))
-            .children(kit::menu_rows(&"kit-item".into(), items, 1, |_, _, _| {}));
+            .children(kit::menu_rows(
+                &"kit-item".into(),
+                items,
+                1,
+                true,
+                |_, _, _| {},
+            ));
         let more = |id: &'static str| {
             kit::more(
                 id.into(),
