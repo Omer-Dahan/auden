@@ -155,7 +155,8 @@ fn is_empty_book(conn: &Connection) -> Result<bool, StoreError> {
     let mut statement = conn.prepare(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' \
          AND name NOT IN ('schema_version', 'book_settings', 'document_type', 'bank', \
-         'app_user', 'role', 'role_permission', 'user_role', 'security_audit')",
+         'app_user', 'role', 'role_permission', 'user_role', 'security_audit', \
+         'allocation_threshold')",
     )?;
     let tables = statement
         .query_map([], |row| row.get::<_, String>(0))?

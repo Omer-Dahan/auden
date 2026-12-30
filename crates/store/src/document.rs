@@ -776,7 +776,7 @@ impl BookDb {
         )?;
         conn.execute(
             "UPDATE document SET number = ?1, vat_rate = ?2, subtotal = ?3, vat = ?4, \
-             total = ?5, posted = ?6 WHERE id = ?7",
+             total = ?5, posted = ?6, issued_at = ?7 WHERE id = ?8",
             params![
                 number,
                 rate,
@@ -784,6 +784,7 @@ impl BookDb {
                 totals.vat,
                 totals.total,
                 posts,
+                chrono::Local::now().to_rfc3339(),
                 id
             ],
         )?;
