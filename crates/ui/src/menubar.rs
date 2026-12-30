@@ -1,13 +1,16 @@
 //! The bar across the top of a business's workspace: the business name on the start side, a divider
 //! and the command categories beside it, each opening a drop-down of its commands. Commands
-//! without a screen yet are listed dimmed.
+//! without a screen yet are listed dimmed, the screen already open is checked, and a command with
+//! a global shortcut shows its key.
 //!
 //! Keyboard, on a category: Left / Right move between categories, Down / Up move in the list,
 //! Enter / Space open and pick, Esc closes.
 
 use crate::card_match::Tab;
-use crate::kit::{self, Icon, t};
+use crate::kit::{self, Command, Icon, t};
 use crate::theme::{self as th, is_rtl};
+use std::ops::Range;
+
 use gpui::{
     Anchor, Context, Div, EventEmitter, FocusHandle, FontWeight, Window, anchored, deferred, div,
     prelude::*, px,
@@ -244,6 +247,56 @@ fn target(category: &str, command: &str) -> Option<Target> {
     })
 }
 
+/// The rows of each category that open a new group, under a rule.
+const GROUPS: [&[usize]; 6] = [
+    &[2, 5, 8, 13, 16, 21],
+    &[9, 11, 18, 21],
+    &[3, 6, 9, 11, 14],
+    &[2, 5, 8, 12, 15, 20],
+    &[8, 13, 18, 20],
+    &[5, 6, 12],
+];
+
+/// The key that opens `target` from anywhere. A particular report or view has none: the reports
+/// shortcut opens whichever was chosen last.
+fn hint(target: Target) -> Option<String> {
+    kit::shortcut_hint(match target {
+        Target::Launcher => Command::Businesses,
+        Target::Customers => Command::Customers,
+        Target::Journal => Command::Journal,
+        Target::Documents => Command::Documents,
+        Target::NewDocument(0) => Command::Invoice,
+        Target::NewDocument(1) => Command::InvoiceReceipt,
+        Target::Receipts => Command::Receipts,
+        Target::Expenses => Command::Expenses,
+        Target::Settings => Command::Settings,
+        _ => return None,
+    })
+}
+
+/// The rows of category `c` as columns no taller than `room`, as few as will do.
+fn columns(c: usize, room: f32) -> Vec<Range<usize>> {
+    let len = MENUS[c].1.len();
+    let height = |rows: &Range<usize>| {
+        // A rule at the top of a column is not drawn.
+        let rules = GROUPS[c]
+            .iter()
+            .filter(|&&at| at > rows.start && at < rows.end);
+        rows.len() as f32 * ROW_H + rules.count() as f32 * RULE_H
+    };
+    let split = |n: usize| -> Vec<Range<usize>> {
+        let per = len.div_ceil(n);
+        (0..len)
+            .step_by(per)
+            .map(|at| at..(at + per).min(len))
+            .collect()
+    };
+    (1..len)
+        .map(split)
+        .find(|columns| columns.iter().all(|rows| height(rows) <= room))
+        .unwrap_or_else(|| split(len))
+}
+
 /// The rows of category `c` that can be picked.
 fn built(c: usize) -> Vec<usize> {
     let (name, commands) = MENUS[c];
@@ -253,8 +306,10 @@ fn built(c: usize) -> Vec<usize> {
 }
 
 const ROW_H: f32 = 28.;
+/// A rule between two groups, with the room around it.
+const RULE_H: f32 = 1. + 2. * th::S_8;
 /// Room above and around a drop-down that its rows cannot use.
-const CHROME_H: f32 = 108.;
+const CHROME_H: f32 = 116.;
 
 pub struct Menubar {
     /// The open category and its highlighted row.
@@ -262,6 +317,8 @@ pub struct Menubar {
     handles: Vec<FocusHandle>,
     /// Whether the keyboard put the highlight of the open menu where it is.
     keyed: bool,
+    /// The screen under the bar: its command is checked.
+    here: Option<Target>,
 }
 
 impl Menubar {
@@ -274,6 +331,7 @@ impl Menubar {
             open: None,
             handles,
             keyed: false,
+            here: None,
         }
     }
 
@@ -446,21 +504,39 @@ impl Menubar {
         let (name, commands) = MENUS[c];
         let hot = self.open.and_then(|(_, hot)| hot);
         let room = f32::from(window.viewport_size().height) - CHROME_H;
-        let fits = ((room / ROW_H) as usize).max(1);
-        let per_column = commands.len().div_ceil(commands.len().div_ceil(fits));
-        let mut rows = Vec::with_capacity(commands.len());
-        for (i, &command) in commands.iter().enumerate() {
+        let here = self.here;
+        let any_checked = built(c)
+            .into_iter()
+            .any(|i| target(name, commands[i]) == here);
+        let row = |i: usize| {
+            let command = commands[i];
+            let to = target(name, command);
+            let checked = to.is_some() && to == here;
             let base = kit::ring_border(kit::row().id(("command", i)))
                 .h(px(ROW_H))
                 .w_full()
                 .px(px(th::S_12))
-                .gap(px(th::S_16))
+                .gap(px(th::S_24))
                 .items_center()
                 .justify_between()
                 .rounded(px(th::R_CTL))
                 .whitespace_nowrap();
-            let label = div().child(t(command));
-            let row = match target(name, command) {
+            let mark = any_checked.then(|| {
+                let slot = div().size(px(16.)).flex_none();
+                slot.when(checked, |d| {
+                    d.child(kit::icon(Icon::Check, 16., th::signal()))
+                })
+            });
+            let label = kit::row()
+                .items_center()
+                .gap(px(th::S_8))
+                .children(mark)
+                .child(
+                    div()
+                        .when(checked, |d| d.font_weight(FontWeight::BOLD))
+                        .child(t(command)),
+                );
+            match to {
                 Some(to) => base
                     .cursor_pointer()
                     .when(hot == Some(i), kit::hover_item)
@@ -472,50 +548,63 @@ impl Menubar {
                         }
                     })
                     .on_click(cx.listener(move |this, _, _, cx| this.pick(to, cx)))
-                    .child(label),
+                    .child(label)
+                    .children(hint(to).map(|key| kit::small(kit::ltr(key)))),
                 None => base
                     .text_color(th::subtle())
                     .child(label)
                     .child(kit::small(t("בקרוב"))),
-            };
-            rows.push(row.into_any_element());
-        }
-        let mut columns = kit::row().items_start().gap(px(th::S_8));
-        let mut rows = rows.into_iter().peekable();
-        while rows.peek().is_some() {
-            let column = div()
-                .flex()
-                .flex_col()
-                .min_w(px(200.))
-                .children(rows.by_ref().take(per_column));
-            columns = columns.child(column);
+            }
+        };
+        let rule = || {
+            div()
+                .h(px(1.))
+                .my(px(th::S_8))
+                .mx(px(th::S_12))
+                .bg(th::line())
+        };
+        let mut sheet = kit::row().items_start().gap(px(th::S_8));
+        for rows in columns(c, room) {
+            let mut column = div().flex().flex_col().min_w(px(200.));
+            for i in rows.clone() {
+                if i > rows.start && GROUPS[c].contains(&i) {
+                    column = column.child(rule());
+                }
+                column = column.child(row(i));
+            }
+            sheet = sheet.child(column);
         }
         let version = (c == MENUS.len() - 1).then(|| {
             let line = format!("גרסה {}", kit::ltr(env!("CARGO_PKG_VERSION")));
             kit::fill(kit::small(t(&line))).px(px(th::S_12)).py(px(6.))
         });
-        div()
+        let frame = div()
             .id("menubar-list")
             .occlude()
-            .p(px(th::S_4))
+            .p(px(th::S_8))
             .rounded(px(th::R_POP))
             .bg(th::overlay())
             .border_1()
-            .border_color(th::line())
+            .border_color(th::divider())
             .shadow(th::float())
             .text_color(th::ink())
-            .child(columns)
-            .children(version)
+            .child(sheet)
+            .children(version);
+        // Each category fades in anew.
+        kit::enter_menu(("menubar-list", c), frame)
     }
 
-    /// The bar for the business called `business`; `current` is the category of the open page.
+    /// The bar for the business called `business`; `current` is the category of the open page and
+    /// `here` the command that leads to it.
     pub fn view(
         &mut self,
         business: &str,
         current: Option<usize>,
+        here: Option<Target>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        self.here = here;
         // The business name leads home.
         let home = kit::tabbable(kit::ring_border(div().id("home")))
             .flex_none()
@@ -605,6 +694,24 @@ mod tests {
         ] {
             assert!(targets.contains(&wanted), "{wanted:?}");
         }
+    }
+
+    #[test]
+    fn groups_and_columns_cover_every_row() {
+        for (c, (_, commands)) in MENUS.iter().enumerate() {
+            assert!(GROUPS[c].is_sorted() && GROUPS[c].iter().all(|&at| at < commands.len()));
+            for room in [100., 480., 2000.] {
+                let rows: Vec<usize> = columns(c, room).into_iter().flatten().collect();
+                assert_eq!(rows, (0..commands.len()).collect::<Vec<_>>());
+            }
+        }
+    }
+
+    #[test]
+    fn a_hint_is_the_shortcut_that_opens_the_row() {
+        assert_eq!(hint(Target::NewDocument(0)).as_deref(), Some("F2"));
+        assert_eq!(hint(Target::Journal).as_deref(), Some("Ctrl+1"));
+        assert_eq!(hint(Target::Report("vat")), None);
     }
 
     #[test]

@@ -35,6 +35,8 @@ pub const PAGE_SHIFT: f32 = 16.;
 pub const DIALOG_MS: u64 = 150;
 pub const VEIL_MS: u64 = 150;
 pub const DIALOG_SCALE: f32 = 0.97;
+/// A drop-down of the category bar fading in.
+pub const MENU_MS: u64 = 120;
 
 /// The widths of the two dialog cards.
 const CONFIRM_W: f32 = 440.;
@@ -65,6 +67,14 @@ pub fn enter_page<E: IntoElement + Styled + 'static>(
     arrive(id, el, PAGE_MS, move |el, d| {
         el.opacity(d).relative().left(px(from * (1. - d)))
     })
+}
+
+/// A drop-down fading in where it hangs.
+pub fn enter_menu<E: IntoElement + Styled + 'static>(
+    id: impl Into<ElementId>,
+    el: E,
+) -> AnimationElement<E> {
+    arrive(id, el, MENU_MS, |el, d| el.opacity(d))
 }
 
 /// A dialog card of width `w` settling into place. GPUI cannot scale an element, so the box grows
@@ -187,6 +197,12 @@ fn key_name(key: &str) -> String {
         first.into_iter().chain(letters).collect::<String>()
     });
     parts.collect::<Vec<_>>().join("+")
+}
+
+/// The key printed beside a command that has a global shortcut.
+pub fn shortcut_hint(command: Command) -> Option<String> {
+    let found = SHORTCUTS.iter().find(|(c, ..)| *c == command);
+    found.and_then(|(_, keys, _)| keys.first().map(|&key| key_name(key)))
 }
 
 const SHEET_W: f32 = 720.;

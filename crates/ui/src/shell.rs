@@ -122,6 +122,22 @@ impl Page {
         (category, within.unwrap_or_default())
     }
 
+    /// The menu command that leads to this page, for a page only one command leads to.
+    fn command(self) -> Option<Target> {
+        Some(match self {
+            Page::Customers => Target::Customers,
+            Page::Journal => Target::Journal,
+            Page::Documents => Target::Documents,
+            Page::Receipts => Target::Receipts,
+            Page::Donations => Target::Donations,
+            Page::Expenses => Target::Expenses,
+            Page::SupplierPayment => Target::SupplierPayment,
+            Page::Settings => Target::Settings,
+            Page::Import => Target::Import,
+            Page::Home | Page::CardMatch | Page::Reports | Page::Sales => return None,
+        })
+    }
+
     /// Scroll position is kept per page under this id, and `AUDEN_PAGE` names it.
     fn id(self) -> &'static str {
         match self {
@@ -885,7 +901,8 @@ impl Render for Shell {
         let business = self.launcher.read(cx).find(number);
         let business = business.map_or_else(|| number.to_owned(), |b| b.name.clone());
         let bar = self.menubar.update(cx, |bar, cx| {
-            bar.view(&business, self.page.category(), window, cx)
+            let (category, here) = (self.page.category(), self.page.command());
+            bar.view(&business, category, here, window, cx)
         });
         // While a menu is open, a press on the page only closes it.
         let veil = self.menubar.read(cx).is_open().then(|| {
