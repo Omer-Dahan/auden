@@ -1,15 +1,16 @@
 //! A single-line text box. Text goes in through the platform's input handler, so Hebrew layouts
 //! and input methods work. The caret moves as it looks on screen, also in right-to-left and mixed
-//! text. `AccountPicker` is a searchable list of accounts on top of it.
+//! text. Shift with the arrows, Home or End selects, and Ctrl+A, C, X, V and Z work as usual.
+//! `AccountPicker` is a searchable list of accounts on top of it.
 
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Anchor, App, Bounds, Context, ElementInputHandler, Entity, EntityInputHandler, EventEmitter,
-    FocusHandle, Focusable, KeyDownEvent, MouseButton, Pixels, Point, ScrollHandle, SharedString,
-    TextRun, UTF16Selection, Window, anchored, canvas, deferred, div, fill, point, prelude::*, px,
-    size,
+    Anchor, App, Bounds, ClipboardItem, Context, ElementInputHandler, Entity, EntityInputHandler,
+    EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton, Pixels, Point, ScrollHandle,
+    SharedString, TextRun, UTF16Selection, Window, anchored, canvas, deferred, div, fill, point,
+    prelude::*, px, size,
 };
 use unicode_bidi::{BidiInfo, Level};
 
@@ -34,6 +35,12 @@ pub struct Field {
     caret: usize,
     /// Bytes before the caret that an input method is still composing.
     marked: usize,
+    /// The other end of the selection; the caret is the moving one.
+    anchor: Option<usize>,
+    /// Text and caret before each change, for Ctrl+Z.
+    history: Vec<(String, usize)>,
+    /// A run of typing is under way: it is undone in one step.
+    typing: bool,
     /// Digits and addresses of mail run left to right; names run with the interface.
     latin: bool,
     focus: FocusHandle,
@@ -46,6 +53,9 @@ impl Field {
             text: String::new(),
             caret: 0,
             marked: 0,
+            anchor: None,
+            history: Vec::new(),
+            typing: false,
             latin,
             focus: cx.focus_handle().tab_index(0).tab_stop(true),
             held: None,
@@ -64,14 +74,60 @@ impl Field {
         self.text = text.to_owned();
         self.caret = self.text.len();
         self.marked = 0;
+        self.anchor = None;
+        self.history.clear();
+        self.typing = false;
         cx.notify();
     }
 
-    /// Replaces the composed part, if any, with `new`.
+    /// The selected bytes of `text`, if any.
+    fn selection(&self) -> Option<Range<usize>> {
+        let anchor = self.anchor.filter(|&a| a != self.caret)?;
+        Some(anchor.min(self.caret)..anchor.max(self.caret))
+    }
+
+    fn remember(&mut self) {
+        // Undo leaves the caret after what it brings back.
+        let caret = self.selection().map_or(self.caret, |s| s.end);
+        self.history.push((self.text.clone(), caret));
+    }
+
+    fn remove(&mut self, range: Range<usize>) {
+        if !range.is_empty() {
+            self.remember();
+            self.caret = range.start;
+            self.text.replace_range(range, "");
+        }
+        self.anchor = None;
+        self.typing = false;
+    }
+
+    fn copy_selection(&self, cx: &mut Context<Self>) {
+        if let Some(range) = self.selection() {
+            let item = ClipboardItem::new_string(self.text[range].to_owned());
+            cx.write_to_clipboard(item);
+        }
+    }
+
+    /// Replaces the composed part, or else the selection, with `new`.
     fn put(&mut self, new: &str, composing: bool, cx: &mut Context<Self>) {
-        let start = self.caret - self.marked;
         let new: String = new.chars().filter(|c| !c.is_control()).collect();
-        self.text.replace_range(start..self.caret, &new);
+        let range = match self.selection() {
+            _ if self.marked > 0 => self.caret - self.marked..self.caret,
+            Some(selected) => selected,
+            None => self.caret..self.caret,
+        };
+        // What an input method composes belongs to the step it started.
+        if self.marked == 0 && !(range.is_empty() && new.is_empty()) {
+            let one = new.chars().count() == 1;
+            if !(self.typing && one && range.is_empty()) {
+                self.remember();
+            }
+            self.typing = one || composing;
+        }
+        let start = range.start;
+        self.text.replace_range(range, &new);
+        self.anchor = None;
         self.caret = start + new.len();
         self.marked = if composing { new.len() } else { 0 };
         cx.notify();
@@ -84,27 +140,45 @@ impl Field {
     /// Editing and cursor keys; false for any other key.
     fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let key = &event.keystroke;
-        let rtl = !self.latin;
+        let command = key.modifiers.secondary(cx) && !key.modifiers.shift;
         match key.key.as_str() {
             "backspace" => {
-                if let Some(c) = self.text[..self.caret].chars().next_back() {
-                    self.caret -= c.len_utf8();
-                    self.text.remove(self.caret);
-                }
+                let previous = self.text[..self.caret].chars().next_back();
+                let start = self.caret - previous.map_or(0, char::len_utf8);
+                self.remove(self.selection().unwrap_or(start..self.caret));
             }
             "delete" => {
-                if self.caret < self.text.len() {
-                    self.text.remove(self.caret);
+                let next = self.text[self.caret..].chars().next();
+                let end = self.caret + next.map_or(0, char::len_utf8);
+                self.remove(self.selection().unwrap_or(self.caret..end));
+            }
+            "left" | "right" | "home" | "end" => self.travel(&key.key, key.modifiers.shift),
+            "a" if command => {
+                self.anchor = Some(0);
+                self.caret = self.text.len();
+                self.typing = false;
+            }
+            "c" if command => self.copy_selection(cx),
+            "x" if command => {
+                self.copy_selection(cx);
+                if let Some(range) = self.selection() {
+                    self.remove(range);
                 }
             }
-            "left" => self.caret = step(&self.text, self.caret, rtl, true),
-            "right" => self.caret = step(&self.text, self.caret, rtl, false),
-            "home" => self.caret = 0,
-            "end" => self.caret = self.text.len(),
+            "z" if command => {
+                if let Some((text, caret)) = self.history.pop() {
+                    self.text = text;
+                    self.caret = caret;
+                }
+                self.anchor = None;
+                self.typing = false;
+            }
             "v" if key.modifiers.secondary(cx) => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
                     self.marked = 0;
+                    self.typing = false;
                     self.put(&text, false, cx);
+                    self.typing = false;
                 }
                 return true;
             }
@@ -114,18 +188,54 @@ impl Field {
         cx.notify();
         true
     }
+
+    /// Moves the caret; with Shift held, the selection goes with it.
+    fn travel(&mut self, key: &str, selecting: bool) {
+        let rtl = !self.latin;
+        let selected = self.selection();
+        if selecting {
+            self.anchor.get_or_insert(self.caret);
+        } else {
+            self.anchor = None;
+        }
+        self.caret = match (key, selected) {
+            ("home", _) => 0,
+            ("end", _) => self.text.len(),
+            // An arrow leaves a selection at its end on that side of the screen.
+            (side, Some(range)) if !selecting => {
+                let slot = |&i: &usize| caret_slot(&self.text, i, rtl).1;
+                let ends = [range.start, range.end].into_iter();
+                let end = if side == "left" {
+                    ends.min_by_key(slot)
+                } else {
+                    ends.max_by_key(slot)
+                };
+                end.unwrap_or(self.caret)
+            }
+            (side, _) => step(&self.text, self.caret, rtl, side == "left"),
+        };
+        self.typing = false;
+    }
 }
 
-/// The characters of `text` from left to right, and how many of them are left of the caret. The
-/// caret sits on the trailing edge of the character typed before it.
-fn caret_slot(text: &str, caret: usize, rtl: bool) -> (Vec<usize>, usize) {
+/// The characters of `text` from left to right on the screen, and whether each runs right to left.
+fn visual_order(text: &str, rtl: bool) -> (Vec<usize>, Vec<Level>) {
     let base = if rtl { Level::rtl() } else { Level::ltr() };
     let info = BidiInfo::new(text, Some(base));
     let Some(para) = info.paragraphs.first() else {
-        return (Vec::new(), 0);
+        return (Vec::new(), Vec::new());
     };
     let levels = info.reordered_levels_per_char(para, para.range.clone());
-    let order = BidiInfo::reorder_visual(&levels);
+    (BidiInfo::reorder_visual(&levels), levels)
+}
+
+/// The visual order, and how many characters of it are left of the caret. The caret sits on the
+/// trailing edge of the character typed before it.
+fn caret_slot(text: &str, caret: usize, rtl: bool) -> (Vec<usize>, usize) {
+    let (order, levels) = visual_order(text, rtl);
+    if order.is_empty() {
+        return (order, 0);
+    }
     let typed = text[..caret].chars().count();
     let ch = typed.saturating_sub(1);
     let at = order.iter().position(|&i| i == ch).unwrap_or(0);
@@ -137,12 +247,17 @@ fn caret_slot(text: &str, caret: usize, rtl: bool) -> (Vec<usize>, usize) {
 /// The parts of `text` left of the caret, each in one piece, for measuring where to draw it.
 fn left_of_caret(text: &str, caret: usize, rtl: bool) -> Vec<Range<usize>> {
     let (order, slot) = caret_slot(text, caret, rtl);
+    pieces(text, &order[..slot])
+}
+
+/// The characters numbered in `order`, as ranges of bytes, neighbours joined.
+fn pieces(text: &str, order: &[usize]) -> Vec<Range<usize>> {
     let chars: Vec<Range<usize>> = text
         .char_indices()
         .map(|(i, c)| i..i + c.len_utf8())
         .collect();
     let mut parts: Vec<Range<usize>> = Vec::new();
-    for &i in &order[..slot] {
+    for &i in order {
         let next = chars[i].clone();
         match parts.last_mut() {
             Some(part) if part.end == next.start => part.end = next.end,
@@ -151,6 +266,23 @@ fn left_of_caret(text: &str, caret: usize, rtl: bool) -> Vec<Range<usize>> {
         }
     }
     parts
+}
+
+/// The stretches of the screen that `selected` covers, counted in characters from the left. In
+/// mixed text one selection can show as several.
+fn selected_slots(text: &str, selected: &Range<usize>, rtl: bool) -> Vec<Range<usize>> {
+    let starts: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+    let mut slots: Vec<Range<usize>> = Vec::new();
+    for (slot, &ch) in visual_order(text, rtl).0.iter().enumerate() {
+        if !selected.contains(&starts[ch]) {
+            continue;
+        }
+        match slots.last_mut() {
+            Some(last) if last.end == slot => last.end += 1,
+            _ => slots.push(slot..slot + 1),
+        }
+    }
+    slots
 }
 
 /// Where the left or the right arrow takes the caret: the nearest place on that side of the screen.
@@ -189,10 +321,10 @@ impl EntityInputHandler for Field {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        let end = self.utf16(self.caret);
+        let selected = self.selection().unwrap_or(self.caret..self.caret);
         Some(UTF16Selection {
-            range: end..end,
-            reversed: false,
+            range: self.utf16(selected.start)..self.utf16(selected.end),
+            reversed: self.anchor.is_some_and(|a| a > self.caret),
         })
     }
 
@@ -263,28 +395,52 @@ impl Render for Field {
         // Drawn over the text, measured with the font the text itself gets.
         let caret = focused.then(|| {
             let (text, at, rtl) = (self.text.clone(), self.caret, !self.latin);
+            let selected = self.selection();
             canvas(
                 |_, _, _| (),
                 move |bounds, _, window, _| {
                     let style = window.text_style();
                     let font_size = style.font_size.to_pixels(window.rem_size());
-                    let mut x = px(0.);
-                    for part in left_of_caret(&text, at, rtl) {
-                        let part: SharedString = text[part].to_owned().into();
-                        let run = TextRun {
-                            len: part.len(),
-                            font: style.font(),
-                            color: th::ink(),
-                            background_color: None,
-                            underline: None,
-                            strikethrough: None,
-                        };
-                        x += window
-                            .text_system()
-                            .shape_line(part, font_size, &[run], None)
-                            .width;
-                    }
+                    let width = |parts: Vec<Range<usize>>| {
+                        let mut x = px(0.);
+                        for part in parts {
+                            let part: SharedString = text[part].to_owned().into();
+                            let run = TextRun {
+                                len: part.len(),
+                                font: style.font(),
+                                color: th::ink(),
+                                background_color: None,
+                                underline: None,
+                                strikethrough: None,
+                            };
+                            x += window
+                                .text_system()
+                                .shape_line(part, font_size, &[run], None)
+                                .width;
+                        }
+                        x
+                    };
+                    let x = width(left_of_caret(&text, at, rtl));
+                    let marks: Vec<(Pixels, Pixels)> =
+                        selected.as_ref().map_or_else(Vec::new, |selected| {
+                            let order = visual_order(&text, rtl).0;
+                            selected_slots(&text, selected, rtl)
+                                .into_iter()
+                                .map(|s| {
+                                    let from = width(pieces(&text, &order[..s.start]));
+                                    (from, width(pieces(&text, &order[..s.end])))
+                                })
+                                .collect()
+                        });
                     let top = (bounds.size.height - px(CARET_H)) / 2.;
+                    // Laid over the letters, so light enough to read them through.
+                    let mut mark = th::signal();
+                    mark.a = 0.25;
+                    for (from, to) in marks {
+                        let area = size(to - from, px(CARET_H));
+                        let origin = bounds.origin + point(from, top);
+                        window.paint_quad(fill(Bounds::new(origin, area), mark));
+                    }
                     window.paint_quad(fill(
                         Bounds::new(bounds.origin + point(x, top), size(px(1.), px(CARET_H))),
                         th::ink(),
@@ -630,6 +786,94 @@ impl Render for AccountPicker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kit::keys::press;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    /// A focused Hebrew box with `text` typed into it, one character at a time.
+    fn typed<'a>(
+        text: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Field>, &'a mut VisualTestContext) {
+        let (field, cx) = cx.add_window_view(|window, cx| {
+            let field = Field::new(false, cx);
+            window.focus(&field.focus, cx);
+            field
+        });
+        cx.run_until_parked();
+        for c in text.chars() {
+            field.update(cx, |f, cx| f.put(&c.to_string(), false, cx));
+        }
+        (field, cx)
+    }
+
+    fn text(field: &Entity<Field>, cx: &mut VisualTestContext) -> String {
+        field.read_with(cx, |f, _| f.text.clone())
+    }
+
+    fn clipboard(cx: &mut VisualTestContext) -> Option<String> {
+        cx.read_from_clipboard().and_then(|c| c.text())
+    }
+
+    #[gpui::test]
+    fn all_of_a_mixed_value_is_copied_cut_and_brought_back(cx: &mut TestAppContext) {
+        let value = "חשבון 12 לשנת 2026";
+        let (field, cx) = typed(value, cx);
+        press(cx, "ctrl-a ctrl-c");
+        assert_eq!(clipboard(cx).as_deref(), Some(value));
+        assert_eq!(text(&field, cx), value);
+        press(cx, "ctrl-x");
+        assert_eq!(text(&field, cx), "");
+        press(cx, "ctrl-z");
+        assert_eq!(text(&field, cx), value);
+        // The whole run of typing is one step.
+        press(cx, "ctrl-z ctrl-z");
+        assert_eq!(text(&field, cx), "");
+    }
+
+    #[gpui::test]
+    fn shift_selects_part_of_a_number_inside_hebrew(cx: &mut TestAppContext) {
+        let (field, cx) = typed("חשבון 12", cx);
+        press(cx, "shift-left ctrl-c");
+        assert_eq!(clipboard(cx).as_deref(), Some("2"));
+        press(cx, "ctrl-x");
+        assert_eq!(text(&field, cx), "חשבון 1");
+        press(cx, "ctrl-v");
+        assert_eq!(text(&field, cx), "חשבון 12");
+        press(cx, "ctrl-z ctrl-z");
+        assert_eq!(text(&field, cx), "חשבון 12");
+        press(cx, "shift-home backspace");
+        assert_eq!(text(&field, cx), "");
+        press(cx, "ctrl-z");
+        assert_eq!(text(&field, cx), "חשבון 12");
+    }
+
+    #[gpui::test]
+    fn typing_replaces_the_selection_and_an_arrow_drops_it(cx: &mut TestAppContext) {
+        let (field, cx) = typed("שלום", cx);
+        press(cx, "ctrl-a");
+        field.update(cx, |f, cx| f.put("7", false, cx));
+        assert_eq!(text(&field, cx), "7");
+        press(cx, "ctrl-z");
+        assert_eq!(text(&field, cx), "שלום");
+        // Right goes to the right edge of the selection, which in Hebrew is the start.
+        press(cx, "ctrl-a right");
+        field.read_with(cx, |f, _| assert_eq!((f.caret, f.selection()), (0, None)));
+        // With nothing selected, copy and cut leave the clipboard and the text alone.
+        cx.write_to_clipboard(ClipboardItem::new_string("9".to_owned()));
+        press(cx, "ctrl-c ctrl-x");
+        assert_eq!(clipboard(cx).as_deref(), Some("9"));
+        assert_eq!(text(&field, cx), "שלום");
+    }
+
+    #[test]
+    fn a_selection_over_hebrew_and_digits_can_show_in_two_pieces() {
+        let text = "חשבון 12";
+        // All of it is one stretch.
+        assert_eq!(selected_slots(text, &(0..text.len()), true), vec![0..8; 1]);
+        // The space and the first digit: apart on the screen, the second digit between them.
+        let from = text.find(' ').unwrap();
+        assert_eq!(selected_slots(text, &(from..from + 2), true), [0..1, 2..3]);
+    }
 
     #[test]
     fn accounts_are_found_by_code_and_by_hebrew_words() {
