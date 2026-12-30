@@ -338,7 +338,7 @@ impl Render for Field {
                 .text_color(th::subtle())
                 .child(line);
         }
-        base.track_focus(&self.focus)
+        kit::revealable(base.track_focus(&self.focus))
             .bg(th::surface())
             .border_color(th::line_strong())
             .cursor_text()

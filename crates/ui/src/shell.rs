@@ -586,8 +586,8 @@ impl Shell {
             .relative()
             .size_full()
             .track_focus(&self.focus)
-            .on_action(|_: &kit::FocusNext, window, cx| window.focus_next(cx))
-            .on_action(|_: &kit::FocusPrev, window, cx| window.focus_prev(cx))
+            .on_action(|_: &kit::FocusNext, window, cx| kit::step_focus(true, window, cx))
+            .on_action(|_: &kit::FocusPrev, window, cx| kit::step_focus(false, window, cx))
             .on_action(
                 cx.listener(|this, _: &kit::ShowLauncher, _, cx| this.go(Target::Launcher, cx)),
             )
@@ -873,5 +873,32 @@ mod tests {
             let page = &shell.read(cx).page_focus;
             assert!(page.contains_focused(window, cx) && !page.is_focused(window));
         });
+    }
+
+    #[gpui::test]
+    fn tab_scrolls_the_focused_control_into_the_window(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+        let source = crate::demo::create(dir.path(), today).unwrap();
+        cx.update(kit::bind_keys);
+        let (_, cx) =
+            cx.add_window_view(|window, cx| Shell::new(source, "settings", "", window, cx));
+        cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(500.)));
+        cx.run_until_parked();
+        let mut seen = 0;
+        for key in ["tab"; 40].into_iter().chain(["shift-tab"; 40]) {
+            press(cx, key);
+            cx.run_until_parked();
+            let Some(at) = kit::keys::focused_bounds(cx) else {
+                continue;
+            };
+            let height = cx.update(|window, _| window.viewport_size().height);
+            assert!(
+                at.top() >= gpui::px(0.) && at.bottom() <= height,
+                "{key}: {at:?}"
+            );
+            seen += 1;
+        }
+        assert!(seen > 40);
     }
 }

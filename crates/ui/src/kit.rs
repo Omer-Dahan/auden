@@ -106,6 +106,8 @@ pub fn busy_dot(id: impl Into<ElementId>, color: Hsla) -> AnimationElement<Div> 
 // click, so any `on_click` control works from the keyboard once it is tabbable.
 
 actions!(auden, [FocusNext, FocusPrev, DialogCancel]);
+// Sent to the control Tab has just reached; it bubbles out through the areas that scroll it.
+actions!(auden, [RevealFocus]);
 // Where an empty state sends the user; `Shell` follows these.
 actions!(auden, [ShowLauncher, NewDocument]);
 
@@ -147,8 +149,75 @@ pub fn ring_border<E: Styled>(el: E) -> E {
 
 /// Make a clickable element a tab stop that shows the focus ring. Needs an `id` (its focus
 /// handle lives in the element's state) and a border.
-pub fn tabbable<E: InteractiveElement>(el: E) -> E {
-    el.tab_index(0).focus_visible(ring)
+pub fn tabbable<E: InteractiveElement + ParentElement>(el: E) -> E {
+    revealable(el.tab_index(0).focus_visible(ring))
+}
+
+thread_local! {
+    /// Where the control that answered the last `RevealFocus` is.
+    static REVEAL: Cell<Option<Bounds<Pixels>>> = const { Cell::new(None) };
+}
+
+/// Let a focusable element be scrolled into view; `tabbable` controls already can.
+pub fn revealable<E: InteractiveElement + ParentElement>(el: E) -> E {
+    let at = Rc::new(Cell::new(Bounds::default()));
+    let seen = at.clone();
+    el.child(
+        gpui::canvas(move |bounds, _, _| seen.set(bounds), |_, _, _, _| {})
+            .absolute()
+            .inset_0(),
+    )
+    .on_action(move |_: &RevealFocus, _, cx| {
+        REVEAL.set(Some(at.get()));
+        cx.propagate();
+    })
+}
+
+/// Tab (`forward`) or Shift+Tab: move the focus on and scroll it into view. Only the keyboard
+/// comes through here, so the wheel is never fought.
+pub fn step_focus(forward: bool, window: &mut Window, cx: &mut App) {
+    if forward {
+        window.focus_next(cx);
+    } else {
+        window.focus_prev(cx);
+    }
+    reveal_focus(window, cx);
+}
+
+fn reveal_focus(window: &mut Window, cx: &mut App) {
+    REVEAL.set(None);
+    window.dispatch_action(Box::new(RevealFocus), cx);
+}
+
+/// Room kept above and below a revealed control; a table's pinned heading covers that much.
+const REVEAL_MARGIN: f32 = th::TABLE_HEAD_H + th::S_8;
+
+/// Scroll `scroll` just far enough to show the control that asked. Its top wins when it is
+/// taller than the view.
+fn reveal_in(scroll: &gpui::ScrollHandle, window: &mut Window) {
+    // A test that is only asking where the control is.
+    #[cfg(test)]
+    if keys::PROBING.get() {
+        return;
+    }
+    let Some(mut at) = REVEAL.get() else {
+        return;
+    };
+    let view = scroll.bounds();
+    let margin = px(REVEAL_MARGIN);
+    let below = at.bottom() + margin - view.bottom();
+    let above = at.top() - margin - view.top();
+    let by = below.max(px(0.)).min(above);
+    let mut offset = scroll.offset();
+    let to = (offset.y - by).max(-scroll.max_offset().y).min(px(0.));
+    if to != offset.y {
+        // An area around this one sees the control where it ends up.
+        at.origin.y += to - offset.y;
+        REVEAL.set(Some(at));
+        offset.y = to;
+        scroll.set_offset(offset);
+        window.refresh();
+    }
 }
 
 thread_local! {
@@ -508,6 +577,10 @@ fn scroll_area(id: &'static str) -> Stateful<Div> {
         .size_full()
         .overflow_y_scroll()
         .track_scroll(&scroll)
+        .on_action(move |_: &RevealFocus, window, cx| {
+            reveal_in(&scroll, window);
+            cx.propagate();
+        })
         .px(px(th::S_24))
 }
 
@@ -1750,6 +1823,7 @@ pub fn form_dialog(
                 break;
             }
         }
+        reveal_focus(window, cx);
     };
     let step_back = step.clone();
     let card = form_card(title, buttons, failed, rows)
@@ -1842,7 +1916,20 @@ pub fn form_card(
 /// nothing. `press` sends both halves.
 #[cfg(test)]
 pub mod keys {
-    use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, VisualTestContext};
+    use gpui::{Bounds, KeyDownEvent, KeyUpEvent, Keystroke, Pixels, VisualTestContext};
+
+    thread_local! {
+        pub(super) static PROBING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Where the focused control is now, if it is one that can be scrolled to. Scrolls nothing.
+    pub fn focused_bounds(cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
+        PROBING.set(true);
+        cx.update(super::reveal_focus);
+        cx.run_until_parked();
+        PROBING.set(false);
+        super::REVEAL.get()
+    }
 
     /// Whole presses of the space-separated `keys` ("tab shift-tab enter space escape down"), each
     /// one sent to whatever has the focus after the one before it.
