@@ -2,7 +2,7 @@
 # Renders the UI on a virtual X server and saves it as a PNG.
 #   crates/ui/tools/screenshot.sh [out.png] [light|dark] [page]
 # The page is launcher (all businesses) or a page id of the open book's workspace (home,
-# customers, documents, receipts, expenses, sales, reports, settings).
+# customers, documents, receipts, expenses, sales, reports, settings, import).
 # AUDEN_DEMO=1 fills it with sample data; AUDEN_DB and AUDEN_BOOK show real files.
 # AUDEN_SIZE=<w>x<h> sizes screen and window; AUDEN_DIALOG=add|invalid opens the add dialog,
 # detail the first customer card or, on documents, the newest tax invoice.
@@ -15,6 +15,7 @@
 # On sales month|customer|item picks the view, with the same -export suffix.
 # On settings changed|saved types a new VAT rate (and saves it), invalid saves refused values and
 # month opens the fiscal month list.
+# On import table|folder reads the demo's sample file or export folder.
 # The theme also comes from AUDEN_THEME; the direction from AUDEN_DIR=rtl|ltr.
 # Without system dev packages the sysroot in GPUI_SYSROOT is used, by default
 # ~/.cache/gpui-sysroot (docs/gpui-feasibility.md).

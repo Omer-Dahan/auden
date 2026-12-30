@@ -15,6 +15,7 @@
 //! On settings `changed|saved` types a new VAT rate (and saves it), `invalid` saves refused
 //! values and `month` opens the fiscal month list; `home-changed|home-saved` edits the home screen
 //! layout (and saves it) and `home-off` saves it with everything turned off.
+//! On import `table|folder` reads the demo's sample file or export folder.
 
 mod brand;
 mod businesses;
@@ -27,6 +28,7 @@ mod expenses;
 mod field;
 mod home;
 mod home_settings;
+mod import;
 mod kit;
 mod launcher;
 mod menubar;

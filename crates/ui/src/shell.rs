@@ -7,6 +7,7 @@ use crate::dashboard;
 use crate::documents::Documents;
 use crate::expenses::Expenses;
 use crate::home;
+use crate::import::Import;
 use crate::kit::{self, t};
 use crate::launcher::{self, Launcher};
 use crate::menubar::{Menubar, Target};
@@ -33,10 +34,11 @@ enum Page {
     Reports,
     Sales,
     Settings,
+    Import,
 }
 
 impl Page {
-    const ALL: [Page; 9] = [
+    const ALL: [Page; 10] = [
         Page::Home,
         Page::Customers,
         Page::Documents,
@@ -46,6 +48,7 @@ impl Page {
         Page::Sales,
         Page::Reports,
         Page::Settings,
+        Page::Import,
     ];
 
     fn name(self) -> &'static str {
@@ -59,6 +62,7 @@ impl Page {
             Page::Reports => "דוחות",
             Page::Sales => "דוחות מכירות",
             Page::Settings => "הגדרות",
+            Page::Import => "יבוא נתונים",
         }
     }
 
@@ -74,6 +78,7 @@ impl Page {
             Page::Reports => "מאזן בוחן, רווח והפסד, מע\"מ וגיול חובות".to_owned(),
             Page::Sales => "מכירות לפי חודש, לקוח ופריט".to_owned(),
             Page::Settings => "מע\"מ, שנת מס, פרטים להדפסה ומסך הבית".to_owned(),
+            Page::Import => "העברת נתונים מתוכנה אחרת".to_owned(),
         }
     }
 
@@ -86,6 +91,7 @@ impl Page {
             Page::Receipts => Some(2),
             Page::Reports => Some(3),
             Page::Settings => Some(4),
+            Page::Import => Some(5),
         }
     }
 
@@ -101,6 +107,7 @@ impl Page {
             Page::Reports => "reports",
             Page::Sales => "sales",
             Page::Settings => "settings",
+            Page::Import => "import",
         }
     }
 }
@@ -120,6 +127,7 @@ pub struct Shell {
     reports: Entity<Reports>,
     sales: Entity<SalesReports>,
     settings: Entity<Settings>,
+    import: Entity<Import>,
     menubar: Entity<Menubar>,
     focus: FocusHandle,
 }
@@ -157,6 +165,8 @@ impl Shell {
         cx.observe(&sales, |_, _, cx| cx.notify()).detach();
         let settings = cx.new(|cx| Settings::new(source.db.clone(), source.book.clone(), cx));
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
+        let import = cx.new(|_| Import::new(source.db.clone()));
+        cx.observe(&import, |_, _, cx| cx.notify()).detach();
         let menubar = cx.new(Menubar::new);
         cx.observe(&menubar, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&menubar, window, |this, _, &target, window, cx| {
@@ -249,6 +259,9 @@ impl Shell {
         if !in_launcher && page == Page::Settings {
             settings.update(cx, |view, cx| view.script(dialog, cx));
         }
+        if !in_launcher && page == Page::Import {
+            import.update(cx, |view, cx| view.script(dialog, cx));
+        }
         let dashboard = load_dashboard(&source);
         Shell {
             in_launcher,
@@ -264,6 +277,7 @@ impl Shell {
             reports,
             sales,
             settings,
+            import,
             menubar,
             focus,
         }
@@ -283,6 +297,8 @@ impl Shell {
             Page::Reports => self.reports.update(cx, |view, cx| view.visit(cx)),
             Page::Sales => self.sales.update(cx, |view, cx| view.visit(cx)),
             Page::Settings => self.settings.update(cx, |view, cx| view.visit(cx)),
+            // A source that was already read stays while the user looks elsewhere.
+            Page::Import => {}
         }
         cx.notify();
     }
@@ -316,6 +332,7 @@ impl Shell {
                 self.sales.update(cx, |view, cx| view.script(view_slug, cx));
             }
             Target::Settings => self.show(Page::Settings, cx),
+            Target::Import => self.show(Page::Import, cx),
         }
     }
 
@@ -542,6 +559,13 @@ impl Render for Shell {
             Page::Settings => {
                 let (buttons, body) = self
                     .settings
+                    .update(cx, |view, cx| (view.actions(cx), view.body(cx)));
+                actions = buttons;
+                body
+            }
+            Page::Import => {
+                let (buttons, body) = self
+                    .import
                     .update(cx, |view, cx| (view.actions(cx), view.body(cx)));
                 actions = buttons;
                 body

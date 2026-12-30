@@ -10,6 +10,7 @@ gpui_platform.workspace = true
 chrono.workspace = true
 image = { version = "0.25", default-features = false, features = ["png"] }
 auden-core = { path = "../core" }
+auden-import = { path = "../import" }
 auden-store = { path = "../store" }
 tempfile.workspace = true
 

@@ -30,6 +30,7 @@ pub enum Target {
     /// The sales page on this view.
     Sales(&'static str),
     Settings,
+    Import,
 }
 
 impl EventEmitter<Target> for Menubar {}
@@ -223,6 +224,7 @@ fn target(category: &str, command: &str) -> Option<Target> {
         ("דוחות", "דוח מע\"מ") => Target::Report("vat"),
         ("דוחות", "מאזן בוחן") => Target::Report("trial-balance"),
         ("הגדרות", "פרטי עסק") => Target::Settings,
+        ("תחזוקה", "יבוא נתונים מתוכנה זרה") => Target::Import,
         _ => return None,
     })
 }

@@ -13,6 +13,7 @@ use auden_store::{BookSettings, BusinessDb, ExpenseAccounts, PaymentAccounts};
 use chrono::{Days, NaiveDate};
 
 use crate::home::Source;
+use crate::import::{SAMPLE_FOLDER, SAMPLE_TABLE};
 
 const NUMBER: &str = "513456780";
 const RECEIVABLE: u32 = 1100;
@@ -225,9 +226,95 @@ pub fn create(dir: &Path, today: NaiveDate) -> Result<Source, Box<dyn Error>> {
             lines,
         })?;
     }
+    sample_sources(dir)?;
     Ok(Source {
         db,
         book: Some(NUMBER.to_owned()),
         data_dir: None,
     })
+}
+
+/// What the import screen is photographed with: a table of cards and a small uniform export.
+fn sample_sources(dir: &Path) -> std::io::Result<()> {
+    std::fs::write(
+        dir.join(SAMPLE_TABLE),
+        "\u{FEFF}מספר כרטיס,שם,עיר,טלפון,דוא\"ל,ימי אשראי\r\n\
+         101,משתלת הגליל,כרמיאל,04-5550111,office@galil.example,30\r\n\
+         102,סטודיו רימון,ירושלים,02-5550123,,45\r\n\
+         103,מאפיית השחר,נתניה,09-5550190,shahar@bakery.example,30\r\n\
+         104,דפוס אופק,פתח תקווה,03-5550164,,60\r\n\
+         105,מוסך הכרמל,חיפה,04-5550172,,30\r\n\
+         106,ספריית דעת,רחובות,08-5550135,,30\r\n",
+    )?;
+    let folder = dir.join(SAMPLE_FOLDER);
+    std::fs::create_dir(&folder)?;
+    let (ini, data) = uniform_sample();
+    std::fs::write(folder.join("INI.TXT"), ini)?;
+    std::fs::write(folder.join("BKMVDATA.TXT"), data)
+}
+
+/// A fixed width record with each value at its 1 based position.
+fn record(length: usize, code: &str, fields: &[(usize, &str)]) -> Vec<char> {
+    let mut chars = vec![' '; length];
+    for &(start, value) in [(1, code)].iter().chain(fields) {
+        for (offset, c) in value.chars().enumerate() {
+            chars[start - 1 + offset] = c;
+        }
+    }
+    chars
+}
+
+/// `INI.TXT` and `BKMVDATA.TXT` of a business with three accounts and no movements.
+fn uniform_sample() -> (String, String) {
+    const PRIMARY: &str = "000000000012345";
+    const SYSTEM: &str = "&OF1.31&";
+    let zero = "+00000000000000";
+    let account = |key: &str, name: &str| {
+        let sums = [(278, zero), (293, zero), (308, zero)];
+        let fields = [(23, key), (38, name)];
+        record(376, "B110", &[&fields[..], &sums[..]].concat())
+    };
+    let mut body = vec![
+        record(95, "A100", &[(23, PRIMARY), (38, SYSTEM)]),
+        account("1100", "לקוחות"),
+        account("2400", "מע\"מ עסקאות"),
+        account("8000", "הכנסות ממכירות"),
+    ];
+    let total = format!("{:015}", body.len() + 1);
+    body.push(record(
+        110,
+        "Z900",
+        &[(23, PRIMARY), (38, SYSTEM), (46, &total)],
+    ));
+    let mut ini = vec![record(
+        466,
+        "A000",
+        &[
+            (10, &total),
+            (25, NUMBER),
+            (34, PRIMARY),
+            (49, SYSTEM),
+            (215, "נגרות אלון"),
+            (363, "2026"),
+        ],
+    )];
+    for code in ["C100", "D110", "D120", "B100", "B110", "M100"] {
+        let count = body
+            .iter()
+            .filter(|line| line.iter().collect::<String>().starts_with(code))
+            .count();
+        ini.push(record(19, code, &[(5, &format!("{count:015}"))]));
+    }
+    // Every data record carries its line number and the dealer number.
+    for (index, line) in body.iter_mut().enumerate() {
+        line.splice(4..13, format!("{:09}", index + 1).chars());
+        line.splice(13..22, NUMBER.chars());
+    }
+    let text = |lines: Vec<Vec<char>>| {
+        lines
+            .into_iter()
+            .map(|line| line.into_iter().collect::<String>() + "\r\n")
+            .collect()
+    };
+    (text(ini), text(body))
 }

@@ -584,6 +584,7 @@ name = "auden-ui"
 version = "0.1.0"
 dependencies = [
  "auden-core",
+ "auden-import",
  "auden-store",
  "chrono",
  "embed-resource",
