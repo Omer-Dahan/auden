@@ -6,6 +6,7 @@ use crate::customers::Customers;
 use crate::dashboard;
 use crate::documents::Documents;
 use crate::expenses::Expenses;
+use crate::gallery::Gallery;
 use crate::home;
 use crate::import::Import;
 use crate::kit::{self, t};
@@ -129,6 +130,8 @@ pub struct Shell {
     settings: Entity<Settings>,
     import: Entity<Import>,
     menubar: Entity<Menubar>,
+    /// `AUDEN_PAGE=kit`: the components gallery, which no command of the app leads to.
+    gallery: Option<Entity<Gallery>>,
     focus: FocusHandle,
 }
 
@@ -143,6 +146,7 @@ impl Shell {
     ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let gallery = (page == "kit").then(|| cx.new(Gallery::new));
         let page = Page::ALL.into_iter().find(|p| p.id() == page);
         let in_launcher = page.is_none() || source.book.is_none();
         let page = page.unwrap_or(Page::Home);
@@ -281,6 +285,7 @@ impl Shell {
             settings,
             import,
             menubar,
+            gallery,
             focus,
         }
     }
@@ -494,6 +499,9 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(gallery) = &self.gallery {
+            return self.root().child(Self::content().child(gallery.clone()));
+        }
         if self.in_launcher {
             return self.launcher_screen(cx);
         }

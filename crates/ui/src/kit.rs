@@ -9,9 +9,8 @@ use crate::theme::{self as th, is_rtl};
 use gpui::{
     Anchor, Animation, AnimationElement, AnimationExt, AnyElement, App, Bounds, BoxShadow, Div,
     Element, ElementId, FocusHandle, FontWeight, GlobalElementId, Hsla, InspectorElementId,
-    KeyBinding, LayoutId, MouseButton, Pixels, SharedString, Stateful, StyleRefinement, Svg,
-    Window, actions, anchored, deferred, div, ease_out_quint, point, prelude::*, pulsating_between,
-    px, svg,
+    KeyBinding, LayoutId, MouseButton, Pixels, SharedString, Stateful, Svg, Window, actions,
+    anchored, deferred, div, ease_out_quint, point, prelude::*, pulsating_between, px, svg,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -86,14 +85,14 @@ fn halo(color: Hsla, spread: f32, inset: bool) -> BoxShadow {
 /// The keyboard focus ring (only for keyboard focus: `focus_visible`): the control's 1 px border
 /// turns accent plus a 1 px inset line inside it, so a 2 px accent ring that also works on
 /// transparent controls. The control needs a border (`ring_border` for borderless ones).
-pub fn ring(s: StyleRefinement) -> StyleRefinement {
+pub fn ring<S: Styled>(s: S) -> S {
     s.border_color(th::signal())
         .shadow(vec![halo(th::signal(), 1., true)])
 }
 
 /// Ring for boxed buttons: a 2 px ink outline, 2 px away from the button.
 /// (An outer halo only works under an opaque fill: under a transparent one it shows as a fill.)
-pub fn ring_on_fill(s: StyleRefinement) -> StyleRefinement {
+pub fn ring_on_fill<S: Styled>(s: S) -> S {
     s.shadow(vec![
         halo(th::ink(), 4., false),
         halo(th::ground(), 2., false),
@@ -114,6 +113,31 @@ pub fn tabbable<E: InteractiveElement>(el: E) -> E {
 thread_local! {
     /// Scroll handle of each page, kept across renders.
     static PAGE_SCROLL: RefCell<std::collections::HashMap<&'static str, gpui::ScrollHandle>> = Default::default();
+}
+
+// ---------------------------------------------------------------- states
+//
+// The looks of hover, press and selection are functions of the element, so a live control passes
+// them to `.hover` / `.active` and the gallery applies the very same ones with the state forced.
+
+/// A card-like row under the pointer.
+pub fn hover_row<S: Styled>(s: S) -> S {
+    s.bg(th::surface_hover())
+}
+
+/// The picked row of a table.
+pub fn selected_row<S: Styled>(s: S) -> S {
+    s.bg(th::wash_strong())
+}
+
+/// A tab under the pointer.
+pub fn hover_tab<S: Styled>(s: S) -> S {
+    s.bg(th::wash())
+}
+
+/// A menu item or the "…" button under the pointer.
+pub fn hover_item<S: Styled>(s: S) -> S {
+    s.bg(th::wash_strong())
 }
 
 // ---------------------------------------------------------------- icons
@@ -546,7 +570,7 @@ impl Setting {
             .child(icon(Icon::Chevron, 16., th::muted()));
         tabbable(self.card(value).id(id))
             .cursor_pointer()
-            .hover(|s| s.bg(th::surface_hover()))
+            .hover(hover_row)
             .on_click(move |_, _, cx| open(cx))
     }
 }
@@ -595,29 +619,13 @@ fn frame_button(id: impl Into<ElementId>, label: SharedString) -> Stateful<Div> 
 
 pub fn button(id: impl Into<ElementId>, label: SharedString, variant: Variant) -> Stateful<Div> {
     let base = frame_button(id, label).cursor_pointer();
-    // Held down, a boxed button sinks by a pixel.
-    let sink = |s: StyleRefinement| s.relative().top(px(1.)).shadow(th::pressed());
-    let fill = |b: Stateful<Div>, bg: Hsla, over: Option<Hsla>, fg: Hsla| {
-        b.focus_visible(ring_on_fill)
-            .bg(bg)
-            .text_color(fg)
-            .font_weight(FontWeight::BOLD)
-            .active(sink)
-            .map(move |b| match over {
-                Some(over) => b.hover(move |s| s.bg(over)),
-                None => b,
-            })
+    let fill = |b: Stateful<Div>, bg: Hsla, fg: Hsla| {
+        b.bg(bg).text_color(fg).font_weight(FontWeight::BOLD)
     };
-    match variant {
-        Variant::Primary => fill(base, th::signal(), None, th::on_signal())
-            .shadow(th::glow(false))
-            .hover(|s| s.bg(th::signal_hover()).shadow(th::glow(true))),
-        Variant::Danger => {
-            let over = th::step(th::danger(), 0.05);
-            fill(base, th::danger(), Some(over), th::on_danger())
-        }
+    let base = match variant {
+        Variant::Primary => fill(base, th::signal(), th::on_signal()).shadow(th::glow(false)),
+        Variant::Danger => fill(base, th::danger(), th::on_danger()),
         Variant::Standard | Variant::DangerQuiet => base
-            .focus_visible(ring_on_fill)
             .bg(th::surface())
             .border_color(th::line_strong())
             .shadow(th::lift())
@@ -626,18 +634,70 @@ pub fn button(id: impl Into<ElementId>, label: SharedString, variant: Variant) -
                 th::ink()
             } else {
                 th::danger()
-            })
-            .hover(|s| s.bg(th::surface_hover()).border_color(th::signal()))
-            .active(sink),
-        Variant::Subtle | Variant::SubtleDanger => base
-            .px(px(th::S_8))
-            .text_color(if variant == Variant::Subtle {
-                th::signal()
-            } else {
-                th::danger()
-            })
-            .hover(|s| s.bg(th::wash()))
-            .active(|s| s.bg(th::wash_strong())),
+            }),
+        Variant::Subtle | Variant::SubtleDanger => {
+            base.px(px(th::S_8))
+                .text_color(if variant == Variant::Subtle {
+                    th::signal()
+                } else {
+                    th::danger()
+                })
+        }
+    };
+    base.focus_visible(move |s| button_focus(variant, s))
+        .hover(move |s| button_hover(variant, s))
+        .active(move |s| button_press(variant, s))
+}
+
+fn button_hover<S: Styled>(variant: Variant, s: S) -> S {
+    match variant {
+        Variant::Primary => s.bg(th::signal_hover()).shadow(th::glow(true)),
+        Variant::Danger => s.bg(th::step(th::danger(), 0.05)),
+        Variant::Standard | Variant::DangerQuiet => {
+            s.bg(th::surface_hover()).border_color(th::signal())
+        }
+        Variant::Subtle | Variant::SubtleDanger => s.bg(th::wash()),
+    }
+}
+
+fn button_press<S: Styled>(variant: Variant, s: S) -> S {
+    match variant {
+        Variant::Subtle | Variant::SubtleDanger => s.bg(th::wash_strong()),
+        // Held down, a boxed button sinks by a pixel.
+        _ => s.relative().top(px(1.)).shadow(th::pressed()),
+    }
+}
+
+fn button_focus<S: Styled>(variant: Variant, s: S) -> S {
+    match variant {
+        Variant::Subtle | Variant::SubtleDanger => ring(s),
+        _ => ring_on_fill(s),
+    }
+}
+
+/// A state a button is drawn in without the pointer or the keyboard putting it there.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Rest,
+    Hover,
+    Focus,
+    Pressed,
+}
+
+/// `button` held in `state`, for the gallery.
+pub fn button_in(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    variant: Variant,
+    state: State,
+) -> Stateful<Div> {
+    let b = button(id, label, variant);
+    match state {
+        State::Rest => b,
+        State::Hover => button_hover(variant, b),
+        State::Focus => button_focus(variant, b),
+        // The pointer is still over a button that is held down.
+        State::Pressed => button_press(variant, button_hover(variant, b)),
     }
 }
 
@@ -702,29 +762,33 @@ pub fn tabs(
         .children(options.into_iter().enumerate().map(|(i, label)| {
             let active = i == selected;
             let f = on_select.clone();
-            tabbable(ring_border(div().id((id, i))))
-                .h(px(th::CTL_H))
-                .px(px(th::S_12))
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_between()
-                .rounded(px(th::R_CTL))
-                .text_size(px(th::FS_14))
-                .cursor_pointer()
-                .text_color(if active { th::ink() } else { th::muted() })
-                .when(active, |d| d.font_weight(FontWeight::BOLD))
-                .hover(|s| s.bg(th::wash()))
-                .on_click(move |_, w, cx| f(i, w, cx))
-                .child(div().pt(px(5.)).child(label))
-                .child(
-                    div()
-                        .w(px(20.))
-                        .h(px(3.))
-                        .rounded(px(2.))
-                        .when(active, |d| d.bg(th::signal())),
-                )
+            tab((id, i), label, active).on_click(move |_, w, cx| f(i, w, cx))
         }))
+}
+
+/// One tab of `tabs`.
+pub fn tab(id: impl Into<ElementId>, label: SharedString, active: bool) -> Stateful<Div> {
+    tabbable(ring_border(div().id(id)))
+        .h(px(th::CTL_H))
+        .px(px(th::S_12))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_between()
+        .rounded(px(th::R_CTL))
+        .text_size(px(th::FS_14))
+        .cursor_pointer()
+        .text_color(if active { th::ink() } else { th::muted() })
+        .when(active, |d| d.font_weight(FontWeight::BOLD))
+        .hover(hover_tab)
+        .child(div().pt(px(5.)).child(label))
+        .child(
+            div()
+                .w(px(20.))
+                .h(px(3.))
+                .rounded(px(2.))
+                .when(active, |d| d.bg(th::signal())),
+        )
 }
 
 // ---------------------------------------------------------------- menus
@@ -839,65 +903,13 @@ fn menu(
             set(&id3, to, w);
             MENU_SCROLL.with(|s| s.scroll_to_item(to));
         });
-    let any_checked = items.iter().any(|i| i.checked);
     let list = open.map(|hot| {
-        let rows = items.into_iter().enumerate().flat_map(|(i, item)| {
-            let pick = pick.clone();
-            let apart = (item.danger && i > 0).then(|| {
-                div()
-                    .h(px(1.))
-                    .my(px(th::S_4))
-                    .bg(th::line())
-                    .into_any_element()
-            });
-            let entry = row()
-                .id((id.clone(), i))
-                .items_center()
-                .gap(px(th::S_12))
-                .px(px(th::S_12))
-                .py(px(6.))
-                .min_h(px(34.))
-                .rounded(px(th::R_CTL))
-                .cursor_pointer()
-                .when(i == hot, |d| d.bg(th::wash_strong()))
-                .hover(|s| s.bg(th::wash_strong()))
-                .on_click(move |_, w, cx| {
-                    close_menu();
-                    w.refresh();
-                    pick(i, w, cx);
-                })
-                .when(any_checked, |d| {
-                    d.child(div().size(px(16.)).flex_none().when(item.checked, |d| {
-                        d.child(icon(Icon::Check, 16., th::signal()))
-                    }))
-                })
-                .child(
-                    col()
-                        .flex_1()
-                        .child(
-                            para(item.label)
-                                .whitespace_nowrap()
-                                .text_color(if item.danger { th::danger() } else { th::ink() }),
-                        )
-                        .children(item.sub.map(|s| small(s).whitespace_nowrap())),
-                );
-            apart.into_iter().chain([entry.into_any_element()])
+        let rows = menu_rows(&id, items, hot, move |i, w, cx| {
+            close_menu();
+            w.refresh();
+            pick(i, w, cx);
         });
-        let list = div()
-            .id("menu")
-            .occlude()
-            .min_w(px(180.))
-            .p(px(th::S_4))
-            .rounded(px(th::R_POP))
-            .bg(th::overlay())
-            .border_1()
-            .border_color(th::line_strong())
-            .shadow(th::float())
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .max_h(px(MENU_MAX_H))
-            .overflow_y_scroll()
+        let list = menu_box("menu")
             .track_scroll(&MENU_SCROLL.with(Clone::clone))
             .on_mouse_down_out(move |_, w, _| {
                 close_menu();
@@ -928,6 +940,75 @@ fn menu(
         )
     });
     div().relative().flex_none().child(trigger).children(list)
+}
+
+/// The floating box of an open menu.
+pub fn menu_box(id: impl Into<ElementId>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .occlude()
+        .min_w(px(180.))
+        .p(px(th::S_4))
+        .rounded(px(th::R_POP))
+        .bg(th::overlay())
+        .border_1()
+        .border_color(th::line_strong())
+        .shadow(th::float())
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .max_h(px(MENU_MAX_H))
+        .overflow_y_scroll()
+}
+
+/// The items of an open menu, `hot` highlighted; a destructive one stands apart under a rule.
+pub fn menu_rows(
+    id: &SharedString,
+    items: Vec<MenuItem>,
+    hot: usize,
+    pick: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> Vec<AnyElement> {
+    let pick = Rc::new(pick);
+    let any_checked = items.iter().any(|i| i.checked);
+    let rows = items.into_iter().enumerate().flat_map(|(i, item)| {
+        let pick = pick.clone();
+        let apart = (item.danger && i > 0).then(|| {
+            div()
+                .h(px(1.))
+                .my(px(th::S_4))
+                .bg(th::line())
+                .into_any_element()
+        });
+        let entry = row()
+            .id((id.clone(), i))
+            .items_center()
+            .gap(px(th::S_12))
+            .px(px(th::S_12))
+            .py(px(6.))
+            .min_h(px(34.))
+            .rounded(px(th::R_CTL))
+            .cursor_pointer()
+            .when(i == hot, hover_item)
+            .hover(hover_item)
+            .on_click(move |_, w, cx| pick(i, w, cx))
+            .when(any_checked, |d| {
+                d.child(div().size(px(16.)).flex_none().when(item.checked, |d| {
+                    d.child(icon(Icon::Check, 16., th::signal()))
+                }))
+            })
+            .child(
+                col()
+                    .flex_1()
+                    .child(
+                        para(item.label)
+                            .whitespace_nowrap()
+                            .text_color(if item.danger { th::danger() } else { th::ink() }),
+                    )
+                    .children(item.sub.map(|s| small(s).whitespace_nowrap())),
+            );
+        apart.into_iter().chain([entry.into_any_element()])
+    });
+    rows.collect()
 }
 
 /// Pick one of a few values: shows the current one, opens a menu of all.
@@ -976,7 +1057,7 @@ pub fn more(
         .justify_center()
         .rounded(px(th::R_CTL))
         .cursor_pointer()
-        .hover(|s| s.bg(th::wash_strong()))
+        .hover(hover_item)
         .child(icon(Icon::More, 18., th::ink()));
     menu(id, trigger, items, on_pick)
 }
@@ -1126,6 +1207,23 @@ pub fn empty(text: SharedString) -> Div {
 /// Table in its own card. `widths[i]` = flex weight of column i. Columns mirror in RTL; an empty
 /// last header is the actions column and hugs the end side. The row under the pointer is tinted.
 pub fn table(headers: Vec<SharedString>, widths: &[f32], rows: Vec<Vec<AnyElement>>) -> Div {
+    table_in(headers, widths, rows, &[])
+}
+
+/// How the gallery holds a row of `table_in`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RowState {
+    Hover,
+    Selected,
+}
+
+/// `table` with the rows named in `forced` (by index) held in a state.
+pub fn table_in(
+    headers: Vec<SharedString>,
+    widths: &[f32],
+    rows: Vec<Vec<AnyElement>>,
+    forced: &[(usize, RowState)],
+) -> Div {
     let actions = headers
         .last()
         .is_some_and(|h| h.is_empty())
@@ -1167,7 +1265,12 @@ pub fn table(headers: Vec<SharedString>, widths: &[f32], rows: Vec<Vec<AnyElemen
             .py(px(6.))
             .items_center()
             .when(n > 0, |d| d.border_t_1().border_color(th::line()))
-            .hover(|s| s.bg(th::surface_hover()))
+            .hover(hover_row)
+            .map(|d| match forced.iter().find(|(row, _)| *row == n) {
+                Some((_, RowState::Hover)) => hover_row(d),
+                Some((_, RowState::Selected)) => selected_row(d),
+                None => d,
+            })
             .children(cells.into_iter().enumerate().map(|(i, c)| {
                 // A long name ends in "…" inside its column; the actions are never cut.
                 if Some(i) == actions {
@@ -1280,32 +1383,38 @@ pub fn toasts(list: &[Toast]) -> Option<Div> {
     };
     Some(stack.children(list.iter().map(|toast| {
         let life = TOAST_LIFETIME.as_secs_f32() * 1000.;
-        row()
-            .max_w(px(420.))
-            .gap(px(th::S_12))
-            .items_center()
-            .px(px(th::S_16))
-            .py(px(th::S_12))
-            .rounded(px(th::R_POP))
-            .bg(th::overlay())
-            .border_1()
-            .border_color(th::line_strong())
-            .shadow(th::float())
-            .child(icon(tone_icon(toast.tone), 20., tone_color(toast.tone)))
-            .child(para(toast.text.clone()).min_w(px(0.)).text_color(th::ink()))
-            // One animation over the toast's whole life: 180 ms in (fade + rise), hold, 260 ms out.
-            .with_animation(
-                ("toast", toast.id),
-                Animation::new(TOAST_LIFETIME),
-                move |el, d| {
-                    let ms = d * life;
-                    let fade_in = (ms / 180.).min(1.);
-                    let a = fade_in.min(((life - ms) / 260.).max(0.));
-                    let rise = 1. - ease_out_quint()(fade_in);
-                    el.opacity(a).relative().top(px(10. * rise))
-                },
-            )
+        toast_box(toast).with_animation(
+            ("toast", toast.id),
+            Animation::new(TOAST_LIFETIME),
+            move |el, d| toast_at(el, d * life),
+        )
     })))
+}
+
+/// One toast, at rest.
+pub fn toast_box(toast: &Toast) -> Div {
+    row()
+        .max_w(px(420.))
+        .gap(px(th::S_12))
+        .items_center()
+        .px(px(th::S_16))
+        .py(px(th::S_12))
+        .rounded(px(th::R_POP))
+        .bg(th::overlay())
+        .border_1()
+        .border_color(th::line_strong())
+        .shadow(th::float())
+        .child(icon(tone_icon(toast.tone), 20., tone_color(toast.tone)))
+        .child(para(toast.text.clone()).min_w(px(0.)).text_color(th::ink()))
+}
+
+/// A toast `ms` into its life: 180 ms in (fade + rise), hold, 260 ms out.
+pub fn toast_at<E: Styled>(el: E, ms: f32) -> E {
+    let life = TOAST_LIFETIME.as_secs_f32() * 1000.;
+    let fade_in = (ms / 180.).min(1.);
+    let a = fade_in.min(((life - ms) / 260.).max(0.));
+    let rise = 1. - ease_out_quint()(fade_in);
+    el.opacity(a).relative().top(px(10. * rise))
 }
 
 pub type DialogAction = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -1365,64 +1474,73 @@ pub fn dialog(d: &Dialog, ok: &FocusHandle, cancel: &FocusHandle) -> Div {
         ))
         .child(enter(
             "dlg-card",
-            div()
-                .id("dialog")
-                .w(px(440.))
-                .rounded(px(th::R_POP))
-                .bg(th::overlay())
-                .border_1()
-                .border_color(th::line_strong())
-                .shadow(th::float())
-                .overflow_hidden()
-                .flex()
-                .flex_col()
-                .key_context("Dialog")
-                .on_action(move |_: &DialogConfirm, window, cx| confirm(window, cx))
-                .on_action(move |_: &DialogCancel, window, cx| close(window, cx))
-                .on_action(move |_: &FocusNext, window, cx| swap(window, cx))
-                .on_action(move |_: &FocusPrev, window, cx| swap2(window, cx))
-                .on_click(|_, _, cx| cx.stop_propagation())
-                .child(
-                    div()
-                        .p(px(th::S_24))
-                        .flex()
-                        .flex_col()
-                        .gap(px(th::S_12))
-                        .child(fill(
-                            div()
-                                .text_size(px(th::FS_20))
-                                .line_height(px(28.))
-                                .font_weight(FontWeight::BOLD)
-                                .child(d.title.clone()),
-                        ))
-                        .child(para(d.body.clone()).text_color(th::ink())),
-                )
-                // Buttons on their own strip, two equal halves, as in Windows' dialogs.
-                .child(
-                    row()
-                        .gap(px(th::S_8))
-                        .p(px(th::S_24))
-                        // The dialog's own rounding does not clip its children.
-                        .rounded_b(px(th::R_POP))
-                        .bg(th::ground())
-                        .border_t_1()
-                        .border_color(th::line())
-                        .child(
-                            button("dlg-ok", d.ok_label.clone(), ok_variant)
-                                .flex_1()
-                                .track_focus(ok)
-                                .on_click(move |_, window, cx| confirm2(window, cx)),
-                        )
-                        .child(
-                            button("dlg-cancel", t("ביטול"), Variant::Standard)
-                                .flex_1()
-                                .track_focus(cancel)
-                                .on_click(move |_, window, cx| close2(window, cx)),
-                        ),
-                ),
+            dialog_frame(
+                d.title.clone(),
+                d.body.clone(),
+                button("dlg-ok", d.ok_label.clone(), ok_variant)
+                    .track_focus(ok)
+                    .on_click(move |_, window, cx| confirm2(window, cx)),
+                button("dlg-cancel", t("ביטול"), Variant::Standard)
+                    .track_focus(cancel)
+                    .on_click(move |_, window, cx| close2(window, cx)),
+            )
+            .id("dialog")
+            .key_context("Dialog")
+            .on_action(move |_: &DialogConfirm, window, cx| confirm(window, cx))
+            .on_action(move |_: &DialogCancel, window, cx| close(window, cx))
+            .on_action(move |_: &FocusNext, window, cx| swap(window, cx))
+            .on_action(move |_: &FocusPrev, window, cx| swap2(window, cx))
+            .on_click(|_, _, cx| cx.stop_propagation()),
             180,
             8.,
         ))
+}
+
+/// The card of the confirm dialog: the question, what follows from it, and the two buttons.
+pub fn dialog_frame(
+    title: SharedString,
+    body: SharedString,
+    ok: Stateful<Div>,
+    cancel: Stateful<Div>,
+) -> Div {
+    div()
+        .w(px(440.))
+        .rounded(px(th::R_POP))
+        .bg(th::overlay())
+        .border_1()
+        .border_color(th::line_strong())
+        .shadow(th::float())
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .p(px(th::S_24))
+                .flex()
+                .flex_col()
+                .gap(px(th::S_12))
+                .child(fill(
+                    div()
+                        .text_size(px(th::FS_20))
+                        .line_height(px(28.))
+                        .font_weight(FontWeight::BOLD)
+                        .child(title),
+                ))
+                .child(para(body).text_color(th::ink())),
+        )
+        // Buttons on their own strip, two equal halves, as in Windows' dialogs.
+        .child(
+            row()
+                .gap(px(th::S_8))
+                .p(px(th::S_24))
+                // The dialog's own rounding does not clip its children.
+                .rounded_b(px(th::R_POP))
+                .bg(th::ground())
+                .border_t_1()
+                .border_color(th::line())
+                .child(ok.flex_1())
+                .child(cancel.flex_1()),
+        )
 }
 
 /// A dialog with a form: title row with its buttons, then the rows, scrolling when they are many.
@@ -1435,6 +1553,49 @@ pub fn form_dialog(
     failed: Option<SharedString>,
     rows: Vec<Div>,
     on_escape: impl Fn(&mut App) + 'static,
+) -> Div {
+    // Step on until the focus is back in the dialog.
+    let inside = focus.clone();
+    let step = move |forward: bool, window: &mut Window, cx: &mut App| {
+        for _ in 0..64 {
+            if forward {
+                window.focus_next(cx);
+            } else {
+                window.focus_prev(cx);
+            }
+            if inside.contains_focused(window, cx) {
+                break;
+            }
+        }
+    };
+    let step_back = step.clone();
+    let card = form_card(title, buttons, failed, rows)
+        .id(id)
+        .track_focus(focus)
+        .on_action(move |_: &FocusNext, window, cx| step(true, window, cx))
+        .on_action(move |_: &FocusPrev, window, cx| step_back(false, window, cx))
+        .on_key_down(move |event, _, cx| {
+            if event.keystroke.key == "escape" {
+                on_escape(cx);
+            }
+        });
+    div()
+        .absolute()
+        .inset_0()
+        .occlude()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(div().absolute().inset_0().bg(th::veil()))
+        .child(enter((id, 0usize), card, 180, 8.))
+}
+
+/// The card of `form_dialog`.
+pub fn form_card(
+    title: SharedString,
+    buttons: [Stateful<Div>; 2],
+    failed: Option<SharedString>,
+    rows: Vec<Div>,
 ) -> Div {
     let rows = rows.into_iter().enumerate().map(|(i, r)| {
         // Tight enough that a field of full height still makes a row of `DIALOG_ROW_H`.
@@ -1457,31 +1618,7 @@ pub fn form_dialog(
                 .child(title),
         )
         .children(buttons);
-    // Step on until the focus is back in the dialog.
-    let inside = focus.clone();
-    let step = move |forward: bool, window: &mut Window, cx: &mut App| {
-        for _ in 0..64 {
-            if forward {
-                window.focus_next(cx);
-            } else {
-                window.focus_prev(cx);
-            }
-            if inside.contains_focused(window, cx) {
-                break;
-            }
-        }
-    };
-    let step_back = step.clone();
-    let card = div()
-        .id(id)
-        .track_focus(focus)
-        .on_action(move |_: &FocusNext, window, cx| step(true, window, cx))
-        .on_action(move |_: &FocusPrev, window, cx| step_back(false, window, cx))
-        .on_key_down(move |event, _, cx| {
-            if event.keystroke.key == "escape" {
-                on_escape(cx);
-            }
-        })
+    div()
         .w(px(560.))
         .max_h(gpui::relative(0.96))
         .flex()
@@ -1501,14 +1638,5 @@ pub fn form_dialog(
                 .flex()
                 .flex_col()
                 .children(rows),
-        );
-    div()
-        .absolute()
-        .inset_0()
-        .occlude()
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(div().absolute().inset_0().bg(th::veil()))
-        .child(enter((id, 0usize), card, 180, 8.))
+        )
 }

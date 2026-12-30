@@ -18,6 +18,7 @@
 //! On import `table|folder` reads the demo's sample file or export folder;
 //! `mapping|validation|result` go on with the table of cards, `journal-validation|journal-result`
 //! with the sample journal.
+//! `AUDEN_PAGE=kit` is the components gallery, for visual review only.
 
 mod brand;
 mod businesses;
@@ -28,6 +29,7 @@ mod doc_new;
 mod documents;
 mod expenses;
 mod field;
+mod gallery;
 mod home;
 mod home_settings;
 mod import;

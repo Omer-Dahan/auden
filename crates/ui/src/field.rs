@@ -11,6 +11,14 @@ use gpui::{
 use crate::kit::{self, t};
 use crate::theme as th;
 
+/// A look the box is held in whatever the keyboard does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Held {
+    Focused,
+    /// Shows its value and takes no input.
+    Disabled,
+}
+
 pub struct Field {
     text: String,
     /// Bytes at the end of `text` that an input method is still composing.
@@ -18,6 +26,7 @@ pub struct Field {
     /// Digits and addresses of mail run left to right; names run with the interface.
     latin: bool,
     focus: FocusHandle,
+    held: Option<Held>,
 }
 
 impl Field {
@@ -27,7 +36,12 @@ impl Field {
             marked: 0,
             latin,
             focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            held: None,
         }
+    }
+
+    pub fn hold(&mut self, held: Held) {
+        self.held = Some(held);
     }
 
     pub fn text(&self) -> &str {
@@ -142,7 +156,11 @@ impl EntityInputHandler for Field {
 
 impl Render for Field {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let focused = self.focus.is_focused(window);
+        let disabled = self.held == Some(Held::Disabled);
+        let focused = match self.held {
+            Some(held) => held == Held::Focused,
+            None => self.focus.is_focused(window),
+        };
         let caret = focused.then(|| div().w(px(1.)).h(px(16.)).flex_none().bg(th::ink()));
         let shown = (!self.text.is_empty()).then(|| {
             if self.latin {
@@ -169,19 +187,27 @@ impl Render for Field {
         )
         .absolute()
         .size_full();
-        div()
+        let base = div()
             .id("field")
-            .track_focus(&self.focus)
             .relative()
             .w_full()
             .h(px(th::CTL_H))
             .px(px(th::S_8))
             .rounded(px(th::R_CTL))
+            .border_1();
+        if disabled {
+            return base
+                .bg(th::wash())
+                .border_color(th::line())
+                .text_color(th::subtle())
+                .child(line);
+        }
+        base.track_focus(&self.focus)
             .bg(th::surface())
-            .border_1()
             .border_color(th::line_strong())
             .cursor_text()
             .focus(kit::ring)
+            .when(self.held == Some(Held::Focused), kit::ring)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 let key = &event.keystroke;
                 match key.key.as_str() {

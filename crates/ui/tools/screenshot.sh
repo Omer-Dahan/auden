@@ -3,6 +3,7 @@
 #   crates/ui/tools/screenshot.sh [out.png] [light|dark] [page]
 # The page is launcher (all businesses) or a page id of the open book's workspace (home,
 # customers, documents, receipts, expenses, sales, reports, settings, import).
+# kit is the gallery of components in their states; AUDEN_SIZE=1024x2400 shows all of it.
 # AUDEN_DEMO=1 fills it with sample data; AUDEN_DB and AUDEN_BOOK show real files.
 # AUDEN_SIZE=<w>x<h> sizes screen and window; AUDEN_DIALOG=add|invalid opens the add dialog,
 # detail the first customer card or, on documents, the newest tax invoice.
