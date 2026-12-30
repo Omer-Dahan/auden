@@ -24,9 +24,9 @@ struct Palette {
     /// Placeholders, table headers, "off" marks.
     subtle: u32,
     line: u32,
-    /// Control outlines.
+    /// Outlines of text boxes and buttons: they show where the control is, so 3:1.
     line_strong: u32,
-    /// The rule between the business name and the categories.
+    /// Decoration only: the rule in the category bar, the edge of floating boxes.
     divider: u32,
     /// The row of a drop-down under the pointer.
     menu_hover: u32,
@@ -51,10 +51,10 @@ const LIGHT: Palette = Palette {
     surface_hover: 0xf0f5fc,
     overlay: 0xfdfdfe,
     ink: 0x1b1f26,
-    muted: 0x5b6472,
+    muted: 0x58616f,
     subtle: 0x5c6573,
     line: 0xe3e7ec,
-    line_strong: 0xcdd4de,
+    line_strong: 0x818a98,
     divider: 0xcfd5dd,
     menu_hover: 0xe8f0fb,
     signal: 0x0f62c4,
@@ -80,13 +80,13 @@ const DARK: Palette = Palette {
     muted: 0xb4bcc6,
     subtle: 0xa3acb7,
     line: 0x3a414b,
-    line_strong: 0x505a66,
+    line_strong: 0x737e8d,
     divider: 0x454d58,
     menu_hover: 0x2f3f55,
-    signal: 0x6cb8ff,
-    signal_hover: 0x8ac7ff,
+    signal: 0x80c3ff,
+    signal_hover: 0x9ed1ff,
     on_signal: 0x06233d,
-    danger: 0xff9a92,
+    danger: 0xffa8a1,
     on_danger: 0x3d0a06,
     ok: 0x6fd598,
     warn: 0xf2c661,
@@ -148,18 +148,25 @@ colors!(
 colors!(signal, signal_hover, on_signal, danger, on_danger, ok, warn);
 colors!(ok_fill, signal_fill, warn_fill, danger_fill);
 
+const WASH: f32 = 0.05;
+const WASH_STRONG: f32 = 0.09;
+/// How far a filled box deepens while it is held down.
+pub const PRESS_STEP: f32 = 0.05;
+
 /// Hover fill.
 pub fn wash() -> Hsla {
-    alpha(p().ink, 0.05)
+    alpha(p().ink, WASH)
 }
 /// Selected / pressed fill.
 pub fn wash_strong() -> Hsla {
-    alpha(p().ink, 0.09)
+    alpha(p().ink, WASH_STRONG)
 }
 /// A fill one step toward the ink (lighter on dark, darker on light): hover/press of filled buttons.
 pub fn step(c: Hsla, amount: f32) -> Hsla {
-    let mut c = c;
-    c.l = if is_dark() {
+    shift(c, amount, is_dark())
+}
+fn shift(mut c: Hsla, amount: f32, dark: bool) -> Hsla {
+    c.l = if dark {
         (c.l + amount).min(1.)
     } else {
         (c.l - amount).max(0.)
@@ -287,41 +294,182 @@ pub const MONO_FONT: &str = if cfg!(windows) {
 mod tests {
     use super::*;
 
-    fn lum(v: u32) -> f32 {
-        let c = |s: u32| {
-            let x = (v >> s & 0xff) as f32 / 255.;
+    /// Body text. Nothing below is large enough for the 3:1 that large text is allowed, so
+    /// placeholders, headings and disabled labels are held to it too.
+    const TEXT: f32 = 4.5;
+    /// Edges and marks that carry meaning.
+    const EDGE: f32 = 3.0;
+
+    fn solid(v: u32) -> Rgba {
+        gpui::rgb(v)
+    }
+    /// The ink at `a` over `bg`: what `wash` and `wash_strong` come to on screen.
+    fn washed(p: &Palette, bg: Rgba, a: f32) -> Rgba {
+        let ink = solid(p.ink);
+        let mix = |i: f32, b: f32| i * a + b * (1. - a);
+        Rgba {
+            r: mix(ink.r, bg.r),
+            g: mix(ink.g, bg.g),
+            b: mix(ink.b, bg.b),
+            a: 1.,
+        }
+    }
+    fn lum(c: Rgba) -> f32 {
+        let lin = |x: f32| {
             if x <= 0.04045 {
                 x / 12.92
             } else {
                 ((x + 0.055) / 1.055).powf(2.4)
             }
         };
-        0.2126 * c(16) + 0.7152 * c(8) + 0.0722 * c(0)
+        0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
     }
-    fn ratio(a: u32, b: u32) -> f32 {
+    fn ratio(a: Rgba, b: Rgba) -> f32 {
         let (a, b) = (lum(a), lum(b));
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
-    /// WCAG AA: every text color on every surface, and the button labels.
+    /// Every pair the app draws, as (what, foreground, background, least ratio).
+    fn pairs(p: &Palette, dark: bool) -> Vec<(String, Rgba, Rgba, f32)> {
+        let mut out = Vec::new();
+        let mut add = |what: String, fg: Rgba, bg: Rgba, least: f32| {
+            out.push((what, fg, bg, least));
+        };
+        let [frame, ground, surface, surface_hover, overlay, menu_hover] = [
+            p.frame,
+            p.ground,
+            p.surface,
+            p.surface_hover,
+            p.overlay,
+            p.menu_hover,
+        ]
+        .map(solid);
+        let ink = solid(p.ink);
+        let muted = solid(p.muted);
+        // Also the placeholder color.
+        let subtle = solid(p.subtle);
+        let link = solid(p.signal);
+        let danger = solid(p.danger);
+        let ok = solid(p.ok);
+        let warn = solid(p.warn);
+
+        let backgrounds = [
+            ("frame", frame),
+            ("ground", ground),
+            ("surface", surface),
+            ("surface_hover", surface_hover),
+            ("overlay", overlay),
+        ];
+        let texts = [
+            ("body", ink),
+            ("secondary/muted", muted),
+            ("placeholder", subtle),
+            ("link", link),
+            ("danger", danger),
+            ("ok", ok),
+            ("warn", warn),
+        ];
+        for (bg_name, bg) in backgrounds {
+            for (fg_name, fg) in texts {
+                add(format!("{fg_name} on {bg_name}"), fg, bg, TEXT);
+            }
+        }
+
+        add("table header on its fill".into(), muted, surface, TEXT);
+        for (bg_name, bg) in [
+            ("ground", ground),
+            ("surface", surface),
+            ("overlay", overlay),
+        ] {
+            let off = washed(p, bg, WASH);
+            add(format!("disabled text on {bg_name}"), subtle, off, TEXT);
+        }
+        // Tabs under the pointer and held down sit on the page.
+        for a in [WASH, WASH_STRONG] {
+            let bg = washed(p, ground, a);
+            add(format!("tab on ground, wash {a}"), muted, bg, TEXT);
+        }
+        // A picked row, and a link in a row: hovered or held, on a plain or a hovered row.
+        let picked = washed(p, surface, WASH_STRONG);
+        for (fg_name, fg) in texts {
+            if fg_name != "placeholder" {
+                add(format!("{fg_name} on a picked row"), fg, picked, TEXT);
+            }
+        }
+        for (fg_name, fg) in [("link", link), ("danger link", danger)] {
+            for a in [WASH, WASH_STRONG] {
+                let bg = washed(p, surface_hover, a);
+                add(
+                    format!("{fg_name}, wash {a} on a hovered row"),
+                    fg,
+                    bg,
+                    TEXT,
+                );
+            }
+        }
+        // Rows and menu items under the pointer and held down.
+        let held = |v: u32| Rgba::from(shift(color(v), PRESS_STEP, dark));
+        for (bg_name, bg) in [
+            ("menu row", menu_hover),
+            ("held menu row", held(p.menu_hover)),
+            ("held table row", held(p.surface_hover)),
+        ] {
+            for (fg_name, fg) in [("body", ink), ("muted", muted), ("danger", danger)] {
+                add(format!("{fg_name} on a {bg_name}"), fg, bg, TEXT);
+            }
+        }
+
+        for (bg_name, fg, bg) in [
+            ("accent", p.on_signal, p.signal),
+            ("hovered accent", p.on_signal, p.signal_hover),
+            ("danger fill", p.on_danger, p.danger),
+        ] {
+            add(format!("text on {bg_name}"), solid(fg), solid(bg), TEXT);
+        }
+        for (name, fg, bg) in [
+            ("ok", ok, p.ok_fill),
+            ("warn", warn, p.warn_fill),
+            ("accent", link, p.signal_fill),
+            ("danger", danger, p.danger_fill),
+        ] {
+            add(format!("{name} on its soft tone"), fg, solid(bg), TEXT);
+            add(format!("body on the {name} tone"), ink, solid(bg), TEXT);
+        }
+
+        let line_strong = solid(p.line_strong);
+        for (bg_name, bg) in [
+            ("ground", ground),
+            ("surface", surface),
+            ("overlay", overlay),
+        ] {
+            add(
+                format!("control outline on {bg_name}"),
+                line_strong,
+                bg,
+                EDGE,
+            );
+        }
+        // Focus ring, hover edge, selected tab, row marker.
+        for (bg_name, bg) in backgrounds {
+            add(format!("accent edge on {bg_name}"), link, bg, EDGE);
+        }
+        add("accent marker on a menu row".into(), link, menu_hover, EDGE);
+        add("switch that is off".into(), muted, surface, EDGE);
+        add("neutral status dot".into(), subtle, surface, EDGE);
+        out
+    }
+
     #[test]
-    fn text_is_readable_in_both_themes() {
-        for (name, p) in [("light", &LIGHT), ("dark", &DARK)] {
-            assert!(ratio(p.on_signal, p.signal_hover) >= 4.5, "{name}: hover");
-            assert!(ratio(p.ink, p.menu_hover) >= 4.5, "{name}: menu row");
-            for bg in [p.frame, p.ground, p.surface, p.surface_hover, p.overlay] {
-                for fg in [p.ink, p.muted, p.subtle, p.signal, p.danger, p.ok, p.warn] {
-                    assert!(ratio(fg, bg) >= 4.5, "{name}: {fg:06x} on {bg:06x}");
+    fn every_pair_has_enough_contrast_in_both_themes() {
+        let mut failures = Vec::new();
+        for (theme, p, dark) in [("light", &LIGHT, false), ("dark", &DARK, true)] {
+            for (what, fg, bg, least) in pairs(p, dark) {
+                let got = ratio(fg, bg);
+                if got < least {
+                    failures.push(format!("{theme}: {what}: {got:.2} < {least}"));
                 }
             }
-            for fill in [p.ok_fill, p.signal_fill, p.warn_fill, p.danger_fill] {
-                assert!(ratio(p.ink, fill) >= 4.5, "{name}: ink on {fill:06x}");
-            }
-            assert!(
-                ratio(p.on_signal, p.signal) >= 4.5,
-                "{name}: primary button"
-            );
-            assert!(ratio(p.on_danger, p.danger) >= 4.5, "{name}: danger button");
         }
+        assert!(failures.is_empty(), "\n{}", failures.join("\n"));
     }
 }

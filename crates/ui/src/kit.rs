@@ -158,7 +158,7 @@ pub fn hover_row<S: Styled>(s: S) -> S {
 }
 
 pub fn press_row<S: Styled>(s: S) -> S {
-    marker(s.bg(th::step(th::surface_hover(), 0.05)))
+    marker(s.bg(th::step(th::surface_hover(), th::PRESS_STEP)))
 }
 
 /// A menu item or an offered name under the pointer.
@@ -167,12 +167,12 @@ pub fn hover_item<S: Styled>(s: S) -> S {
 }
 
 pub fn press_item<S: Styled>(s: S) -> S {
-    marker(s.bg(th::step(th::menu_hover(), 0.05)))
+    marker(s.bg(th::step(th::menu_hover(), th::PRESS_STEP)))
 }
 
 /// A tab under the pointer. The element needs a border.
 pub fn hover_tab<S: Styled>(s: S) -> S {
-    s.bg(th::wash()).border_color(th::line_strong())
+    s.bg(th::wash()).border_color(th::divider())
 }
 
 pub fn press_tab<S: Styled>(s: S) -> S {
@@ -1019,7 +1019,7 @@ pub fn menu_box(id: impl Into<ElementId>) -> Stateful<Div> {
         .rounded(px(th::R_POP))
         .bg(th::overlay())
         .border_1()
-        .border_color(th::line_strong())
+        .border_color(th::divider())
         .shadow(th::float())
         .flex()
         .flex_col()
@@ -1473,7 +1473,7 @@ pub fn toast_box(toast: &Toast) -> Div {
         .rounded(px(th::R_POP))
         .bg(th::overlay())
         .border_1()
-        .border_color(th::line_strong())
+        .border_color(th::divider())
         .shadow(th::float())
         .child(icon(tone_icon(toast.tone), 20., tone_color(toast.tone)))
         .child(para(toast.text.clone()).min_w(px(0.)).text_color(th::ink()))
@@ -1579,7 +1579,7 @@ pub fn dialog_frame(
         .rounded(px(th::R_POP))
         .bg(th::overlay())
         .border_1()
-        .border_color(th::line_strong())
+        .border_color(th::divider())
         .shadow(th::float())
         .overflow_hidden()
         .flex()
@@ -1697,7 +1697,7 @@ pub fn form_card(
         .rounded(px(th::R_POP))
         .bg(th::overlay())
         .border_1()
-        .border_color(th::line_strong())
+        .border_color(th::divider())
         .shadow(th::float())
         .child(title)
         .children(failed.map(|e| div().p(px(th::S_12)).child(banner(Tone::Bad, e, None))))

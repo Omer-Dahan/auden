@@ -72,7 +72,7 @@ fn preview(layout: &HomeLayout, data: &Result<dashboard::Data, String>) -> Div {
         .p(px(th::S_16))
         .rounded(px(th::R_POP))
         .border_1()
-        .border_color(th::line_strong())
+        .border_color(th::divider())
         .bg(th::ground());
     let data = match data {
         Ok(data) => data,
