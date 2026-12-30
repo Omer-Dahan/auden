@@ -111,13 +111,197 @@ actions!(auden, [RevealFocus]);
 // Where an empty state sends the user; `Shell` follows these.
 actions!(auden, [ShowLauncher, NewDocument]);
 
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
+/// What a global shortcut asks of `Shell`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Command {
+    Help,
+    Home,
+    Businesses,
+    Customers,
+    Journal,
+    Documents,
+    Receipts,
+    Expenses,
+    Reports,
+    Settings,
+    Invoice,
+    InvoiceReceipt,
+}
+
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = auden, no_json)]
+pub struct Run(pub Command);
+
+/// The global shortcuts: the bindings and the help sheet are both made from this list. F2, F3, F8
+/// and Ctrl+F1 are the original software's; F4, F5 and F9 wait for their screens.
+const SHORTCUTS: [(Command, &[&str], &str); 12] = [
+    (Command::Invoice, &["f2"], "חשבונית מס חדשה"),
+    (Command::InvoiceReceipt, &["f3"], "חשבונית מס קבלה חדשה"),
+    (Command::Receipts, &["f8", "ctrl-3"], "קבלות"),
+    (Command::Home, &["ctrl-0"], "בית"),
+    (Command::Journal, &["ctrl-1"], "פקודות יומן"),
+    (Command::Documents, &["ctrl-2"], "מסמכים"),
+    (Command::Expenses, &["ctrl-4"], "חשבוניות הוצאה"),
+    (Command::Customers, &["ctrl-5", "ctrl-f1"], "לקוחות"),
+    (Command::Reports, &["ctrl-6"], "דוחות"),
+    (Command::Settings, &["ctrl-7"], "הגדרות"),
+    (Command::Businesses, &["ctrl-b"], "רשימת העסקים"),
+    (Command::Help, &["f1", "?"], "רשימת הקיצורים"),
+];
+
+/// Where a global shortcut works: not under a dialog, which would have its page changed.
+const GLOBAL: &str = "Auden && !Dialog && !FormDialog";
+
+fn bindings() -> Vec<KeyBinding> {
+    let mut all = vec![
         KeyBinding::new("tab", FocusNext, None),
         KeyBinding::new("shift-tab", FocusPrev, None),
         KeyBinding::new("escape", DialogCancel, Some("Dialog")),
-    ]);
-    // FocusNext/FocusPrev are handled on the root view (`Shell::render`), which keeps focus inside it.
+    ];
+    // In a text field `?` is typed, not a shortcut.
+    let outside_fields = format!("{GLOBAL} && !Field");
+    for (command, keys, _) in SHORTCUTS {
+        for &key in keys {
+            let context = if key == "?" { &outside_fields } else { GLOBAL };
+            all.push(KeyBinding::new(key, Run(command), Some(context)));
+        }
+    }
+    all
+}
+
+pub fn bind_keys(cx: &mut App) {
+    // FocusNext/FocusPrev and Run are handled on the root view (`Shell::render`).
+    cx.bind_keys(bindings());
+}
+
+/// The keys a screen handles itself, for the help sheet.
+pub type ScreenKeys = &'static [(&'static str, &'static str)];
+
+/// "ctrl-f1" as it is printed on a keyboard: "Ctrl+F1".
+fn key_name(key: &str) -> String {
+    let parts = key.split('-').map(|part| {
+        let mut letters = part.chars();
+        let first = letters.next().map(|c| c.to_ascii_uppercase());
+        first.into_iter().chain(letters).collect::<String>()
+    });
+    parts.collect::<Vec<_>>().join("+")
+}
+
+const SHEET_W: f32 = 720.;
+
+/// The F1 sheet: the shortcuts that change screens (`navigation`, inside a business) beside the
+/// keys that work on every screen and those of this one. Tab stays on its button; Esc closes.
+pub fn help_sheet(
+    close: &FocusHandle,
+    navigation: bool,
+    screen: ScreenKeys,
+    on_close: impl Fn(&mut Window, &mut App) + 'static,
+) -> Div {
+    let line = |keys: String, label: &str| {
+        row()
+            .w_full()
+            .h(px(26.))
+            .items_center()
+            .justify_between()
+            .gap(px(th::S_12))
+            .child(para(t(label)).text_color(th::ink()))
+            .child(mono(ltr(keys)))
+    };
+    let group = |title: &str, lines: Vec<Div>| {
+        div()
+            .flex()
+            .flex_col()
+            .child(heading(t(title)).pb(px(th::S_4)))
+            .children(lines)
+    };
+    let listed = SHORTCUTS
+        .iter()
+        .filter(|(command, ..)| navigation || *command == Command::Help)
+        .map(|(command, keys, label)| {
+            let keys: Vec<_> = keys.iter().map(|k| key_name(k)).collect();
+            (*command, line(keys.join("  ·  "), label))
+        });
+    let (help, pages): (Vec<_>, Vec<_>) =
+        listed.partition(|(command, _)| *command == Command::Help);
+    let mut everywhere: Vec<Div> = help.into_iter().map(|(_, line)| line).collect();
+    everywhere.extend(
+        [
+            ("Tab", "לפקד הבא"),
+            ("Shift+Tab", "לפקד הקודם"),
+            ("Enter  ·  Space", "הפעלת הפקד"),
+            ("Esc", "סגירה או ביטול"),
+        ]
+        .map(|(keys, label)| line(keys.to_owned(), label)),
+    );
+    let side = |groups: Vec<Div>| {
+        div()
+            .flex_1()
+            .min_w(px(0.))
+            .flex()
+            .flex_col()
+            .gap(px(th::S_24))
+            .children(groups)
+    };
+    let mut general = vec![group("בכל מסך", everywhere)];
+    if !screen.is_empty() {
+        let lines = screen
+            .iter()
+            .map(|(key, label)| line((*key).to_owned(), label));
+        general.push(group("במסך הזה", lines.collect()));
+    }
+    let mut columns = row().items_start().gap(px(th::S_24 * 2.)).p(px(th::S_24));
+    if !pages.is_empty() {
+        let pages = pages.into_iter().map(|(_, line)| line).collect();
+        columns = columns.child(side(vec![group("מעבר בין מסכים", pages)]));
+    }
+    columns = columns.child(side(general));
+    let on_close = Rc::new(on_close);
+    let (by_click, by_key) = (on_close.clone(), on_close);
+    let (stay, stay_back) = (close.clone(), close.clone());
+    let title = row()
+        .items_center()
+        .justify_between()
+        .px(px(th::S_24))
+        .py(px(th::S_12))
+        .border_b_1()
+        .border_color(th::line())
+        .child(
+            div()
+                .text_size(px(th::FS_20))
+                .line_height(px(28.))
+                .font_weight(FontWeight::BOLD)
+                .child(t("קיצורי מקלדת")),
+        )
+        .child(
+            button("help-close", t("סגירה"), Variant::Standard)
+                .track_focus(close)
+                .on_click(move |_, window, cx| by_click(window, cx)),
+        );
+    let card = div()
+        .id("help")
+        .key_context("Dialog")
+        .on_action(move |_: &DialogCancel, window, cx| by_key(window, cx))
+        .on_action(move |_: &FocusNext, window, cx| window.focus(&stay, cx))
+        .on_action(move |_: &FocusPrev, window, cx| window.focus(&stay_back, cx))
+        .w(px(SHEET_W))
+        .max_h(gpui::relative(0.96))
+        .overflow_y_scroll()
+        .rounded(px(th::R_POP))
+        .bg(th::overlay())
+        .border_1()
+        .border_color(th::divider())
+        .shadow(th::float())
+        .child(title)
+        .child(columns);
+    div()
+        .absolute()
+        .inset_0()
+        .occlude()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(enter_veil("help-veil"))
+        .child(enter_dialog("help-card", card, SHEET_W))
 }
 
 fn halo(color: Hsla, spread: f32, inset: bool) -> BoxShadow {
@@ -1828,6 +2012,7 @@ pub fn form_dialog(
     let step_back = step.clone();
     let card = form_card(title, buttons, failed, rows)
         .id(id)
+        .key_context("FormDialog")
         .track_focus(focus)
         .on_action(move |_: &FocusNext, window, cx| step(true, window, cx))
         .on_action(move |_: &FocusPrev, window, cx| step_back(false, window, cx))
@@ -2038,6 +2223,29 @@ mod tests {
 
     fn take(log: &Log) -> Vec<String> {
         std::mem::take(&mut *log.borrow_mut())
+    }
+
+    #[test]
+    fn no_key_is_bound_twice() {
+        let mut seen = std::collections::HashSet::new();
+        for binding in bindings() {
+            let keys: Vec<_> = binding
+                .keystrokes()
+                .iter()
+                .map(|k| k.inner().unparse(gpui::OperatingSystem::Linux))
+                .collect();
+            assert!(seen.insert(keys.join(" ")), "bound twice: {keys:?}");
+        }
+        // The keys the screens handle themselves are not global ones too.
+        for key in ["f11", "f12", "="] {
+            assert!(!seen.contains(key), "a screen's key is global: {key}");
+        }
+    }
+
+    #[test]
+    fn keys_are_printed_as_on_the_keyboard() {
+        assert_eq!(key_name("ctrl-f1"), "Ctrl+F1");
+        assert_eq!(key_name("?"), "?");
     }
 
     #[gpui::test]

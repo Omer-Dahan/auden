@@ -164,6 +164,9 @@ pub struct Shell {
     settings: Entity<Settings>,
     import: Entity<Import>,
     menubar: Entity<Menubar>,
+    /// The shortcuts sheet, while open: what had the focus before it.
+    help: Option<Option<FocusHandle>>,
+    help_close: FocusHandle,
     /// `AUDEN_PAGE=kit`: the components gallery, which no command of the app leads to.
     gallery: Option<Entity<Gallery>>,
     focus: FocusHandle,
@@ -236,9 +239,7 @@ impl Shell {
         cx.observe(&menubar, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&menubar, window, |this, _, &target, window, cx| {
             // The category that had the focus is done.
-            this.landing = true;
-            window.focus(&this.page_focus, cx);
-            this.go(target, cx);
+            this.arrive(target, window, cx);
         })
         .detach();
         cx.subscribe(&launcher, |this, _, event, cx| {
@@ -363,7 +364,9 @@ impl Shell {
             import.update(cx, |view, cx| view.script(dialog, cx));
         }
         let dashboard = load_dashboard(&source);
-        Shell {
+        let mut shell = Shell {
+            help: None,
+            help_close: cx.focus_handle().tab_stop(true),
             in_launcher,
             page,
             forward: !in_launcher,
@@ -387,7 +390,75 @@ impl Shell {
             focus,
             page_focus,
             landing: false,
+        };
+        if dialog == "help" {
+            shell.open_help(window, cx);
         }
+        shell
+    }
+
+    /// Follow a global shortcut.
+    fn run(&mut self, command: kit::Command, window: &mut Window, cx: &mut Context<Self>) {
+        use kit::Command;
+        let target = match command {
+            Command::Help => return self.open_help(window, cx),
+            Command::Home => Target::Home,
+            Command::Businesses => Target::Launcher,
+            Command::Customers => Target::Customers,
+            Command::Journal => Target::Journal,
+            Command::Documents => Target::Documents,
+            Command::Receipts => Target::Receipts,
+            Command::Expenses => Target::Expenses,
+            // No slug: the report that was chosen stays.
+            Command::Reports => Target::Report(""),
+            Command::Settings => Target::Settings,
+            Command::Invoice => Target::NewDocument(0),
+            Command::InvoiceReceipt => Target::NewDocument(1),
+        };
+        // Until a business is entered there is nothing to move between.
+        if !self.in_launcher {
+            self.menubar.update(cx, |bar, cx| bar.close(cx));
+            self.arrive(target, window, cx);
+        }
+    }
+
+    /// Go to `target`, with the focus on the first control there.
+    fn arrive(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        self.landing = true;
+        window.focus(&self.page_focus, cx);
+        self.go(target, cx);
+    }
+
+    fn open_help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        kit::close_menu();
+        self.menubar.update(cx, |bar, cx| bar.close(cx));
+        self.help = Some(window.focused(cx));
+        window.focus(&self.help_close, cx);
+        cx.notify();
+    }
+
+    fn help(&self, cx: &mut Context<Self>) -> Option<Div> {
+        self.help.as_ref()?;
+        let screen: kit::ScreenKeys = match self.page {
+            _ if self.in_launcher => &[],
+            Page::Journal => &[
+                ("F11", "בחירת חשבון"),
+                ("F12", "העתקה מהשורה שמעל"),
+                ("=", "השלמת הסכום לאיזון"),
+            ],
+            Page::CardMatch => &[("F11", "התאמת השורות שסומנו")],
+            _ => &[],
+        };
+        let shell = cx.entity();
+        let close = move |window: &mut Window, cx: &mut gpui::App| {
+            shell.update(cx, |this, cx| {
+                let before = this.help.take().flatten();
+                window.focus(before.as_ref().unwrap_or(&this.page_focus), cx);
+                cx.notify();
+            })
+        };
+        let navigation = !self.in_launcher;
+        Some(kit::help_sheet(&self.help_close, navigation, screen, close))
     }
 
     /// Show `page` with what is stored now.
@@ -586,6 +657,8 @@ impl Shell {
             .relative()
             .size_full()
             .track_focus(&self.focus)
+            .key_context("Auden")
+            .on_action(cx.listener(|this, run: &kit::Run, window, cx| this.run(run.0, window, cx)))
             .on_action(|_: &kit::FocusNext, window, cx| kit::step_focus(true, window, cx))
             .on_action(|_: &kit::FocusPrev, window, cx| kit::step_focus(false, window, cx))
             .on_action(
@@ -623,8 +696,9 @@ impl Shell {
             .track_focus(&self.page_focus)
             .child(kit::page_with_header("launcher", brand::header(add), body));
         let page = kit::enter_page("launcher-enter", page, self.forward);
+        let help = self.help(cx);
         self.root(cx)
-            .child(Self::content().child(page).children(dialog))
+            .child(Self::content().child(page).children(dialog).children(help))
     }
 }
 
@@ -797,8 +871,14 @@ impl Render for Shell {
             Page::Journal => self.journal.update(cx, |view, cx| view.dialog(cx)),
             _ => None,
         };
-        self.root(cx)
-            .child(Self::content().child(bar).child(card).children(dialog))
+        let help = self.help(cx);
+        self.root(cx).child(
+            Self::content()
+                .child(bar)
+                .child(card)
+                .children(dialog)
+                .children(help),
+        )
     }
 }
 
@@ -873,6 +953,86 @@ mod tests {
             let page = &shell.read(cx).page_focus;
             assert!(page.contains_focused(window, cx) && !page.is_focused(window));
         });
+    }
+
+    fn page(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> &'static str {
+        shell.read_with(cx, |shell, _| shell.page.id())
+    }
+
+    #[gpui::test]
+    fn function_and_control_keys_change_the_page(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (shell, cx) = open(cx, dir.path(), "");
+        for (key, id) in [
+            ("ctrl-1", "journal"),
+            ("ctrl-2", "documents"),
+            ("ctrl-3", "receipts"),
+            ("ctrl-4", "expenses"),
+            ("ctrl-5", "customers"),
+            ("ctrl-6", "reports"),
+            ("ctrl-7", "settings"),
+            ("ctrl-0", "home"),
+            ("f8", "receipts"),
+            ("ctrl-f1", "customers"),
+            ("f2", "documents"),
+            ("ctrl-0", "home"),
+            ("f3", "documents"),
+        ] {
+            press(cx, key);
+            cx.run_until_parked();
+            assert_eq!(page(&shell, cx), id, "{key}");
+        }
+        press(cx, "ctrl-b");
+        assert!(shell.read_with(cx, |shell, _| shell.in_launcher));
+        // No business is entered: there is no page to move to.
+        press(cx, "ctrl-1");
+        assert!(shell.read_with(cx, |shell, _| shell.in_launcher));
+    }
+
+    #[gpui::test]
+    fn the_help_opens_and_escape_returns_to_where_it_was(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (shell, cx) = open(cx, dir.path(), "add");
+        press(cx, "escape");
+        let open_now =
+            |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.help.is_some());
+        for key in ["f1", "?"] {
+            press(cx, key);
+            assert!(open_now(cx), "{key}");
+            // The sheet is a dialog: Tab stays on it and the page under it keeps still.
+            press(cx, "tab ctrl-1");
+            assert_eq!(page(&shell, cx), "customers");
+            press(cx, "escape");
+            assert!(!open_now(cx), "{key}");
+        }
+        // The focus is back on the button that opens the form.
+        press(cx, "enter");
+        assert!(form_is_open(&shell, cx));
+    }
+
+    #[gpui::test]
+    fn shortcuts_do_nothing_under_a_form_dialog(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (shell, cx) = open(cx, dir.path(), "add");
+        // The focus is in the form's first text field.
+        press(cx, "ctrl-1 f2 f1 ?");
+        cx.run_until_parked();
+        assert_eq!(page(&shell, cx), "customers");
+        assert!(form_is_open(&shell, cx));
+        assert!(shell.read_with(cx, |shell, _| shell.help.is_none()));
+    }
+
+    #[gpui::test]
+    fn a_question_mark_in_a_text_field_is_not_a_shortcut(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (shell, cx) = open(cx, dir.path(), "");
+        press(cx, "ctrl-7");
+        cx.run_until_parked();
+        // The settings page opens on its first field.
+        press(cx, "?");
+        assert!(shell.read_with(cx, |shell, _| shell.help.is_none()));
+        press(cx, "f1");
+        assert!(shell.read_with(cx, |shell, _| shell.help.is_some()));
     }
 
     #[gpui::test]

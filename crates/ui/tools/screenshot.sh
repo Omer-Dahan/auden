@@ -24,6 +24,7 @@
 # month opens the fiscal month list; with AUDEN_DEMO=1 donation saves a public institution.
 # On import table|folder reads the demo's sample file or export folder; mapping|validation|result
 # go on with the table of cards, journal-validation|journal-result with the sample journal.
+# help opens the shortcuts sheet, on any page.
 # The theme also comes from AUDEN_THEME; the direction from AUDEN_DIR=rtl|ltr.
 # Without system dev packages the sysroot in GPUI_SYSROOT is used, by default
 # ~/.cache/gpui-sysroot (docs/gpui-feasibility.md).

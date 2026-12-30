@@ -26,6 +26,7 @@
 //! with the sample journal.
 //! On journal, with `AUDEN_DEMO=1`, `closed|closed-detail` lock the current month.
 //! `AUDEN_DEMO_EMPTY=1` with `AUDEN_DEMO=1` leaves the sample book empty.
+//! `AUDEN_DIALOG=help` opens the shortcuts sheet, on any page.
 //! `AUDEN_PAGE=kit` is the components gallery, for visual review only.
 
 mod brand;
