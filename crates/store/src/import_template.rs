@@ -52,13 +52,32 @@ impl BookDb {
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
             )
             .optional()?;
-        Ok(found.map(|(name, text)| ImportTemplate {
-            name,
-            mapping: text
-                .lines()
-                .filter_map(|line| line.split_once('\t'))
-                .map(|(key, value)| (key.to_owned(), value.to_owned()))
-                .collect(),
-        }))
+        Ok(found.map(|(name, text)| template(name, &text)))
     }
+
+    /// Every template of this book, by name.
+    pub fn import_templates(&self) -> Result<Vec<ImportTemplate>, StoreError> {
+        let templates = self
+            .connection()
+            .prepare("SELECT name, mapping FROM import_template ORDER BY name")?
+            .query_map([], |row| {
+                Ok(template(row.get(0)?, &row.get::<_, String>(1)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(templates)
+    }
+}
+
+fn template(name: String, text: &str) -> ImportTemplate {
+    ImportTemplate {
+        name,
+        mapping: decode(text),
+    }
+}
+
+fn decode(text: &str) -> BTreeMap<String, String> {
+    text.lines()
+        .filter_map(|line| line.split_once('\t'))
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect()
 }

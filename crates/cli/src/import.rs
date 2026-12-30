@@ -1,5 +1,6 @@
 //! The `auden import` subcommands. `preview` records a plan next to the registry and `run`
 //! writes only what that plan described. Scan and preview never print customer rows.
+//! Directories are uniform exports; single files are tables, handled with [`tables`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -11,7 +12,9 @@ use auden_core::business::{Business, BusinessNumber, BusinessType};
 use auden_core::import::{Digest, ImportBatch, Issue, Mapping, Section, Severity};
 use auden_core::money::format_agorot;
 use auden_core::report::Period;
-use auden_import::uniform::{self, Reading, Summary, UniformError};
+use auden_import::columns::MappingError;
+use auden_import::table::TableError;
+use auden_import::uniform::{self, Summary, UniformError};
 use auden_store::{
     BookDb, BusinessDb, Plan, RowAction, RunRecord, StoreError, create_data_dirs, create_data_file,
 };
@@ -19,6 +22,9 @@ use chrono::{Datelike, NaiveDate};
 use clap::{Args, Subcommand, ValueEnum};
 
 use crate::journal::CliError;
+use tables::{TableRun, TemplateCommand};
+
+mod tables;
 
 const TEMPLATE: &str =
     "{about}\n\nשימוש: {usage}\n\nארגומנטים:\n{positionals}\n\nאפשרויות:\n{options}";
@@ -60,6 +66,28 @@ pub enum Refusal {
     NoSuchYear(i32),
     #[error("נתיב המקור אינו נתמך")]
     BadPath,
+    #[error(transparent)]
+    Table(#[from] TableError),
+    #[error(transparent)]
+    Mapping(#[from] MappingError),
+    #[error("האפשרויות --entity ו---template מתאימות לקובץ טבלה בלבד")]
+    NotTable,
+    #[error("קובץ טבלה מיובא רק לעסק הנוכחי (--into current)")]
+    TableIntoNew,
+    #[error("בקובץ טבלה יש לציין שנים עם --years כדי להשתמש ב---scope year")]
+    ScopeNeedsYears,
+    #[error("אין תבנית בשם {0}")]
+    UnknownTemplate(String),
+    #[error("{0} אינם מיובאים בפקודה זו, ולכן אין תוכנית ודבר לא נשמר")]
+    NotImportable(&'static str),
+    #[error("השיוך {0} אינו תקין. הצורה היא עמודה=שדה, או עמודה=- לביטול שיוך")]
+    BadSet(String),
+    #[error("אין עמודה בשם {0}, או שיש כמה כאלה. אפשר לציין מספר עמודה: #3")]
+    UnknownColumn(String),
+    #[error("אין שדה יעד בשם {0}. השדות: {1}")]
+    UnknownField(String, String),
+    #[error("בקובץ אין שורת כותרות, ולכן אי אפשר לשמור לו תבנית")]
+    NoHeaderTemplate,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -90,9 +118,22 @@ pub enum ImportCommand {
     /// בדיקת הייבוא בלי לכתוב לספר, ומתן מספר תוכנית
     #[command(
         help_template = TEMPLATE,
-        override_usage = "auden [--book <מספר עסק>] import preview <תיקייה> [אפשרויות]"
+        override_usage = "auden [--book <מספר עסק>] import preview <מקור> [אפשרויות]"
     )]
     Preview(PreviewArgs),
+    /// שיוך עמודות של קובץ טבלה ושמירתו כתבנית
+    #[command(
+        help_template = TEMPLATE,
+        override_usage = "auden --book <מספר עסק> import map <קובץ> [אפשרויות] --save <שם>"
+    )]
+    Map(tables::MapArgs),
+    /// תבניות השיוך השמורות
+    #[command(
+        subcommand,
+        help_template = "{about}\n\nשימוש: {usage}\n\nפקודות:\n{subcommands}\n\nאפשרויות:\n{options}",
+        override_usage = "auden --book <מספר עסק> import template <פקודה>"
+    )]
+    Template(TemplateCommand),
     /// ביצוע תוכנית שהתקבלה מ-preview
     #[command(help_template = TEMPLATE, override_usage = "auden import run <תוכנית>")]
     Run {
@@ -130,9 +171,15 @@ pub enum ImportCommand {
 
 #[derive(Args)]
 pub struct PreviewArgs {
-    /// תיקיית קובצי המבנה האחיד
-    #[arg(value_name = "תיקייה")]
+    /// תיקיית קובצי המבנה האחיד, או קובץ xls, xlsx או טקסט מופרד
+    #[arg(value_name = "מקור")]
     path: PathBuf,
+    /// סוג הנתונים בקובץ טבלה, במקום הזיהוי האוטומטי
+    #[arg(long, value_name = "סוג", value_parser = tables::entity_codes())]
+    entity: Option<String>,
+    /// שם תבנית שיוך שמורה לקובץ טבלה
+    #[arg(long, value_name = "שם", conflicts_with = "entity")]
+    template: Option<String>,
     /// יעד: new (עסק חדש לפי הקובץ) או current (העסק שנבחר)
     #[arg(
         long,
@@ -162,6 +209,17 @@ struct Request {
     business: BusinessNumber,
     years: Vec<i32>,
     scope: Scope,
+    /// The column mapping of a table file, as templates save it.
+    table: Option<BTreeMap<String, String>>,
+}
+
+/// A source read according to a request.
+struct Loaded {
+    batch: ImportBatch,
+    issues: Vec<Issue>,
+    /// The year the balance check falls back on.
+    year: i32,
+    table: Option<TableRun>,
 }
 
 impl Request {
@@ -174,13 +232,17 @@ impl Request {
         let into = self.into.to_possible_value().ok_or(Refusal::UnknownPlan)?;
         let scope = self.scope.to_possible_value().ok_or(Refusal::UnknownPlan)?;
         let years: Vec<_> = self.years.iter().map(i32::to_string).collect();
-        Ok(format!(
+        let mut text = format!(
             "{}\n{}\n{}\n{}\n{path}\n",
             into.get_name(),
             self.business,
             scope.get_name(),
             years.join(",")
-        ))
+        );
+        for (key, value) in self.table.iter().flatten() {
+            let _ = writeln!(text, "{key}\t{value}");
+        }
+        Ok(text)
     }
 
     fn decode(text: &str) -> Option<Self> {
@@ -194,12 +256,18 @@ impl Request {
             .filter(|year| !year.is_empty())
             .map(|year| year.parse().ok())
             .collect::<Option<_>>()?;
+        let path = lines.next()?.into();
+        let table: BTreeMap<_, _> = lines
+            .map(|line| line.split_once('\t'))
+            .map(|pair| pair.map(|(key, value)| (key.to_owned(), value.to_owned())))
+            .collect::<Option<_>>()?;
         Some(Self {
-            path: lines.next()?.into(),
+            path,
             into,
             business,
             years,
             scope,
+            table: (!table.is_empty()).then_some(table),
         })
     }
 
@@ -212,19 +280,30 @@ impl Request {
     }
 
     /// Reads the source and keeps what the years and the scope ask for.
-    fn read(&self) -> Result<Reading, Refusal> {
-        let mut reading = uniform::read(&self.path)?;
-        let source_year = reading.summary.year;
-        if !self.years.is_empty() && !self.years.contains(&source_year) {
-            return Err(Refusal::NoSuchYear(source_year));
-        }
+    fn read(&self, db: &BusinessDb) -> Result<Loaded, CliError> {
+        let mut loaded = match &self.table {
+            Some(saved) => tables::load(self, saved, &db.open_book(&self.business)?)?,
+            None => {
+                let reading = uniform::read(&self.path).map_err(Refusal::from)?;
+                let year = reading.summary.year;
+                if !self.years.is_empty() && !self.years.contains(&year) {
+                    return Err(Refusal::NoSuchYear(year).into());
+                }
+                Loaded {
+                    batch: reading.batch,
+                    issues: reading.issues,
+                    year,
+                    table: None,
+                }
+            }
+        };
         let years = match (self.years.is_empty(), self.scope) {
             (false, _) => self.years.clone(),
-            (true, Scope::Year) => vec![source_year],
+            (true, Scope::Year) => vec![loaded.year],
             (true, _) => Vec::new(),
         };
         let kept = |date: NaiveDate| years.is_empty() || years.contains(&date.year());
-        let batch = &mut reading.batch;
+        let batch = &mut loaded.batch;
         batch.entries.retain(|row| kept(row.value.date));
         batch.documents.retain(|row| kept(row.value.date));
         batch.receipts.retain(|row| kept(row.value.date));
@@ -233,14 +312,17 @@ impl Request {
             batch.documents.clear();
             batch.receipts.clear();
         }
-        Ok(reading)
+        Ok(loaded)
     }
 }
 
 pub fn run(command: ImportCommand, db_path: &Path, book: Option<&str>) -> Result<(), CliError> {
     match command {
         ImportCommand::Scan { path } => scan(&path),
-        ImportCommand::Preview(args) => preview(args, db_path, book),
+        ImportCommand::Preview(args) if args.path.is_dir() => preview(args, db_path, book),
+        ImportCommand::Preview(args) => tables::preview(args, db_path, book),
+        ImportCommand::Map(args) => tables::map(args, db_path, book),
+        ImportCommand::Template(command) => tables::template(command, &open_book(db_path, book)?),
         ImportCommand::Run { plan } => execute(&plan, db_path),
         ImportCommand::List => {
             let runs = open_book(db_path, book)?.import_runs()?;
@@ -348,6 +430,9 @@ fn blocking(issues: &[Issue]) -> usize {
 }
 
 fn preview(args: PreviewArgs, db_path: &Path, book: Option<&str>) -> Result<(), CliError> {
+    if args.entity.is_some() || args.template.is_some() {
+        return Err(Refusal::NotTable.into());
+    }
     let source = uniform::read(&args.path).map_err(Refusal::from)?.summary;
     let business = match args.into {
         Target::New => new_business(&source)?.number,
@@ -372,13 +457,14 @@ fn preview(args: PreviewArgs, db_path: &Path, book: Option<&str>) -> Result<(), 
         business,
         years: args.years,
         scope: args.scope,
+        table: None,
     };
-    let reading = request.read()?;
     let db = BusinessDb::open(db_path)?;
+    let reading = request.read(&db)?;
     let (plan, basis) = match request.into {
         Target::New => {
             require_absent(&db, &request.business)?;
-            let plan = preview_new(&reading.summary, &reading.batch)?;
+            let plan = preview_new(&source, &reading.batch)?;
             (plan, format!("{:?}", reading.batch))
         }
         Target::Current => {
@@ -413,7 +499,11 @@ fn preview(args: PreviewArgs, db_path: &Path, book: Option<&str>) -> Result<(), 
         return Err(Refusal::Blocked(blocking(&issues)).into());
     }
 
-    let token = request.token(&basis)?;
+    save_plan(&request, &basis, db_path)
+}
+
+fn save_plan(request: &Request, basis: &str, db_path: &Path) -> Result<(), CliError> {
+    let token = request.token(basis)?;
     let folder = plan_folder(db_path);
     create_data_dirs(&folder)?;
     let file = folder.join(&token);
@@ -436,25 +526,31 @@ fn execute(token: &str, db_path: &Path) -> Result<(), CliError> {
     let file = plan_folder(db_path).join(token);
     let text = fs::read_to_string(&file).map_err(|_| Refusal::UnknownPlan)?;
     let request = Request::decode(&text).ok_or(Refusal::UnknownPlan)?;
-    let reading = request.read()?;
+    let db = BusinessDb::open(db_path)?;
+    let reading = request.read(&db)?;
+    // Only a uniform export describes a business that can be created.
+    let summary = match request.into {
+        Target::New => Some(uniform::read(&request.path).map_err(Refusal::from)?.summary),
+        Target::Current => None,
+    };
     let batch = &reading.batch;
     if blocking(&reading.issues) > 0 {
         return Err(Refusal::Blocked(blocking(&reading.issues)).into());
     }
     let mapping = Mapping::default();
-    let db = BusinessDb::open(db_path)?;
     let (book, store_token) = match request.into {
         Target::New => {
+            let summary = summary.as_ref().ok_or(Refusal::UnknownPlan)?;
             require_absent(&db, &request.business)?;
             if request.token(&format!("{batch:?}"))? != token {
                 return Err(Refusal::StalePlan.into());
             }
             // Tried out first, so that a refused import leaves no empty business behind.
-            let trial = preview_new(&reading.summary, batch)?;
+            let trial = preview_new(summary, batch)?;
             if blocking(&trial.issues) > 0 {
                 return Err(Refusal::Blocked(blocking(&trial.issues)).into());
             }
-            db.add_business(&new_business(&reading.summary)?)?;
+            db.add_business(&new_business(summary)?)?;
             let book = db.open_book(&request.business)?;
             let store_token = book.preview_import(batch, &mapping)?.token;
             (book, store_token)
@@ -477,8 +573,17 @@ fn execute(token: &str, db_path: &Path) -> Result<(), CliError> {
     let _ = writeln!(report, "טביעת אצבע: {}", batch.source.fingerprint);
     report += &counts(batch, &done.plan);
     report += &validation(&issues);
-    report += &balance_check(&book, batch, reading.summary.year)?;
+    // A table of cards or documents holds no balances to compare.
+    if reading.table.is_none() || !batch.entries.is_empty() || !batch.openings.is_empty() {
+        report += &balance_check(&book, batch, reading.year)?;
+    }
     report += &rejected(&done.plan, &issues);
+    if let Some(table) = &reading.table {
+        let path = db.book_path(&request.business)?;
+        if let Some(file) = table.write_rejected(&path, token, &done.plan, &issues)? {
+            let _ = writeln!(report, "השורות שנדחו נכתבו לקובץ: {}", file.display());
+        }
+    }
     book.save_import_report(done.id, &report)?;
     fs::remove_file(&file)?;
     println!("ריצת ייבוא {} הושלמה בעסק {}", done.id, request.business);

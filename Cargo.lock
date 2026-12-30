@@ -523,6 +523,7 @@ dependencies = [
  "auden-store",
  "chrono",
  "clap",
+ "rust_xlsxwriter",
  "tempfile",
  "thiserror",
 ]

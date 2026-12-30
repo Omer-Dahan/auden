@@ -93,6 +93,10 @@ impl Field {
         Self::ALL.iter().copied().find(|field| field.code() == code)
     }
 
+    pub fn codes() -> impl Iterator<Item = &'static str> {
+        Self::ALL.iter().map(|field| field.code())
+    }
+
     fn is_date(self) -> bool {
         matches!(self, Self::Date | Self::DueDate)
     }
@@ -297,6 +301,10 @@ fn normalize(header: &str) -> String {
     words.join(" ").trim_end_matches([':', '.']).to_lowercase()
 }
 
+/// The column a file of rejected rows adds. It does not change the shape of the table, so that
+/// a corrected file finds the template of the original one.
+pub const REASON_COLUMN: &str = "סיבת הדחייה";
+
 /// Normalized headers, numbered so that repeated names stay apart.
 fn header_keys(sheet: &Sheet) -> Vec<String> {
     let mut seen = BTreeMap::<String, u32>::new();
@@ -316,8 +324,11 @@ fn header_keys(sheet: &Sheet) -> Vec<String> {
 pub fn signature(sheet: &Sheet) -> Option<String> {
     sheet.header?;
     let mut digest = Digest::default();
+    let reason = format!("{REASON_COLUMN}#");
     for key in header_keys(sheet) {
-        digest.add(&key);
+        if !key.starts_with(&reason) {
+            digest.add(&key);
+        }
     }
     Some(digest.hex())
 }

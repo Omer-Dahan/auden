@@ -32,6 +32,8 @@ pub struct Built {
     /// Rows of a bank statement, which are not part of the batch.
     pub statement: Vec<StatementEntry>,
     pub issues: Vec<Issue>,
+    /// The source rows behind each row of the batch, by its key.
+    pub origins: BTreeMap<(Section, String), Vec<u32>>,
 }
 
 type Read<T> = Result<T, String>;
@@ -254,12 +256,22 @@ impl Builder {
         *number
     }
 
+    fn origin(&mut self, section: Section, key: &str, line: &Line<'_>) {
+        let rows = self
+            .built
+            .origins
+            .entry((section, key.to_owned()))
+            .or_default();
+        rows.push(line.row.number);
+    }
+
     fn add(&mut self, line: &Line<'_>, options: &Options) -> Read<()> {
         match line.mapping.entity {
             Entity::Accounts => self.account(line),
             Entity::Cards => {
                 let card = line.card()?;
                 let key = line.customer_key(Field::Code)?;
+                self.origin(Section::Customer, &key, line);
                 self.built.batch.customers.push(row(key, card));
                 Ok(())
             }
@@ -284,6 +296,7 @@ impl Builder {
                     group: None,
                     active: true,
                 };
+                self.origin(Section::Item, &number.to_string(), line);
                 self.built.batch.items.push(row(number.to_string(), item));
                 Ok(())
             }
@@ -323,6 +336,7 @@ impl Builder {
             vat_code: None,
             report_section: String::new(),
         };
+        self.origin(Section::Account, &code.to_string(), line);
         self.built
             .batch
             .accounts
@@ -345,6 +359,7 @@ impl Builder {
                 amount: amount.abs(),
             };
             let key = format!("{year}:{account}");
+            self.origin(Section::Opening, &key, line);
             self.built.batch.openings.push(row(key, opening));
         }
         Ok(())
@@ -386,6 +401,7 @@ impl Builder {
             let number = self.number_of(&reference);
             let key = format!("{date}:{reference}:{number}");
             let value = entry(reference, number, lines);
+            self.origin(Section::Entry, &key, line);
             self.built.batch.entries.push(row(key, value));
         } else {
             let account = line.required_integer(Field::Account)?;
@@ -398,9 +414,12 @@ impl Builder {
                 let value = entry(reference, number, Vec::new());
                 self.grouped.insert(key.clone(), value);
             }
+            let mut source = String::new();
             if let Some(entry) = self.grouped.get_mut(&key) {
                 entry.lines.push(posting(account, line.side_of(amount)));
+                source = format!("{date}:{}:{}", key.1, entry.number);
             }
+            self.origin(Section::Entry, &source, line);
         }
         Ok(())
     }
@@ -408,6 +427,7 @@ impl Builder {
     /// Adds the card a document or receipt row describes, once per customer.
     fn source_card(&mut self, line: &Line<'_>) -> Read<String> {
         let key = line.customer_key(Field::Customer)?;
+        self.origin(Section::Customer, &key, line);
         if !line.joined_name().is_empty() && !self.cards.contains(&key) {
             let card = line.card()?;
             self.cards.insert(key.clone());
@@ -455,6 +475,7 @@ impl Builder {
         };
         let total = line.money(Field::Total)?;
         let key = (kind.code(), number);
+        self.origin(Section::Document, &format!("{}:{number}", key.0), line);
         let document = self.documents.entry(key).or_insert_with(|| ImportDocument {
             kind,
             number,
@@ -485,11 +506,12 @@ impl Builder {
     }
 
     fn receipt(&mut self, line: &Line<'_>, amount: Field) -> Read<()> {
-        let number = line.required_integer(Field::Number)?;
+        let number: u32 = line.required_integer(Field::Number)?;
         let date = line.date(Field::Date)?;
         let amount = line.money(amount)?.ok_or("חסר סכום")?;
         let payment = line.payment(amount)?;
         let customer = self.source_card(line)?;
+        self.origin(Section::Receipt, &number.to_string(), line);
         let receipt = self
             .receipts
             .entry(number)
