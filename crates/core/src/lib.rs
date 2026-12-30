@@ -6,6 +6,7 @@ pub mod bank;
 pub mod bank_recon;
 pub mod budget;
 pub mod business;
+pub mod card_match;
 pub mod cash_book;
 pub mod cash_register;
 pub mod cheque;
