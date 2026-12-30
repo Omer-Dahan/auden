@@ -2,11 +2,13 @@
 
 use std::path::Path;
 
+use auden_core::journal::parse_date;
 use auden_core::money::format_agorot;
 use auden_store::{
     BankAccount, BookDb, BusinessDb, ChequeSeries, CodeList, HomeLayout, HomePreset, HomeSection,
-    OptionScreen, SettingCode, SettingList, StoreError,
+    InstitutionKind, OptionScreen, SettingCode, SettingList, StoreError,
 };
+use chrono::{Local, NaiveDate};
 use clap::{Args, Subcommand, ValueEnum};
 
 use crate::HELP_TEMPLATE;
@@ -30,6 +32,9 @@ pub enum SettingsCommand {
         override_usage = "auden --book <מספר עסק> settings set [אפשרויות]"
     )]
     Set(SetArgs),
+    /// מוסד ציבורי ותרומות: סוג המוסד, תיק פקיד שומה ואישור סעיף 46
+    #[command(subcommand, help_template = HELP_TEMPLATE)]
+    Institution(InstitutionCommand),
     /// מסך הבית: כרטיסי הנתונים והפעולות המהירות
     #[command(subcommand, help_template = HELP_TEMPLATE)]
     Home(HomeCommand),
@@ -54,6 +59,55 @@ pub enum SettingsCommand {
     /// חשבוניות ישראל, הזדהות ואיפוס: client-id, user-id
     #[command(subcommand, help_template = HELP_TEMPLATE)]
     IsraelInvoices(InvoicesCommand),
+}
+
+#[derive(Subcommand)]
+pub enum InstitutionCommand {
+    /// הצגת פרטי המוסד ותוקף האישור
+    #[command(help_template = OPTIONS_TEMPLATE)]
+    Show,
+    /// עדכון פרטי המוסד ותוקף האישור
+    #[command(help_template = OPTIONS_TEMPLATE)]
+    Set(InstitutionArgs),
+}
+
+#[derive(Args)]
+#[group(required = true, multiple = true)]
+pub struct InstitutionArgs {
+    /// סוג המוסד: association, public-company, trust, או none לעסק שאינו מוסד
+    #[arg(long, value_name = "סוג")]
+    kind: Option<KindArg>,
+    /// מספר תיק המוסד אצל פקיד השומה
+    #[arg(long, value_name = "מספר")]
+    tax_file: Option<String>,
+    /// תחילת תוקף אישור סעיף 46 (YYYY-MM-DD)
+    #[arg(long, value_name = "תאריך")]
+    section46_from: Option<String>,
+    /// היום האחרון של אישור סעיף 46 (YYYY-MM-DD)
+    #[arg(long, value_name = "תאריך")]
+    section46_until: Option<String>,
+    /// קוד חשבון ההכנסות מתרומות
+    #[arg(long, value_name = "קוד")]
+    income_account: Option<u32>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum KindArg {
+    Association,
+    PublicCompany,
+    Trust,
+    None,
+}
+
+impl From<KindArg> for Option<InstitutionKind> {
+    fn from(kind: KindArg) -> Self {
+        match kind {
+            KindArg::Association => Some(InstitutionKind::Association),
+            KindArg::PublicCompany => Some(InstitutionKind::PublicCompany),
+            KindArg::Trust => Some(InstitutionKind::Trust),
+            KindArg::None => None,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -307,6 +361,7 @@ pub fn run(command: SettingsCommand, db_path: &Path, business: &str) -> Result<(
             set(&book, args)?;
             show(&book)
         }
+        SettingsCommand::Institution(command) => institution(&book, command),
         SettingsCommand::Home(command) => home(&book, command),
         SettingsCommand::Code(command) => codes(&book, command),
         SettingsCommand::SortCode(command) => sort_codes(&book, command),
@@ -327,6 +382,46 @@ pub fn run(command: SettingsCommand, db_path: &Path, business: &str) -> Result<(
             }
         }
     }
+}
+
+fn institution(book: &BookDb, command: InstitutionCommand) -> Result<(), CliError> {
+    if let InstitutionCommand::Set(args) = command {
+        let mut institution = book.institution()?;
+        if let Some(kind) = args.kind {
+            institution.kind = kind.into();
+        }
+        if let Some(tax_file) = args.tax_file {
+            institution.tax_file = tax_file;
+        }
+        if let Some(text) = &args.section46_from {
+            institution.section46_from = Some(parse_date(text)?);
+        }
+        if let Some(text) = &args.section46_until {
+            institution.section46_until = Some(parse_date(text)?);
+        }
+        institution.donation_income_account =
+            args.income_account.or(institution.donation_income_account);
+        book.save_institution(&institution)?;
+    }
+    let institution = book.institution()?;
+    let date = |day: Option<NaiveDate>| day.map_or("-".to_owned(), |d| d.to_string());
+    let account = institution
+        .donation_income_account
+        .map_or("לא הוגדר".to_owned(), |code| code.to_string());
+    println!(
+        "סוג המוסד: {}",
+        institution.kind.map_or("לא מוסד", InstitutionKind::label)
+    );
+    println!("תיק פקיד שומה: {}", institution.tax_file);
+    println!("חשבון הכנסות מתרומות: {account}");
+    println!("אישור סעיף 46 מתאריך: {}", date(institution.section46_from));
+    println!(
+        "אישור סעיף 46 עד תאריך: {}",
+        date(institution.section46_until)
+    );
+    let today = Local::now().date_naive();
+    println!("מצב האישור: {}", institution.approval_on(today).describe());
+    Ok(())
 }
 
 fn home(book: &BookDb, command: HomeCommand) -> Result<(), CliError> {

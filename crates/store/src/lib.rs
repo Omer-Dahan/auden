@@ -118,7 +118,9 @@ pub use register::{CodeList, Donor, RegisterCode};
 pub use retainer::{RetainerCard, RetainerCharge};
 pub use sales::SalesBy;
 pub use setting_list::{ChequeSeries, OptionScreen, SettingCode, SettingList};
-pub use settings::{BookProfile, BookSetup, PrintHeader};
+pub use settings::{
+    ApprovalStatus, BookProfile, BookSetup, Institution, InstitutionKind, PrintHeader,
+};
 pub use shared::{
     create_data_dirs, create_data_file, default_registry, set_data_dir, share_with_group,
 };
@@ -279,6 +281,11 @@ pub enum StoreError {
     FiscalMonth(u32),
     #[error("שם העסק להדפסה הוא שדה חובה")]
     EmptyPrintName,
+    #[error("אישור סעיף 46 מסתיים ({until}) לפני שהוא מתחיל ({from})")]
+    ApprovalPeriod {
+        from: chrono::NaiveDate,
+        until: chrono::NaiveDate,
+    },
     #[error(transparent)]
     Receipt(#[from] ReceiptError),
     #[error(transparent)]

@@ -120,7 +120,7 @@ pub enum SettingsCommand {
     #[command(
         help_template = OPTIONS_TEMPLATE,
         override_usage = "auden --book <מספר עסק> receipt settings set <טבלה> <קוד> <שם> \
-                          [--section46]"
+                          [--section46] [--donation]"
     )]
     Set {
         /// טבלה
@@ -135,6 +135,9 @@ pub enum SettingsCommand {
         /// סוג קבלה של תרומות (סעיף 46)
         #[arg(long)]
         section46: bool,
+        /// סוג קבלה של תרומות ללא אישור סעיף 46
+        #[arg(long)]
+        donation: bool,
     },
     /// ביטול שורה
     #[command(
@@ -400,11 +403,13 @@ fn settings(book: &BookDb, command: SettingsCommand) -> Result<(), CliError> {
             code,
             name,
             section46,
+            donation,
         } => {
             let row = RegisterCode {
                 code,
                 name,
                 section46,
+                donation,
             };
             book.save_register_code(list.into(), &row)?;
             println!("קוד {code} נשמר");
@@ -418,7 +423,8 @@ fn settings(book: &BookDb, command: SettingsCommand) -> Result<(), CliError> {
             println!("{}", list.label());
             for row in book.register_codes(list)? {
                 let mark = if row.section46 { " | סעיף 46" } else { "" };
-                println!("{} | {}{mark}", row.code, row.name);
+                let donation = if row.donation { " | תרומה" } else { "" };
+                println!("{} | {}{mark}{donation}", row.code, row.name);
             }
         }
         SettingsCommand::Section46Until { date } => {

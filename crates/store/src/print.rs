@@ -135,12 +135,12 @@ impl BookDb {
 
     fn heading(&self, customer: i64, mark: Mark, cancelled: bool) -> Result<Heading, StoreError> {
         let header = self.profile()?.header;
-        let number_label = if self.vat_exempt() {
-            "עוסק פטור"
-        } else if self.single_entry() {
-            "עוסק מורשה"
-        } else {
-            "ח.פ"
+        let number_label = match self.institution()?.kind {
+            // An institution is usually VAT exempt, but is not an exempt dealer.
+            Some(kind) => kind.number_label(),
+            None if self.vat_exempt() => "עוסק פטור",
+            None if self.single_entry() => "עוסק מורשה",
+            None => "ח.פ",
         };
         let card = self.find_customer(customer)?.customer;
         let address: Vec<&str> = [card.address.as_str(), card.city.as_str()]

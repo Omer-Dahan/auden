@@ -2,11 +2,10 @@
 //! and deposits, and the donations summary (ריכוז תרומות).
 
 use auden_core::deposit::DepositKind;
-use auden_core::journal::{JournalError, parse_date};
+use auden_core::journal::JournalError;
 use chrono::NaiveDate;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::receipt::conversion;
 use crate::{BankAccount, BookDb, Deposit, Receipt, StoreError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +42,8 @@ pub struct RegisterCode {
     pub name: String,
     /// Only a receipt type can be a section 46 (donation) type.
     pub section46: bool,
+    /// A receipt type for donations that carry no section 46 approval.
+    pub donation: bool,
 }
 
 /// The donations of one donor within a period.
@@ -59,21 +60,24 @@ impl BookDb {
     /// Adds the code to the table, or replaces the row that already has its number.
     pub fn save_register_code(&self, list: CodeList, row: &RegisterCode) -> Result<(), StoreError> {
         let name = row.name.trim();
-        if row.code == 0 || name.is_empty() || (row.section46 && list != CodeList::ReceiptType) {
+        let receipt_only = row.section46 || row.donation;
+        if row.code == 0 || name.is_empty() || (receipt_only && list != CodeList::ReceiptType) {
             return Err(StoreError::InvalidCode);
         }
         self.connection().execute(
-            "INSERT INTO register_code (list, code, name, section46) VALUES (?1, ?2, ?3, ?4) \
+            "INSERT INTO register_code (list, code, name, section46, donation) \
+             VALUES (?1, ?2, ?3, ?4, ?5) \
              ON CONFLICT (list, code) DO UPDATE SET name = excluded.name, \
-             section46 = excluded.section46",
-            params![list.code(), row.code, name, row.section46],
+             section46 = excluded.section46, donation = excluded.donation",
+            params![list.code(), row.code, name, row.section46, row.donation],
         )?;
         Ok(())
     }
 
     pub fn register_codes(&self, list: CodeList) -> Result<Vec<RegisterCode>, StoreError> {
         let mut statement = self.connection().prepare(
-            "SELECT code, name, section46 FROM register_code WHERE list = ?1 ORDER BY code",
+            "SELECT code, name, section46, donation FROM register_code WHERE list = ?1 \
+             ORDER BY code",
         )?;
         let codes = statement
             .query_map([list.code()], |row| {
@@ -81,6 +85,7 @@ impl BookDb {
                     code: row.get(0)?,
                     name: row.get(1)?,
                     section46: row.get(2)?,
+                    donation: row.get(3)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -110,24 +115,13 @@ impl BookDb {
     }
 
     pub fn section46_until(&self) -> Result<Option<NaiveDate>, StoreError> {
-        let date = self.connection().query_row(
-            "SELECT section46_until FROM book_settings",
-            [],
-            |row| {
-                row.get::<_, Option<String>>(0)?
-                    .map(|text| parse_date(&text).map_err(|err| conversion(0, err)))
-                    .transpose()
-            },
-        )?;
-        Ok(date)
+        Ok(self.institution()?.section46_until)
     }
 
     pub fn save_section46_until(&self, date: NaiveDate) -> Result<(), StoreError> {
-        self.connection().execute(
-            "UPDATE book_settings SET section46_until = ?1",
-            [date.to_string()],
-        )?;
-        Ok(())
+        let mut institution = self.institution()?;
+        institution.section46_until = Some(date);
+        self.save_institution(&institution)
     }
 
     /// A new receipt with the customer, notes, type and payment lines of an existing one. It
