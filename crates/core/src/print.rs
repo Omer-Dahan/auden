@@ -9,11 +9,12 @@ use crate::document::{DocumentContent, DocumentError, DocumentTotals, format_qua
 use crate::money::format_ils;
 use crate::receipt::{PaymentMethod, ReceiptContent};
 
-/// Whether this printout is the original or a copy of it.
+/// Whether this printout is the original, a copy of it, or a draft that is neither.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mark {
     Original,
     Copy,
+    Draft,
 }
 
 impl Mark {
@@ -21,6 +22,7 @@ impl Mark {
         match self {
             Self::Original => "מקור",
             Self::Copy => "העתק",
+            Self::Draft => "טיוטה",
         }
     }
 
@@ -29,6 +31,7 @@ impl Mark {
         match self {
             Self::Original => "original",
             Self::Copy => "copy",
+            Self::Draft => "draft",
         }
     }
 }
@@ -53,6 +56,36 @@ pub struct Recipient {
     /// ת"ז, עוסק or ח.פ, empty when unknown.
     pub tax_id: String,
     pub address: String,
+}
+
+/// The wording the income tax rules require of an institution with a section 46 approval.
+const SECTION46_STATEMENT: &str = "למוסד אישור מס הכנסה לענין תרומות לפי סעיף 46 לפקודה";
+
+/// The numbers reported to the Tax Authority for a donor who has no Israeli ID number.
+const NO_ID_NUMBER: &str = "999999999";
+const FOREIGN_NUMBER: &str = "888888888";
+
+/// The donor, as frozen on the donation receipt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DonorId {
+    Person(String),
+    Company(String),
+    Foreign,
+    NoId,
+    Anonymous,
+}
+
+/// What a donation receipt prints on top of what every receipt does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Donation {
+    pub donor: DonorId,
+    /// Whether a section 46 approval covers the receipt.
+    pub approved: bool,
+    /// The number the Tax Authority gave for the report of this receipt.
+    pub report_number: Option<String>,
+    /// The institution's file number at the tax assessor.
+    pub tax_file: String,
+    pub purpose: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +133,7 @@ pub struct PrintPage {
     /// Label and amount. The last one is the amount of the document.
     pub totals: Vec<(String, String)>,
     pub notes: String,
+    pub donation: Option<Donation>,
 }
 
 /// What every kind of printout has, whatever its table holds.
@@ -154,6 +188,7 @@ impl PrintPage {
             rows,
             totals,
             notes: notes.trim().to_owned(),
+            donation: None,
         }
     }
 
@@ -247,9 +282,52 @@ impl PrintPage {
         )
     }
 
+    /// A receipt for a donation. The heading names the donor as frozen on the receipt.
+    pub fn donation_receipt(
+        heading: Heading,
+        number: u32,
+        content: &ReceiptContent,
+        total: i64,
+        donation: Donation,
+    ) -> Self {
+        Self {
+            title: format!("קבלה על תרומה מספר {number}"),
+            donation: Some(donation),
+            ..Self::receipt(heading, number, content, total)
+        }
+    }
+
+    /// What must stand out on a donation receipt, above the donor. Empty for any other page.
+    pub fn donation_headlines(&self) -> Vec<String> {
+        let Some(donation) = &self.donation else {
+            return Vec::new();
+        };
+        if !donation.approved {
+            return Vec::new();
+        }
+        let report = match &donation.report_number {
+            Some(number) => format!("מספר אישור דיווח התרומה לרשות המסים {number}"),
+            None => "טרם דווח לרשות המסים".to_owned(),
+        };
+        vec![SECTION46_STATEMENT.to_owned(), report]
+    }
+
+    /// What the money was received for. Empty for any page but a donation receipt.
+    pub fn donation_lines(&self) -> Vec<String> {
+        let Some(donation) = &self.donation else {
+            return Vec::new();
+        };
+        let mut lines = vec!["מהות התקבול: תרומה".to_owned()];
+        if !donation.purpose.is_empty() {
+            lines.push(format!("ייעוד התרומה: {}", donation.purpose));
+        }
+        lines
+    }
+
     /// The business details under its name, one per line.
     pub fn seller_lines(&self) -> Vec<String> {
         let seller = &self.seller;
+        let tax_file = self.donation.as_ref().map(|d| &d.tax_file);
         [
             (seller.number_label.as_str(), &seller.number),
             ("כתובת", &seller.address),
@@ -257,6 +335,7 @@ impl PrintPage {
             ("דוא\"ל", &seller.email),
         ]
         .into_iter()
+        .chain(tax_file.map(|number| ("תיק מוסד אצל פקיד השומה", number)))
         .filter(|(_, value)| !value.is_empty())
         .map(|(label, value)| format!("{label}: {value}"))
         .collect()
@@ -264,12 +343,34 @@ impl PrintPage {
 
     pub fn recipient_lines(&self) -> Vec<String> {
         let recipient = &self.recipient;
-        let mut lines = vec![
-            format!("לכבוד: {}", recipient.name),
-            format!("מספר לקוח: {}", recipient.number),
-        ];
-        if !recipient.tax_id.is_empty() {
-            lines.push(format!("מספר מזהה: {}", recipient.tax_id));
+        let donor = self.donation.as_ref().map(|d| &d.donor);
+        let mut lines = match donor {
+            // The name says that the donor is anonymous, and nothing else identifies them.
+            Some(DonorId::Anonymous) => {
+                return vec![
+                    format!("שם התורם: {}", recipient.name),
+                    format!("מספר זהות: {NO_ID_NUMBER}"),
+                ];
+            }
+            Some(_) => vec![
+                format!("שם התורם: {}", recipient.name),
+                format!("מספר תורם: {}", recipient.number),
+            ],
+            None => vec![
+                format!("לכבוד: {}", recipient.name),
+                format!("מספר לקוח: {}", recipient.number),
+            ],
+        };
+        match donor {
+            Some(DonorId::Person(id)) => lines.push(format!("מספר זהות: {id}")),
+            Some(DonorId::Company(id)) => lines.push(format!("מספר תאגיד: {id}")),
+            Some(DonorId::Foreign) => lines.push(format!("תושב חוץ, מספר: {FOREIGN_NUMBER}")),
+            Some(DonorId::NoId) => lines.push(format!("מספר זהות: {NO_ID_NUMBER}")),
+            Some(DonorId::Anonymous) => {}
+            None if !recipient.tax_id.is_empty() => {
+                lines.push(format!("מספר מזהה: {}", recipient.tax_id));
+            }
+            None => {}
         }
         if !recipient.address.is_empty() {
             lines.push(format!("כתובת: {}", recipient.address));
@@ -279,9 +380,13 @@ impl PrintPage {
 
     pub fn to_html(&self) -> String {
         let title = escape(&self.title);
+        let donation_style = match self.donation {
+            Some(_) => DONATION_STYLE,
+            None => "",
+        };
         let mut html = format!(
             "<!doctype html>\n<html lang=\"he\" dir=\"rtl\">\n<head>\n<meta charset=\"utf-8\">\n\
-             <title>{title}</title>\n<style>{STYLE}</style>\n</head>\n<body>\n<header>\n<div>\n\
+             <title>{title}</title>\n<style>{STYLE}{donation_style}</style>\n</head>\n<body>\n<header>\n<div>\n\
              <p class=\"seller\">{}</p>\n",
             escape(&self.seller.name)
         );
@@ -296,6 +401,10 @@ impl PrintPage {
         if self.cancelled {
             html.push_str("<p class=\"cancelled\">מסמך מבוטל</p>\n");
         }
+        for line in self.donation_headlines() {
+            let _ = writeln!(html, "<p class=\"donation\">{}</p>", escape(&line));
+        }
+        paragraphs(&mut html, &self.donation_lines());
         html.push_str("<section>\n");
         paragraphs(&mut html, &self.recipient_lines());
         html.push_str("</section>\n<table class=\"lines\">\n<thead><tr>");
@@ -367,6 +476,8 @@ th, td { text-align: right; padding: 6px 4px; vertical-align: top; }
 .notes { margin-top: 16px; white-space: pre-wrap; }
 .signature { width: 60mm; margin: 72px auto 0 0; border-top: 1px solid #111; padding-top: 4px; }
 ";
+
+const DONATION_STYLE: &str = ".donation { font-size: 13pt; font-weight: 700; }\n";
 
 fn paragraphs(html: &mut String, lines: &[String]) {
     for line in lines {

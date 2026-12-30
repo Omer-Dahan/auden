@@ -1,13 +1,14 @@
 //! The `auden receipt` subcommands. They work on the book selected with `--book`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use auden_core::journal::parse_date;
 use auden_core::money::{format_agorot, parse_agorot};
+use auden_core::print::Mark;
 use auden_core::receipt::{Cheque, Payment, PaymentMethod, ReceiptContent};
 use auden_store::{
-    Allocation, BookDb, BusinessDb, CodeList, DonationContent, DonationError, RegisterCode,
-    StoreError,
+    Allocation, BookDb, BusinessDb, CodeList, DonationContent, DonationError, PrintSource,
+    RegisterCode, StoreError,
 };
 use clap::{Args, Subcommand, ValueEnum};
 
@@ -26,6 +27,26 @@ pub enum ReceiptCommand {
                           --customer <מספר כרטיס> --pay <אמצעי|סכום> [אפשרויות]"
     )]
     Add(AddArgs),
+    /// הדפסת קבלה לקובצי HTML ו-PDF
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> receipt print <מספר> --out <תיקייה> \
+                          [--copy | --draft]"
+    )]
+    Print {
+        /// מספר הקבלה
+        #[arg(value_name = "מספר")]
+        number: u32,
+        /// תיקייה לשמירת הקבצים
+        #[arg(long, value_name = "תיקייה")]
+        out: PathBuf,
+        /// העתק ולא מקור
+        #[arg(long, conflicts_with = "draft")]
+        copy: bool,
+        /// טיוטה, גם לקבלת תרומה שעוד לא דווחה
+        #[arg(long)]
+        draft: bool,
+    },
     /// ביטול קבלה
     #[command(
         help_template = OPTIONS_TEMPLATE,
@@ -317,6 +338,20 @@ pub fn run(command: ReceiptCommand, db_path: &Path, business: &str) -> Result<()
             if receipt.withheld > 0 {
                 println!("מס שנוכה במקור: {}", format_agorot(receipt.withheld));
             }
+        }
+        ReceiptCommand::Print {
+            number,
+            out,
+            copy,
+            draft,
+        } => {
+            let mark = match (copy, draft) {
+                (true, _) => Mark::Copy,
+                (_, true) => Mark::Draft,
+                _ => Mark::Original,
+            };
+            let files = book.export_print(PrintSource::Receipt(number), mark, &out)?;
+            println!("{}\n{}", files.html.display(), files.pdf.display());
         }
         ReceiptCommand::Cancel(args) => {
             // The parser lets only the one receipt type through.

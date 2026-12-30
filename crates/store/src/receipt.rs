@@ -56,6 +56,8 @@ pub enum DonationError {
     EmptyReportNumber,
     #[error("מספר הדיווח {0} כבר רשום")]
     ReportNumberTaken(String),
+    #[error("אי אפשר להדפיס מקור של קבלה {0} לפני שהוזן מספר הדיווח. אפשר להדפיס טיוטה")]
+    OriginalUnreported(u32),
 }
 
 /// How the donor is identified on the receipt.

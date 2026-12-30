@@ -111,6 +111,7 @@ pub use journal::{
 pub use maintenance::{ForeignImport, Imported};
 pub use management::NumberSeries;
 pub use opening::YearAuditRow;
+pub use pdf::pdf_lines;
 pub use print::{PrintFiles, PrintSource};
 pub use purchase::{ImportDeclaration, Purchase, PurchaseKind, SelfInvoice};
 pub use receipt::{

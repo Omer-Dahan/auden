@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 
 use auden_core::document::DocumentTotals;
 use auden_core::journal::parse_date;
-use auden_core::print::{Heading, Mark, PrintPage, Recipient, Seller};
+use auden_core::print::{Donation, DonorId, Heading, Mark, PrintPage, Recipient, Seller};
 use rusqlite::{OptionalExtension, params};
 
-use crate::{BookDb, StoreError, pdf};
+use crate::{BookDb, DonationError, DonationRecord, DonorIdentity, StoreError, pdf};
 
 /// Which document to print.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,8 +93,21 @@ impl BookDb {
             PrintSource::Receipt(number) => {
                 let receipt = self.receipt(number)?;
                 let cancelled = receipt.cancelled_on.is_some();
-                let heading = self.heading(receipt.content.customer, mark, cancelled)?;
-                let page = PrintPage::receipt(heading, number, &receipt.content, receipt.total);
+                let mut heading = self.heading(receipt.content.customer, mark, cancelled)?;
+                let page = match self.donation_record(number)? {
+                    Some(record) => {
+                        heading.recipient.name.clone_from(&record.donor_name);
+                        let donation = self.printed_donation(number, mark, record)?;
+                        PrintPage::donation_receipt(
+                            heading,
+                            number,
+                            &receipt.content,
+                            receipt.total,
+                            donation,
+                        )
+                    }
+                    None => PrintPage::receipt(heading, number, &receipt.content, receipt.total),
+                };
                 Ok((number, page))
             }
             PrintSource::CreditNote(number) => {
@@ -131,6 +144,42 @@ impl BookDb {
                 Ok((number, page))
             }
         }
+    }
+
+    /// The donation part of a printout. The original of a section 46 receipt waits for the
+    /// report number, which is a condition of the approval.
+    fn printed_donation(
+        &self,
+        number: u32,
+        mark: Mark,
+        record: DonationRecord,
+    ) -> Result<Donation, StoreError> {
+        let report_number: Option<String> = self
+            .connection()
+            .query_row(
+                "SELECT report_number FROM donation_report \
+                 WHERE receipt_number = ?1 AND cancellation = 0",
+                [number],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if mark == Mark::Original && record.approved && report_number.is_none() {
+            return Err(DonationError::OriginalUnreported(number).into());
+        }
+        let id = record.id_number.unwrap_or_default();
+        Ok(Donation {
+            donor: match record.identity {
+                DonorIdentity::Person => DonorId::Person(id),
+                DonorIdentity::Company => DonorId::Company(id),
+                DonorIdentity::Foreign => DonorId::Foreign,
+                DonorIdentity::NoId => DonorId::NoId,
+                DonorIdentity::Anonymous => DonorId::Anonymous,
+            },
+            approved: record.approved,
+            report_number,
+            tax_file: self.institution()?.tax_file,
+            purpose: record.purpose,
+        })
     }
 
     fn heading(&self, customer: i64, mark: Mark, cancelled: bool) -> Result<Heading, StoreError> {

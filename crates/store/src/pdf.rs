@@ -96,6 +96,8 @@ struct Layout {
     pages: Vec<Vec<Shape>>,
     /// The top of the next line on the last page.
     y: f32,
+    /// Every line of text drawn so far, in reading order.
+    lines: Vec<String>,
 }
 
 impl Layout {
@@ -172,6 +174,7 @@ impl Layout {
 
     /// One line of text with its top at the current position, which does not move.
     fn text(&mut self, text: &str, style: Style, at: f32, edge: Edge) {
+        self.lines.push(text.to_owned());
         let runs = self.runs(text, style);
         let mut x = match edge {
             Edge::Left => at,
@@ -276,6 +279,12 @@ impl Layout {
         if page.cancelled {
             self.paragraph("מסמך מבוטל", heading, RIGHT - LEFT);
         }
+        for line in page.donation_headlines() {
+            self.paragraph(&line, heading, RIGHT - LEFT);
+        }
+        for line in page.donation_lines() {
+            self.paragraph(&line, PLAIN, RIGHT - LEFT);
+        }
         self.y += 10.0;
         for line in page.recipient_lines() {
             self.paragraph(&line, PLAIN, RIGHT - LEFT);
@@ -337,15 +346,27 @@ impl Layout {
     }
 }
 
-pub(crate) fn render(page: &PrintPage) -> Result<Vec<u8>, StoreError> {
+fn laid_out(page: &PrintPage) -> Result<Layout, StoreError> {
     let mut layout = Layout {
         regular: Face::load(REGULAR)?,
         bold: Face::load(BOLD)?,
         pages: vec![Vec::new()],
         y: MARGIN,
+        lines: Vec::new(),
     };
     layout.lay_out(page);
     layout.number_pages();
+    Ok(layout)
+}
+
+/// The lines the PDF of a page draws, in reading order. The PDF itself holds glyphs in visual
+/// order, so this is what its text is checked by.
+pub fn pdf_lines(page: &PrintPage) -> Result<Vec<String>, StoreError> {
+    Ok(laid_out(page)?.lines)
+}
+
+pub(crate) fn render(page: &PrintPage) -> Result<Vec<u8>, StoreError> {
+    let layout = laid_out(page)?;
 
     let settings = PageSettings::from_wh(WIDTH, HEIGHT)
         .ok_or_else(|| StoreError::Pdf("גודל עמוד לא תקין".to_owned()))?;
