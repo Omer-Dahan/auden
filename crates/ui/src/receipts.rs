@@ -15,9 +15,12 @@ use auden_store::{
     InstitutionKind, OpenDocument, PrintSource, Receipt, RegisterCode, StoreError,
 };
 use chrono::NaiveDate;
-use gpui::{AnyElement, Context, Div, Entity, Stateful, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, Stateful, Window,
+    div, prelude::*, px,
+};
 
-use crate::doc_new;
+use crate::doc_new::{self, FormKey};
 use crate::documents::{day, ils, parse_day};
 use crate::field::Field;
 use crate::kit::{self, Icon, MenuItem, Tone, Variant, ltr, t};
@@ -28,6 +31,7 @@ const METHODS: [&str; 4] = ["מזומן", "צ'ק", "העברה בנקאית", "�
 const CHEQUE: usize = 1;
 /// How many customers are offered under the search box.
 const OFFERED: usize = 5;
+const KEYS: &str = "Enter לשדה הבא, חץ למטה להצעות, Ctrl+Enter שמירה, Esc ביטול";
 /// How a donor may be identified; the first leaves it to the customer's card.
 const IDENTITIES: [(&str, Option<DonorIdentity>); 6] = [
     ("לפי כרטיס הלקוח", None),
@@ -271,6 +275,12 @@ struct Form {
     /// A save was attempted, so every error is shown.
     tried: bool,
     failed: Option<String>,
+    /// The customers offered under the search box.
+    offers: Vec<FocusHandle>,
+    /// Cancel was pressed once on a form with something in it.
+    leaving: bool,
+    /// The box to focus when the form is next drawn.
+    land: Option<FocusHandle>,
 }
 
 impl Form {
@@ -298,6 +308,42 @@ impl Form {
                 self.rate.gross_of(net, typed).unwrap_or(net)
             }
         }
+    }
+
+    /// The boxes of the form in the order Enter walks them.
+    fn boxes(&self, cx: &App) -> Vec<FocusHandle> {
+        let mut fields: Vec<&Entity<Field>> = Vec::new();
+        if self.existing.is_none() {
+            fields.push(&self.date);
+            if self.customer.is_none() {
+                fields.push(&self.search);
+            }
+            fields.extend(self.donation.as_ref().map(|d| &d.purpose));
+            for line in &self.payments {
+                fields.push(&line.amount);
+                if line.method == CHEQUE {
+                    fields.extend([&line.bank, &line.branch, &line.number, &line.due]);
+                }
+            }
+        }
+        if self.donation.is_none() {
+            fields.extend(self.open.iter().map(|(_, field)| field));
+        }
+        fields.into_iter().map(|f| f.focus_handle(cx)).collect()
+    }
+
+    /// Something was typed that leaving would lose.
+    fn dirty(&self, cx: &App) -> bool {
+        let typed = |field: &Entity<Field>| !field.read(cx).text().is_empty();
+        let picked = self.existing.is_none() && self.customer.is_some();
+        picked
+            || typed(&self.search)
+            || self.donation.as_ref().is_some_and(|d| typed(&d.purpose))
+            || self.open.iter().any(|(_, field)| typed(field))
+            || self.payments.iter().any(|p| {
+                let fields = [&p.amount, &p.bank, &p.branch, &p.number, &p.due];
+                fields.into_iter().any(typed)
+            })
     }
 
     fn closing(&self, cx: &gpui::App) -> Closing {
@@ -406,11 +452,134 @@ impl Receipts {
             open: Vec::new(),
             tried: false,
             failed: None,
+            offers: doc_new::offer_handles(cx),
+            leaving: false,
+            land: None,
         });
         if new {
             self.add_payment(cx);
         }
         self.choose(customer, cx);
+        if let Some(form) = &mut self.form {
+            form.land = match new {
+                true => Some(form.search.focus_handle(cx)),
+                false => form.boxes(cx).into_iter().next(),
+            };
+        }
+    }
+
+    pub fn take_land(&mut self) -> Option<FocusHandle> {
+        self.form.as_mut()?.land.take()
+    }
+
+    /// The customers the search box offers.
+    fn found_customers(&self, cx: &App) -> Vec<(i64, String)> {
+        let (Some(form), Ok(loaded)) = (&self.form, &self.loaded) else {
+            return Vec::new();
+        };
+        if form.existing.is_some() || form.customer.is_some() {
+            return Vec::new();
+        }
+        let search = form.search.read(cx).text().trim().to_lowercase();
+        loaded
+            .customers
+            .iter()
+            .filter(|c| c.1.to_lowercase().contains(&search))
+            .take(OFFERED)
+            .cloned()
+            .collect()
+    }
+
+    /// Picks the customer from the search and moves on to the money.
+    fn take_customer(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        self.choose(Some(id), cx);
+        let first = self.form.as_ref().and_then(|f| f.payments.first());
+        if let Some(line) = first {
+            doc_new::focus_on(&line.amount.focus_handle(cx), window, cx);
+        }
+    }
+
+    /// Enter in a box goes to the next one. On the customer search it picks the first name.
+    fn next_box(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(form) = &self.form else {
+            return false;
+        };
+        if form.customer.is_none() && form.search.focus_handle(cx).is_focused(window) {
+            if let Some(&(id, _)) = self.found_customers(cx).first() {
+                self.take_customer(id, window, cx);
+            }
+            return true;
+        }
+        let boxes = form.boxes(cx);
+        let Some(at) = boxes.iter().position(|f| f.is_focused(window)) else {
+            return false;
+        };
+        if let Some(next) = boxes.get(at + 1) {
+            doc_new::focus_on(next, window, cx);
+        }
+        true
+    }
+
+    fn arrow(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let found = self.found_customers(cx).len();
+        let Some(form) = &self.form else {
+            return false;
+        };
+        let search = form.search.focus_handle(cx);
+        doc_new::walk_offers(&search, &form.offers[..found], down, window, cx)
+    }
+
+    /// The keys of the form that act before the focused control sees them.
+    pub fn screen_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.form.is_none() {
+            return;
+        }
+        let taken = match doc_new::form_key(event, cx) {
+            Some(FormKey::Save) => {
+                self.save(cx);
+                true
+            }
+            Some(FormKey::Next) => self.next_box(window, cx),
+            Some(FormKey::Up) => self.arrow(false, window, cx),
+            Some(FormKey::Down) => self.arrow(true, window, cx),
+            None => false,
+        };
+        if taken {
+            cx.stop_propagation();
+            window.prevent_default();
+        }
+    }
+
+    pub fn escape(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        if self.form.is_some() && doc_new::is_escape(event) {
+            self.cancel(cx);
+            cx.stop_propagation();
+        }
+    }
+
+    /// Back to the list. A form with something in it asks for a second press.
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        kit::close_menu();
+        match &mut self.form {
+            Some(form) if !form.leaving && form.dirty(cx) => {
+                form.leaving = true;
+                cx.notify();
+            }
+            _ => self.visit(cx),
+        }
+    }
+
+    /// The customer and the total of the listed receipt for this customer's money.
+    #[cfg(test)]
+    pub fn listed(&self, total: i64) -> Option<String> {
+        let loaded = self.loaded.as_ref().ok()?;
+        let found = loaded.receipts.iter().find(|r| r.total == total)?;
+        Some(loaded.name(found.content.customer).to_owned())
     }
 
     pub fn start_new(&mut self, cx: &mut Context<Self>) {
@@ -663,12 +832,14 @@ impl Receipts {
                 .on_click(cx.listener(|this, _, _, cx| this.start_new(cx)));
             return Some(new.into_any_element());
         }
-        let cancel = kit::button("receipt-cancel", t("ביטול"), Variant::Standard).on_click(
-            cx.listener(|this, _, _, cx| {
-                kit::close_menu();
-                this.visit(cx);
-            }),
-        );
+        let leaving = self.form.as_ref().is_some_and(|f| f.leaving);
+        let (label, variant) = if leaving {
+            ("יציאה בלי שמירה", Variant::DangerQuiet)
+        } else {
+            ("ביטול", Variant::Standard)
+        };
+        let cancel = kit::button("receipt-cancel", t(label), variant)
+            .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)));
         let save = kit::button("receipt-save", t("שמירה"), Variant::Primary)
             .on_click(cx.listener(|this, _, _, cx| this.save(cx)));
         let row = kit::row()
@@ -815,7 +986,10 @@ impl Receipts {
             .failed
             .as_ref()
             .map(|e| kit::banner(Tone::Bad, t("הקבלה לא נשמרה"), Some(t(e))));
-        let mut groups = kit::groups().children(failed);
+        let leaving = form
+            .leaving
+            .then(|| doc_new::leaving_banner("הקבלה עוד לא נשמרה"));
+        let mut groups = kit::groups().children(failed).children(leaving);
         match &form.existing {
             Some(receipt) => {
                 let title = format!("קבלה {}", ltr(receipt.number.to_string()));
@@ -854,7 +1028,10 @@ impl Receipts {
                 available.saturating_sub(closing.sum),
             ));
         }
-        groups.child(kit::stack(totals)).children(over)
+        groups
+            .child(kit::stack(totals))
+            .children(over)
+            .child(kit::note(t(KEYS)))
     }
 
     fn header(&self, form: &Form, loaded: &Loaded, cx: &mut Context<Self>) -> Div {
@@ -874,7 +1051,12 @@ impl Receipts {
         let customer = kit::setting(t("לקוח")).err(missing);
         if let Some(id) = form.customer {
             let change = kit::button("receipt-customer-change", t("החלפה"), Variant::Subtle)
-                .on_click(cx.listener(|this, _, _, cx| this.choose(None, cx)));
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.choose(None, cx);
+                    if let Some(form) = &mut this.form {
+                        form.land = Some(form.search.focus_handle(cx));
+                    }
+                }));
             let end = kit::row()
                 .items_center()
                 .gap(px(th::S_12))
@@ -887,16 +1069,16 @@ impl Receipts {
                     .sub(t("הקלדה מסננת לפי שם"))
                     .end(div().w(px(260.)).child(form.search.clone())),
             );
-            let search = form.search.read(cx).text().trim().to_lowercase();
-            let found: Vec<Stateful<Div>> = loaded
-                .customers
-                .iter()
-                .filter(|c| c.1.to_lowercase().contains(&search))
-                .take(OFFERED)
-                .map(|(id, name)| {
-                    let id = *id;
-                    doc_new::offer(("receipt-customer", id as u64), t(name))
-                        .on_click(cx.listener(move |this, _, _, cx| this.choose(Some(id), cx)))
+            let found: Vec<Stateful<Div>> = self
+                .found_customers(cx)
+                .into_iter()
+                .zip(&form.offers)
+                .map(|((id, name), focus)| {
+                    doc_new::offer(("receipt-customer", id as u64), t(&name))
+                        .track_focus(focus)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.take_customer(id, window, cx)
+                        }))
                 })
                 .collect();
             let none = found

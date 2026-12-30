@@ -220,6 +220,43 @@ impl Documents {
         }
     }
 
+    pub fn take_land(&mut self, cx: &mut Context<Self>) -> Option<gpui::FocusHandle> {
+        let form = self.form.as_ref()?;
+        form.update(cx, |form, _| form.take_land())
+    }
+
+    /// The keys of the form that act before the focused control sees them.
+    pub fn screen_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(form) = &self.form {
+            form.update(cx, |form, cx| form.screen_key(event, window, cx));
+        }
+    }
+
+    pub fn escape(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
+        if let Some(form) = &self.form
+            && doc_new::is_escape(event)
+        {
+            form.update(cx, |form, cx| form.cancel(cx));
+            cx.stop_propagation();
+        }
+    }
+
+    /// The customer of the listed document whose lines come to this much before VAT.
+    #[cfg(test)]
+    pub fn listed(&self, subtotal: i64) -> Option<String> {
+        let loaded = self.loaded.as_ref().ok()?;
+        let found = loaded.documents.iter().find(|d| {
+            let lines = &d.content.lines;
+            lines.iter().filter_map(|l| l.total().ok()).sum::<i64>() == subtotal
+        })?;
+        loaded.customers.get(&found.content.customer).cloned()
+    }
+
     /// The buttons beside the page title.
     pub fn actions(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if let Some(form) = &self.form {

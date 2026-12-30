@@ -12,7 +12,8 @@ use auden_core::money::{format_agorot, parse_agorot};
 use auden_store::{BookDb, BusinessDb, Document, StoreError};
 use chrono::NaiveDate;
 use gpui::{
-    AnyElement, Context, Div, Entity, EventEmitter, SharedString, Stateful, div, prelude::*, px,
+    AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
+    SharedString, Stateful, Window, div, prelude::*, px,
 };
 
 use crate::documents::{day, ils, parse_day};
@@ -23,6 +24,74 @@ use crate::theme as th;
 const KINDS: [DocumentKind; 2] = [DocumentKind::TaxInvoice, DocumentKind::InvoiceReceipt];
 /// How many customers or items are offered under a search box.
 const OFFERED: usize = 5;
+const KEYS: &str = "Enter לשדה הבא, חץ למטה להצעות, Ctrl+Enter שמירה והפקה, Esc ביטול";
+
+/// The keys the document and receipt forms handle before the focused control sees them.
+pub(crate) enum FormKey {
+    Save,
+    Next,
+    Up,
+    Down,
+}
+
+pub(crate) fn form_key(event: &KeyDownEvent, cx: &App) -> Option<FormKey> {
+    let key = &event.keystroke;
+    let plain = !key.modifiers.modified();
+    match key.key.as_str() {
+        "enter" if key.modifiers.secondary(cx) => Some(FormKey::Save),
+        "enter" if plain => Some(FormKey::Next),
+        "up" if plain => Some(FormKey::Up),
+        "down" if plain => Some(FormKey::Down),
+        _ => None,
+    }
+}
+
+/// Escape with nothing held; an open menu has already taken its own.
+pub(crate) fn is_escape(event: &KeyDownEvent) -> bool {
+    event.keystroke.key == "escape" && !event.keystroke.modifiers.modified()
+}
+
+pub(crate) fn focus_on(next: &FocusHandle, window: &mut Window, cx: &mut App) {
+    window.focus(next, cx);
+    // What it is on may not be drawn yet.
+    window.on_next_frame(kit::reveal_focus);
+}
+
+/// A focus handle for every name a search box can offer.
+pub(crate) fn offer_handles(cx: &mut App) -> Vec<FocusHandle> {
+    (0..OFFERED)
+        .map(|_| cx.focus_handle().tab_index(0).tab_stop(true))
+        .collect()
+}
+
+/// Up and Down between a search box and the names offered under it. False leaves the key alone.
+pub(crate) fn walk_offers(
+    search: &FocusHandle,
+    offers: &[FocusHandle],
+    down: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let at = offers.iter().position(|f| f.is_focused(window));
+    let next = match at {
+        None if down && search.is_focused(window) => offers.first(),
+        Some(at) if down => offers.get(at + 1).or(offers.get(at)),
+        Some(0) => Some(search),
+        Some(at) => offers.get(at - 1),
+        None => None,
+    };
+    let Some(next) = next else {
+        return false;
+    };
+    focus_on(next, window, cx);
+    true
+}
+
+/// The warning a form shows after the first Escape.
+pub(crate) fn leaving_banner(title: &str) -> Div {
+    let what = t("לחיצה נוספת על יציאה תמחק את מה שהוקלד");
+    kit::banner(kit::Tone::Warn, t(title), Some(what))
+}
 
 /// One line as typed.
 #[derive(Clone, Default)]
@@ -167,6 +236,8 @@ struct LineFields {
     quantity: Entity<Field>,
     price: Entity<Field>,
     item: Option<(u32, String)>,
+    /// The item cards offered under the description.
+    offers: Vec<FocusHandle>,
 }
 
 impl LineFields {
@@ -200,6 +271,12 @@ pub struct NewDocument {
     /// A save was attempted, so every error is shown.
     tried: bool,
     failed: Option<String>,
+    /// The customers offered under the search box.
+    offers: Vec<FocusHandle>,
+    /// Cancel was pressed once on a form with something in it.
+    leaving: bool,
+    /// The box to focus when the form is next drawn.
+    land: Option<FocusHandle>,
 }
 
 impl EventEmitter<Event> for NewDocument {}
@@ -227,18 +304,23 @@ impl NewDocument {
         let date = new_field(true, cx);
         let today = day(chrono::Local::now().date_naive());
         date.update(cx, |f, cx| f.set(&today, cx));
+        let search = new_field(false, cx);
+        let land = Some(search.focus_handle(cx));
         let mut this = NewDocument {
             db,
             book,
             choices,
             kind: 0,
             date,
-            search: new_field(false, cx),
+            search,
             customer: None,
             lines: Vec::new(),
             next_line: 0,
             tried: false,
             failed: None,
+            offers: offer_handles(cx),
+            leaving: false,
+            land,
         };
         this.add_line(cx);
         this
@@ -251,6 +333,7 @@ impl NewDocument {
             quantity: new_field(true, cx),
             price: new_field(true, cx),
             item: None,
+            offers: offer_handles(cx),
         };
         line.quantity.update(cx, |f, cx| f.set("1", cx));
         self.next_line += 1;
@@ -286,6 +369,15 @@ impl NewDocument {
 
     pub fn save(&mut self, cx: &mut Context<Self>) {
         kit::close_menu();
+        // Enter past the last price opens a row; one left empty is not part of the document.
+        while self.lines.len() > 1
+            && self.lines.last().is_some_and(|l| {
+                let text = l.text(cx);
+                text.description.trim().is_empty() && text.price.trim().is_empty()
+            })
+        {
+            self.lines.pop();
+        }
         self.tried = true;
         self.failed = None;
         if let Ok(content) = self.draft(cx).check() {
@@ -320,14 +412,169 @@ impl NewDocument {
         }
     }
 
+    pub fn take_land(&mut self) -> Option<FocusHandle> {
+        self.land.take()
+    }
+
+    /// The customers the search box offers.
+    fn found_customers(&self, cx: &App) -> Vec<(i64, String)> {
+        let Ok(choices) = &self.choices else {
+            return Vec::new();
+        };
+        if self.customer.is_some() {
+            return Vec::new();
+        }
+        let search = self.search.read(cx).text().trim().to_lowercase();
+        choices
+            .customers
+            .iter()
+            .filter(|c| c.1.to_lowercase().contains(&search))
+            .take(OFFERED)
+            .cloned()
+            .collect()
+    }
+
+    /// Item cards whose name or number holds what was typed, until one is picked.
+    fn found_items(&self, text: &LineText) -> Vec<&Item> {
+        let typed = text.description.trim().to_lowercase();
+        let linked = text
+            .item
+            .as_ref()
+            .is_some_and(|(_, n)| n.to_lowercase() == typed);
+        let Ok(choices) = &self.choices else {
+            return Vec::new();
+        };
+        choices
+            .items
+            .iter()
+            .filter(|_| !typed.is_empty() && !linked)
+            .filter(|i| i.name.to_lowercase().contains(&typed) || i.number.to_string() == typed)
+            .take(OFFERED)
+            .collect()
+    }
+
+    fn choose(&mut self, customer: i64, window: &mut Window, cx: &mut Context<Self>) {
+        self.customer = Some(customer);
+        if let Some(line) = self.lines.first() {
+            focus_on(&line.description.focus_handle(cx), window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Puts the item on the line and moves on to its quantity.
+    fn take_item(&mut self, id: u64, number: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.lines.iter().position(|l| l.id == id) else {
+            return;
+        };
+        self.pick(index, number, cx);
+        focus_on(&self.lines[index].quantity.focus_handle(cx), window, cx);
+    }
+
+    /// The boxes of the form in the order Enter walks them.
+    fn boxes(&self, cx: &App) -> Vec<FocusHandle> {
+        let mut boxes = vec![self.date.focus_handle(cx)];
+        if self.customer.is_none() {
+            boxes.push(self.search.focus_handle(cx));
+        }
+        for line in &self.lines {
+            let fields = [&line.description, &line.quantity, &line.price];
+            boxes.extend(fields.map(|f| f.focus_handle(cx)));
+        }
+        boxes
+    }
+
+    /// Enter in a box goes to the next one, and from the last price to a new row. On the
+    /// customer search it picks the first name offered.
+    fn next_box(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.customer.is_none() && self.search.focus_handle(cx).is_focused(window) {
+            if let Some(&(id, _)) = self.found_customers(cx).first() {
+                self.choose(id, window, cx);
+            }
+            return true;
+        }
+        let boxes = self.boxes(cx);
+        let Some(at) = boxes.iter().position(|f| f.is_focused(window)) else {
+            return false;
+        };
+        if let Some(next) = boxes.get(at + 1) {
+            focus_on(next, window, cx);
+        } else if let Some(line) = self.lines.last()
+            && !line.description.read(cx).text().trim().is_empty()
+        {
+            self.add_line(cx);
+            if let Some(line) = self.lines.last() {
+                focus_on(&line.description.focus_handle(cx), window, cx);
+            }
+        }
+        true
+    }
+
+    fn arrow(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let found = self.found_customers(cx).len();
+        let search = self.search.focus_handle(cx);
+        if walk_offers(&search, &self.offers[..found], down, window, cx) {
+            return true;
+        }
+        self.lines.iter().any(|line| {
+            let found = self.found_items(&line.text(cx)).len();
+            let description = line.description.focus_handle(cx);
+            walk_offers(&description, &line.offers[..found], down, window, cx)
+        })
+    }
+
+    pub fn screen_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let taken = match form_key(event, cx) {
+            Some(FormKey::Save) => {
+                self.save(cx);
+                true
+            }
+            Some(FormKey::Next) => self.next_box(window, cx),
+            Some(FormKey::Up) => self.arrow(false, window, cx),
+            Some(FormKey::Down) => self.arrow(true, window, cx),
+            None => false,
+        };
+        if taken {
+            cx.stop_propagation();
+            window.prevent_default();
+        }
+    }
+
+    /// Something was typed that leaving would lose.
+    fn dirty(&self, cx: &App) -> bool {
+        self.customer.is_some()
+            || !self.search.read(cx).text().is_empty()
+            || self.lines.len() > 1
+            || self.lines.iter().any(|l| {
+                let text = l.text(cx);
+                !text.description.is_empty() || !text.price.is_empty()
+            })
+    }
+
+    /// Back to the list. A form with something in it asks for a second press.
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        kit::close_menu();
+        if !self.leaving && self.dirty(cx) {
+            self.leaving = true;
+        } else {
+            cx.emit(Event::Cancelled);
+        }
+        cx.notify();
+    }
+
     /// Cancel and the page's one accent button.
     pub fn actions(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let cancel = kit::button("document-cancel", t("ביטול"), Variant::Standard).on_click(
-            cx.listener(|_, _, _, cx| {
-                kit::close_menu();
-                cx.emit(Event::Cancelled);
-            }),
-        );
+        let (label, variant) = if self.leaving {
+            ("יציאה בלי שמירה", Variant::DangerQuiet)
+        } else {
+            ("ביטול", Variant::Standard)
+        };
+        let cancel = kit::button("document-cancel", t(label), variant)
+            .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)));
         let save = kit::button("document-issue", t("שמירה והפקה"), Variant::Primary)
             .on_click(cx.listener(|this, _, _, cx| this.save(cx)));
         kit::row()
@@ -384,14 +631,17 @@ impl NewDocument {
             .failed
             .as_ref()
             .map(|e| kit::banner(kit::Tone::Bad, t("המסמך לא הופק"), Some(t(e))));
+        let leaving = self.leaving.then(|| leaving_banner("המסמך עוד לא הופק"));
         kit::groups()
             .children(failed)
+            .children(leaving)
             .child(self.header(choices, &errors, cx))
-            .child(self.lines_card(choices, &draft, &errors, cx))
+            .child(self.lines_card(&draft, &errors, cx))
             .child(totals_card(
                 choices.vat_rate,
                 draft.totals(choices.vat_rate),
             ))
+            .child(kit::note(t(KEYS)))
     }
 
     fn header(&self, choices: &Choices, errors: &Errors, cx: &mut Context<Self>) -> Div {
@@ -425,6 +675,7 @@ impl NewDocument {
             let change = kit::button("new-customer-change", t("החלפה"), Variant::Subtle).on_click(
                 cx.listener(|this, _, _, cx| {
                     this.customer = None;
+                    this.land = Some(this.search.focus_handle(cx));
                     cx.notify();
                 }),
             );
@@ -440,20 +691,16 @@ impl NewDocument {
                     .sub(t("הקלדה מסננת לפי שם"))
                     .end(div().w(px(260.)).child(self.search.clone())),
             );
-            let search = self.search.read(cx).text().trim().to_lowercase();
-            let found: Vec<Stateful<Div>> = choices
-                .customers
-                .iter()
-                .filter(|c| c.1.to_lowercase().contains(&search))
-                .take(OFFERED)
-                .map(|(id, name)| {
-                    let id = *id;
-                    offer(("new-customer", id as u64), t(name)).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.customer = Some(id);
-                            cx.notify();
-                        },
-                    ))
+            let found: Vec<Stateful<Div>> = self
+                .found_customers(cx)
+                .into_iter()
+                .zip(&self.offers)
+                .map(|((id, name), focus)| {
+                    offer(("new-customer", id as u64), t(&name))
+                        .track_focus(focus)
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| this.choose(id, window, cx)),
+                        )
                 })
                 .collect();
             let none = found.is_empty().then(|| {
@@ -474,13 +721,7 @@ impl NewDocument {
         kit::stack(rows)
     }
 
-    fn lines_card(
-        &self,
-        choices: &Choices,
-        draft: &Draft,
-        errors: &Errors,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn lines_card(&self, draft: &Draft, errors: &Errors, cx: &mut Context<Self>) -> Div {
         let header = line_row(
             kit::small(t("פריט או תיאור חופשי")),
             kit::small(t("כמות")),
@@ -509,26 +750,21 @@ impl NewDocument {
                 div().child(total),
                 remove,
             );
-            // Item cards whose name or number holds what was typed, until one is picked.
-            let typed = text.description.trim().to_lowercase();
-            let linked = text
-                .item
-                .as_ref()
-                .is_some_and(|(_, n)| n.to_lowercase() == typed);
-            let offers: Vec<Stateful<Div>> = choices
-                .items
-                .iter()
-                .filter(|_| !typed.is_empty() && !linked)
-                .filter(|i| i.name.to_lowercase().contains(&typed) || i.number.to_string() == typed)
-                .take(OFFERED)
-                .map(|item| {
+            let offers: Vec<Stateful<Div>> = self
+                .found_items(text)
+                .into_iter()
+                .zip(&line.offers)
+                .map(|(item, focus)| {
                     let number = item.number;
                     let label = format!("{} · {}", item.name, ltr(ils(item.price)));
                     offer(
                         SharedString::from(format!("new-item-{id}-{number}")),
                         t(&label),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick(index, number, cx)))
+                    .track_focus(focus)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.take_item(id, number, window, cx)
+                    }))
                 })
                 .collect();
             let error = errors

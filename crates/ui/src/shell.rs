@@ -194,8 +194,13 @@ impl Shell {
             let open = window.focus_lost_restore_target(cx);
             let open = open.filter(|handle| *handle != this.focus);
             let target = open.unwrap_or_else(|| this.page_focus.clone());
+            let lost = window.focused(cx);
             // This runs inside the draw, where moving the focus asks for no frame to show it.
             cx.defer_in(window, move |_, window, cx| {
+                // A new form has put the focus on its own box meanwhile.
+                if window.focused(cx) != lost {
+                    return;
+                }
                 window.focus(&target, cx);
                 window.focus_next(cx);
             });
@@ -449,6 +454,12 @@ impl Shell {
                 ("F11", "בחירת חשבון"),
                 ("F12", "העתקה מהשורה שמעל"),
                 ("=", "השלמת הסכום לאיזון"),
+            ],
+            Page::Documents | Page::Receipts => &[
+                ("Enter", "בטופס: לשדה הבא, ובחיפוש לקוח בחירת הראשון"),
+                ("↓  ·  ↑", "מעבר בין ההצעות"),
+                ("Ctrl+Enter", "שמירת הטופס"),
+                ("Esc", "ביטול הטופס"),
             ],
             Page::CardMatch => &[("F11", "התאמת השורות שסומנו")],
             _ => &[],
@@ -843,6 +854,15 @@ impl Render for Shell {
                     menubar.update(cx, |bar, cx| bar.close(cx));
                 })
         });
+        let land = match self.page {
+            Page::Documents => self.documents.update(cx, |view, cx| view.take_land(cx)),
+            Page::Receipts => self.receipts.update(cx, |view, _| view.take_land()),
+            _ => None,
+        };
+        if let Some(land) = land {
+            // After the landing above, so the form's own box wins.
+            cx.defer_in(window, move |_, window, cx| window.focus(&land, cx));
+        }
         // A new id on each page replays the entrance.
         let enter = ("page-enter", self.page as usize);
         let card = div()
@@ -874,6 +894,26 @@ impl Render for Shell {
                 let escape = self.journal.clone();
                 d.capture_key_down(move |event, window, cx| {
                     journal.update(cx, |view, cx| view.screen_key(event, window, cx))
+                })
+                .on_key_down(move |event, _, cx| {
+                    escape.update(cx, |view, cx| view.escape(event, cx))
+                })
+            })
+            .when(self.page == Page::Documents, |d| {
+                let documents = self.documents.clone();
+                let escape = self.documents.clone();
+                d.capture_key_down(move |event, window, cx| {
+                    documents.update(cx, |view, cx| view.screen_key(event, window, cx))
+                })
+                .on_key_down(move |event, _, cx| {
+                    escape.update(cx, |view, cx| view.escape(event, cx))
+                })
+            })
+            .when(self.page == Page::Receipts, |d| {
+                let receipts = self.receipts.clone();
+                let escape = self.receipts.clone();
+                d.capture_key_down(move |event, window, cx| {
+                    receipts.update(cx, |view, cx| view.screen_key(event, window, cx))
                 })
                 .on_key_down(move |event, _, cx| {
                     escape.update(cx, |view, cx| view.escape(event, cx))
@@ -1145,6 +1185,63 @@ mod tests {
         assert_eq!(journal.read_with(cx, |j, _| j.scroll_id()), "journal-new");
         keys(cx, "escape");
         assert_eq!(journal.read_with(cx, |j, _| j.scroll_id()), "journal");
+    }
+
+    #[gpui::test]
+    fn an_invoice_and_a_receipt_are_issued_with_keys_only(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (shell, cx) = open(cx, dir.path(), "");
+        let (documents, receipts) = shell.read_with(cx, |shell, _| {
+            (shell.documents.clone(), shell.receipts.clone())
+        });
+        let keys = |cx: &mut VisualTestContext, keys: &'static str| {
+            press(cx, keys);
+            cx.run_until_parked();
+        };
+        let type_in = |cx: &mut VisualTestContext, text: &str| {
+            cx.simulate_input(text);
+            cx.run_until_parked();
+        };
+        let form = |cx: &mut VisualTestContext| documents.read_with(cx, |view, _| view.scroll_id());
+
+        // The form opens on the customer search. Down to the names, back up, Enter picks.
+        keys(cx, "f2");
+        assert_eq!(form(cx), "document-new");
+        keys(cx, "down down up up enter");
+        // The focus is on the first line: description, quantity, price.
+        type_in(cx, "keys only");
+        keys(cx, "enter enter");
+        type_in(cx, "123.45");
+        // A row opened and left empty is dropped on save.
+        keys(cx, "enter ctrl-enter");
+        assert_eq!(form(cx), "document");
+        keys(cx, "ctrl-2");
+        let customer = documents.read_with(cx, |view, _| view.listed(12_345));
+        assert!(customer.is_some());
+
+        // A form with something in it asks twice.
+        keys(cx, "f2");
+        type_in(cx, "a");
+        keys(cx, "escape");
+        assert_eq!(form(cx), "document-new");
+        keys(cx, "escape");
+        assert_eq!(form(cx), "documents");
+
+        // The list of receipts opens on the button that starts one.
+        keys(cx, "ctrl-3");
+        keys(cx, "enter");
+        assert_eq!(receipts.read_with(cx, |r, _| r.scroll_id()), "receipt-form");
+        keys(cx, "down enter");
+        type_in(cx, "77.70");
+        keys(cx, "ctrl-enter");
+        assert_eq!(receipts.read_with(cx, |r, _| r.scroll_id()), "receipts");
+        assert!(receipts.read_with(cx, |r, _| r.listed(7_770)).is_some());
+
+        // Enter on the search picks the first name; an empty form leaves on one Escape.
+        keys(cx, "f8");
+        keys(cx, "enter");
+        keys(cx, "escape");
+        assert_eq!(receipts.read_with(cx, |r, _| r.scroll_id()), "receipts");
     }
 
     #[gpui::test]
