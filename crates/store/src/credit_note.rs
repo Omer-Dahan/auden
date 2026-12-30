@@ -64,7 +64,7 @@ impl BookDb {
             CreditScope::Amount(amount) => (remaining.credit_amount(amount)?, BTreeSet::new()),
             CreditScope::Lines(wanted) => {
                 let wanted: BTreeSet<u32> = wanted.iter().copied().collect();
-                let parts = line_parts(&tx, &original, &wanted)?;
+                let parts = line_parts(&tx, &original, &wanted, &remaining.income)?;
                 let lines = remaining.credit_lines(&parts, original.totals.subtotal, posted_vat)?;
                 (lines, wanted)
             }
@@ -182,6 +182,7 @@ fn line_parts(
     conn: &Connection,
     original: &Document,
     wanted: &BTreeSet<u32>,
+    posted: &[(IncomeKey, i64)],
 ) -> Result<Vec<(IncomeKey, i64)>, StoreError> {
     let settings = document::read_settings(conn)?;
     wanted
@@ -201,7 +202,11 @@ fn line_parts(
             if credited {
                 return Err(CreditError::LineCredited(line_no).into());
             }
-            let account = document::income_account(conn, line, &settings)?;
+            let mut account = document::income_account(conn, line, &settings)?;
+            // A document issued without VAT may have been moved off a taxed account.
+            if original.vat_rate == 0 && !posted.iter().any(|&((code, _), _)| code == account) {
+                account = document::zero_vat_account(conn, account)?;
+            }
             Ok(((account, line.project), line.total()?))
         })
         .collect()

@@ -1208,6 +1208,7 @@ fn print_vat(book: &BookDb, period: Period) -> Result<(), CliError> {
     let report = vat_report(
         &book.list_accounts()?,
         &book.list_sort_codes()?,
+        book.vat_accounts()?,
         &entries,
         period,
     )
@@ -1235,6 +1236,7 @@ fn month_report(book: &BookDb, year: i32, month: u32) -> Result<(Period, VatRepo
     let report = vat_report(
         &book.list_accounts()?,
         &book.list_sort_codes()?,
+        book.vat_accounts()?,
         &book.list_entries(period.from(), period.to())?,
         period,
     )
@@ -1292,6 +1294,7 @@ fn print_vat_summary(book: &BookDb, year: i32, month: u32) -> Result<(), CliErro
     let summary = vat_summary(
         &book.list_accounts()?,
         &book.list_sort_codes()?,
+        book.vat_accounts()?,
         &book.list_entries(from, to)?,
         year,
         month,

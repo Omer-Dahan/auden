@@ -6,7 +6,7 @@ use auden_core::journal::{EntryStatus, JournalEntry, JournalLine};
 use auden_core::vat::{
     Against, SortCode, VatClass, VatReport, compare_vat, vat_period, vat_report, vat_summary,
 };
-use auden_store::{BookDb, BusinessDb};
+use auden_store::{BookDb, BookSettings, BusinessDb, ExpenseAccounts};
 use chrono::NaiveDate;
 use tempfile::TempDir;
 
@@ -116,6 +116,19 @@ fn book() -> (TempDir, BookDb) {
         })
         .unwrap();
     }
+    // Sales and purchases record their VAT on one account.
+    book.save_settings(&BookSettings {
+        vat_rate: 1_800,
+        receivable_account: None,
+        vat_account: Some(VAT),
+        income_account: None,
+    })
+    .unwrap();
+    book.save_expense_accounts(&ExpenseAccounts {
+        payable: None,
+        input_vat: Some(VAT),
+    })
+    .unwrap();
     (dir, book)
 }
 
@@ -162,6 +175,7 @@ fn month_report(book: &BookDb, year: i32, month: u32) -> VatReport {
     vat_report(
         &book.list_accounts().unwrap(),
         &book.list_sort_codes().unwrap(),
+        book.vat_accounts().unwrap(),
         &entries(book),
         vat_period(year, Some(month)).unwrap(),
     )
@@ -221,6 +235,7 @@ fn cumulative_balance_is_the_sum_of_the_months_up_to_the_chosen_one() {
     let summary = vat_summary(
         &book.list_accounts().unwrap(),
         &book.list_sort_codes().unwrap(),
+        book.vat_accounts().unwrap(),
         &entries(&book),
         2026,
         3,

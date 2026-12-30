@@ -1,9 +1,13 @@
 //! The periodic VAT report (דוח מע"מ), computed from posted journal lines.
 //!
 //! A line is classified by the sort code (קוד מיון) of its account. The sort code records the
-//! VAT class and rate, so amounts posted to it are net of VAT. Accounts that are not part of the
+//! VAT class, and amounts posted to it are net of VAT. Accounts that are not part of the
 //! report (bank, customers, the VAT accounts themselves) need a sort code of class
 //! [`VatClass::Outside`].
+//!
+//! The VAT itself is what each entry recorded on the book's VAT accounts, never an amount
+//! derived from the sort code's rate. An entry with no sales or input line (a payment to the
+//! tax authority, a settlement) reports no VAT.
 
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -162,12 +166,18 @@ pub struct VatReport {
     pub net: i64,
 }
 
+/// The accounts the book records VAT on. Both may be the same one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VatAccounts {
+    pub output: Option<u32>,
+    pub input: Option<u32>,
+}
+
 /// Sums the open entries of the period. Every one of their lines must be classified.
-///
-/// VAT is rounded half away from zero, once per sort code.
 pub fn vat_report(
     accounts: &[Account],
     sort_codes: &[SortCode],
+    vat_accounts: VatAccounts,
     entries: &[JournalEntry],
     period: Period,
 ) -> Result<VatReport, VatError> {
@@ -179,7 +189,9 @@ pub fn vat_report(
     let posted = entries.iter().filter(|entry| {
         entry.status == EntryStatus::Open && (period.from()..=period.to()).contains(&entry.date)
     });
+    let mut report = VatReport::default();
     for entry in posted {
+        let mut recorded = EntryVat::default();
         for (position, line) in (1..).zip(&entry.lines) {
             let account = accounts.get(&line.account);
             let unclassified = |reason: String| VatError::Unclassified {
@@ -194,29 +206,27 @@ pub fn vat_report(
                 .ok_or_else(|| unclassified("החשבון אינו בתרשים".to_owned()))?
                 .sort_code
                 .ok_or_else(|| unclassified("אין קוד מיון לחשבון".to_owned()))?;
-            if !sort_codes.contains_key(&code) {
-                return Err(unclassified(format!("קוד מיון {code} לא הוגדר")));
-            }
+            let sort_code = sort_codes
+                .get(&code)
+                .ok_or_else(|| unclassified(format!("קוד מיון {code} לא הוגדר")))?;
             let change = match line.side {
                 Side::Debit => line.amount,
                 Side::Credit => -line.amount,
             };
             let balance = balances.entry(code).or_default();
             *balance = add(*balance, change)?;
+            recorded.take(vat_accounts, line.account, sort_code, change)?;
         }
+        recorded.add_to(&mut report, vat_accounts)?;
     }
 
-    let mut report = VatReport::default();
     for (code, balance) in balances {
         let sort_code = sort_codes[&code];
-        let (base, vat) = match sort_code.class {
-            VatClass::TaxableSales => (&mut report.taxable_sales, Some(&mut report.output_vat)),
-            VatClass::ExemptSales => (&mut report.exempt_sales, None),
-            VatClass::Input => (&mut report.inputs, Some(&mut report.input_vat)),
-            VatClass::EquipmentInput => (
-                &mut report.equipment_inputs,
-                Some(&mut report.equipment_input_vat),
-            ),
+        let base = match sort_code.class {
+            VatClass::TaxableSales => &mut report.taxable_sales,
+            VatClass::ExemptSales => &mut report.exempt_sales,
+            VatClass::Input => &mut report.inputs,
+            VatClass::EquipmentInput => &mut report.equipment_inputs,
             VatClass::Outside => continue,
         };
         // Sales grow on the credit side, inputs on the debit side.
@@ -226,9 +236,6 @@ pub fn vat_report(
             balance.checked_neg().ok_or(VatError::Overflow)?
         };
         *base = add(*base, amount)?;
-        if let Some(vat) = vat {
-            *vat = add(*vat, vat_of(amount, sort_code.vat_rate)?)?;
-        }
     }
     report.net = report
         .output_vat
@@ -236,6 +243,108 @@ pub fn vat_report(
         .and_then(|net| net.checked_sub(report.equipment_input_vat))
         .ok_or(VatError::Overflow)?;
     Ok(report)
+}
+
+/// What one entry holds of VAT and of the lines the VAT can belong to. Amounts are debit less
+/// credit.
+#[derive(Default)]
+struct EntryVat {
+    has_sales: bool,
+    /// Net base and its expected VAT (base times rate), for the inputs and equipment columns.
+    inputs: Option<(i128, i128)>,
+    equipment: Option<(i128, i128)>,
+    /// VAT account lines by side, as `(debits, credits)`.
+    on_output: (i64, i64),
+    on_input: (i64, i64),
+}
+
+impl EntryVat {
+    fn take(
+        &mut self,
+        vat_accounts: VatAccounts,
+        account: u32,
+        sort_code: &SortCode,
+        change: i64,
+    ) -> Result<(), VatError> {
+        let column = match sort_code.class {
+            VatClass::TaxableSales | VatClass::ExemptSales => {
+                self.has_sales = true;
+                None
+            }
+            VatClass::Input => Some(&mut self.inputs),
+            VatClass::EquipmentInput => Some(&mut self.equipment),
+            VatClass::Outside => None,
+        };
+        if let Some(column) = column {
+            let (base, expected) = column.get_or_insert_default();
+            *base += i128::from(change);
+            *expected += i128::from(change) * i128::from(sort_code.vat_rate);
+        }
+        for (vat_account, sides) in [
+            (vat_accounts.output, &mut self.on_output),
+            (vat_accounts.input, &mut self.on_input),
+        ] {
+            if vat_account == Some(account) {
+                let side = if change > 0 {
+                    &mut sides.0
+                } else {
+                    &mut sides.1
+                };
+                *side = add(*side, change)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn add_to(&self, report: &mut VatReport, vat_accounts: VatAccounts) -> Result<(), VatError> {
+        let has_inputs = self.inputs.is_some() || self.equipment.is_some();
+        // On a shared account an entry with both sales and inputs is told apart by side.
+        let by_side = vat_accounts.output == vat_accounts.input && self.has_sales && has_inputs;
+        if self.has_sales {
+            let debits = if by_side { 0 } else { self.on_output.0 };
+            let output = add(debits, self.on_output.1)?;
+            report.output_vat = report
+                .output_vat
+                .checked_sub(output)
+                .ok_or(VatError::Overflow)?;
+        }
+        if has_inputs {
+            let credits = if by_side { 0 } else { self.on_input.1 };
+            let input = add(self.on_input.0, credits)?;
+            let equipment = self.equipment_share(input)?;
+            report.equipment_input_vat = add(report.equipment_input_vat, equipment)?;
+            report.input_vat = add(report.input_vat, input - equipment)?;
+        }
+        Ok(())
+    }
+
+    /// The part of the input VAT of an entry that belongs to equipment: in proportion to the
+    /// VAT each column's sort code expects, or to its base when neither expects any.
+    fn equipment_share(&self, vat: i64) -> Result<i64, VatError> {
+        let Some(equipment) = self.equipment else {
+            return Ok(0);
+        };
+        let Some(inputs) = self.inputs else {
+            return Ok(vat);
+        };
+        let (part, whole) = if inputs.1 + equipment.1 != 0 {
+            (equipment.1, inputs.1 + equipment.1)
+        } else {
+            (equipment.0, inputs.0 + equipment.0)
+        };
+        if whole == 0 {
+            return Ok(0);
+        }
+        let exact = i128::from(vat)
+            .checked_mul(part)
+            .ok_or(VatError::Overflow)?;
+        let half = if (exact < 0) == (whole < 0) {
+            whole / 2
+        } else {
+            -whole / 2
+        };
+        i64::try_from((exact + half) / whole).map_err(|_| VatError::Overflow)
+    }
 }
 
 /// What a month is compared against.
@@ -318,6 +427,7 @@ pub struct VatSummary {
 pub fn vat_summary(
     accounts: &[Account],
     sort_codes: &[SortCode],
+    vat_accounts: VatAccounts,
     entries: &[JournalEntry],
     year: i32,
     month: u32,
@@ -329,7 +439,7 @@ pub fn vat_summary(
     };
     for current in 1..=month {
         let period = vat_period(year, Some(current))?;
-        let report = vat_report(accounts, sort_codes, entries, period)?;
+        let report = vat_report(accounts, sort_codes, vat_accounts, entries, period)?;
         summary.total = summary.total.checked_add(&report)?;
         summary.months.push((current, report));
     }
@@ -353,11 +463,4 @@ impl VatReport {
 
 fn add(sum: i64, value: i64) -> Result<i64, VatError> {
     sum.checked_add(value).ok_or(VatError::Overflow)
-}
-
-fn vat_of(amount: i64, rate: u32) -> Result<i64, VatError> {
-    let full = i128::from(FULL_RATE);
-    let exact = i128::from(amount) * i128::from(rate);
-    let rounded = (exact + exact.signum() * full / 2) / full;
-    i64::try_from(rounded).map_err(|_| VatError::Overflow)
 }

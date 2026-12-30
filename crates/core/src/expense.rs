@@ -34,6 +34,13 @@ pub enum ExpenseError {
         format_agorot(*expected)
     )]
     VatMismatch { given: i64, expected: i64 },
+    #[error(
+        "בחשבונית עם תשומות ותשומות ציוד יחד, המע\"מ בכל שורה חייב להתאים לקוד המיון \
+         (נרשם {}, צפוי {}). יש לקלוט כשתי חשבוניות נפרדות",
+        format_agorot(*given),
+        format_agorot(*expected)
+    )]
+    VatSplit { given: i64, expected: i64 },
     #[error("תאריך הפירעון מוקדם מתאריך החשבונית")]
     DueBeforeDate,
     #[error("חשבונית הוצאה {0} כבר נסגרה בתשלום, אי אפשר לעדכן אותה")]

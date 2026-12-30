@@ -1,6 +1,6 @@
 //! Repository for the sort codes of a book.
 
-use auden_core::vat::SortCode;
+use auden_core::vat::{SortCode, VatAccounts};
 use rusqlite::params;
 use rusqlite::types::Type;
 
@@ -8,6 +8,14 @@ use crate::user::SETTINGS_ACTION;
 use crate::{BookDb, StoreError};
 
 impl BookDb {
+    /// The accounts that documents and expense invoices record VAT on.
+    pub fn vat_accounts(&self) -> Result<VatAccounts, StoreError> {
+        Ok(VatAccounts {
+            output: self.settings()?.vat_account,
+            input: self.expense_accounts()?.input_vat,
+        })
+    }
+
     /// Defines a sort code. Its number must not be taken.
     pub fn add_sort_code(&self, sort_code: &SortCode) -> Result<(), StoreError> {
         sort_code.validate()?;

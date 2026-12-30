@@ -272,7 +272,8 @@ fn vat_due(book: &BookDb, month: Period) -> Figure<i64> {
     let entries = book.list_entries(month.from(), month.to()).map_err(text)?;
     let accounts = book.list_accounts().map_err(text)?;
     let sort_codes = book.list_sort_codes().map_err(text)?;
-    auden_core::vat::vat_report(&accounts, &sort_codes, &entries, month)
+    let vat_accounts = book.vat_accounts().map_err(text)?;
+    auden_core::vat::vat_report(&accounts, &sort_codes, vat_accounts, &entries, month)
         .map(|report| report.net)
         .map_err(|error| error.to_string())
 }

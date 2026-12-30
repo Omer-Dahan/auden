@@ -4,7 +4,7 @@ use auden_core::account::{Account, AccountType, Side};
 use auden_core::business::{Business, BusinessNumber, BusinessType};
 use auden_core::journal::{EntryStatus, JournalEntry, JournalLine};
 use auden_core::vat::{SortCode, VatClass, VatError, VatReport, vat_period, vat_report};
-use auden_store::{BookDb, BusinessDb};
+use auden_store::{BookDb, BookSettings, BusinessDb, ExpenseAccounts};
 use chrono::NaiveDate;
 use tempfile::TempDir;
 
@@ -113,6 +113,19 @@ fn book() -> (TempDir, BookDb) {
         })
         .unwrap();
     }
+    // Sales and purchases record their VAT on one account.
+    book.save_settings(&BookSettings {
+        vat_rate: 1_800,
+        receivable_account: None,
+        vat_account: Some(VAT),
+        income_account: None,
+    })
+    .unwrap();
+    book.save_expense_accounts(&ExpenseAccounts {
+        payable: None,
+        input_vat: Some(VAT),
+    })
+    .unwrap();
     (dir, book)
 }
 
@@ -121,6 +134,7 @@ fn report_for(book: &BookDb, month: Option<u32>) -> Result<VatReport, VatError> 
     vat_report(
         &book.list_accounts().unwrap(),
         &book.list_sort_codes().unwrap(),
+        book.vat_accounts().unwrap(),
         &book.list_entries(period.from(), period.to()).unwrap(),
         period,
     )

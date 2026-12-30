@@ -10,6 +10,7 @@ use auden_core::document::{
 use auden_core::journal::{EntryStatus, JournalEntry, JournalError, parse_date};
 use auden_core::money::format_agorot;
 use auden_core::search::TextFilter;
+use auden_core::vat::VatClass;
 use chrono::NaiveDate;
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
@@ -705,7 +706,9 @@ impl BookDb {
         let number = take_number(conn, content.kind, pad_number)?;
         let posts = document_type::read(conn, content.kind)?.posts_to_journal;
         if posts {
-            record(conn, &content, number, totals)?;
+            // An exempt dealer files no VAT report, so its income accounts stay as they are.
+            let outside_vat = matches!(pricing, Pricing::VatFree) && !self.vat_exempt();
+            record(conn, &content, number, totals, outside_vat)?;
         }
         // Before the number, after which the lines cannot change. A zero cost means none was set.
         conn.execute(
@@ -804,6 +807,7 @@ fn record(
     content: &DocumentContent,
     number: u32,
     totals: DocumentTotals,
+    outside_vat: bool,
 ) -> Result<(), StoreError> {
     let settings = read_settings(conn)?;
     let receivable = settings
@@ -813,7 +817,10 @@ fn record(
         .lines
         .iter()
         .map(|line| {
-            let account = income_account(conn, line, &settings)?;
+            let mut account = income_account(conn, line, &settings)?;
+            if outside_vat {
+                account = zero_vat_account(conn, account)?;
+            }
             Ok(((account, line.project), line.total()?))
         })
         .collect::<Result<Vec<_>, StoreError>>()?;
@@ -867,6 +874,33 @@ pub(crate) fn income_account(
         )
         .optional()?;
     Ok(code.ok_or(DocumentError::NoIncomeAccount(sort_code))?)
+}
+
+/// `account` itself unless its sort code is one of taxed sales, and then the first income
+/// account of exempt or zero rated sales.
+pub(crate) fn zero_vat_account(conn: &Connection, account: u32) -> Result<u32, StoreError> {
+    let taxed: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM account a JOIN sort_code s ON s.code = a.sort_code \
+         WHERE a.code = ?1 AND s.vat_class = ?2 AND s.vat_rate > 0)",
+        params![account, VatClass::TaxableSales.code()],
+        |row| row.get(0),
+    )?;
+    if !taxed {
+        return Ok(account);
+    }
+    let code = conn
+        .query_row(
+            "SELECT a.code FROM account a JOIN sort_code s ON s.code = a.sort_code \
+             WHERE a.type = 'income' AND (s.vat_class = ?1 OR (s.vat_class = ?2 AND s.vat_rate = 0)) \
+             ORDER BY a.code LIMIT 1",
+            params![
+                VatClass::ExemptSales.code(),
+                VatClass::TaxableSales.code()
+            ],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(code.ok_or(DocumentError::NoZeroVatAccount(account))?)
 }
 
 pub(crate) fn read_settings(conn: &Connection) -> Result<BookSettings, StoreError> {

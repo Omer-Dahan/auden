@@ -125,6 +125,7 @@ fn march_vat(book: &BookDb) -> VatReport {
     vat_report(
         &book.list_accounts().unwrap(),
         &book.list_sort_codes().unwrap(),
+        book.vat_accounts().unwrap(),
         &entries(book),
         vat_period(2026, Some(3)).unwrap(),
     )

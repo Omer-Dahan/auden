@@ -6,9 +6,10 @@ use std::collections::BTreeMap;
 use auden_core::customer::CardKind;
 use auden_core::document::DocumentError;
 use auden_core::expense::{
-    ExpenseContent, ExpenseError, ExpenseLine, ExpenseTarget, ExpenseTotals, LABEL, posting,
+    ExpenseContent, ExpenseError, ExpenseLine, ExpenseTarget, ExpenseTotals, LABEL, posting, vat_on,
 };
 use auden_core::journal::{EntryStatus, JournalEntry, JournalError, parse_date};
+use auden_core::vat::VatClass;
 use chrono::{Days, NaiveDate};
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -148,6 +149,7 @@ impl BookDb {
             .iter()
             .map(|line| Ok((expense_account(tx, line.target)?, line)))
             .collect::<Result<Vec<_>, StoreError>>()?;
+        check_vat_split(tx, &charges)?;
         let accounts = read_accounts(tx)?;
         let payable = accounts
             .payable
@@ -302,6 +304,43 @@ fn read_accounts(conn: &Connection) -> Result<ExpenseAccounts, StoreError> {
         },
     )?;
     Ok(accounts)
+}
+
+/// The entry holds one input VAT line. The report divides it between inputs and equipment by
+/// the sort code rates, so an invoice charging both must carry VAT at those rates.
+fn check_vat_split(conn: &Connection, charges: &[(u32, &ExpenseLine)]) -> Result<(), StoreError> {
+    let mut statement = conn.prepare(
+        "SELECT s.vat_class, s.vat_rate FROM account a JOIN sort_code s ON s.code = a.sort_code \
+         WHERE a.code = ?1",
+    )?;
+    let (mut inputs, mut equipment, mut mismatch) = (false, false, None);
+    for &(account, line) in charges {
+        let found: Option<(String, u32)> = statement
+            .query_row([account], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?;
+        let Some((class, rate)) = found else {
+            continue;
+        };
+        if class == VatClass::Input.code() {
+            inputs = true;
+        } else if class == VatClass::EquipmentInput.code() {
+            equipment = true;
+        } else {
+            continue;
+        }
+        let expected = vat_on(line.amount, rate)?;
+        // Suppliers round differently, by up to a shekel.
+        if line.vat.abs_diff(expected) > 100 || (line.vat == 0) != (expected == 0) {
+            mismatch = Some(ExpenseError::VatSplit {
+                given: line.vat,
+                expected,
+            });
+        }
+    }
+    match mismatch {
+        Some(error) if inputs && equipment => Err(error.into()),
+        _ => Ok(()),
+    }
 }
 
 fn expense_account(conn: &Connection, target: ExpenseTarget) -> Result<u32, StoreError> {

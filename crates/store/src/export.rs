@@ -285,6 +285,7 @@ impl BookDb {
         let report = vat_report(
             &self.list_accounts()?,
             &self.list_sort_codes()?,
+            self.vat_accounts()?,
             &entries,
             period,
         )?;
