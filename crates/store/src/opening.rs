@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use auden_core::account::{AccountType, Side};
-use auden_core::journal::{JournalEntry, Totals};
+use auden_core::journal::{EntryStatus, JournalEntry, Totals};
 use auden_core::opening::{
     Balances, OpeningError, Source, YearOpening, balance_totals, opening_balances, year_start,
 };
@@ -92,6 +92,10 @@ impl BookDb {
         let closed_into = closed_profit_account(&tx, year)?;
         if closed_into.is_some_and(|account| account != profit_account) {
             return Err(OpeningError::AlreadyClosed(year).into());
+        }
+        // A draft left inside a closed year could be neither posted nor deleted.
+        if closed_into.is_none() {
+            require_no_drafts(&tx, year, year_start(year, month)?, next_start)?;
         }
         let closed = tx.execute(
             "INSERT INTO closed_year (year, profit_account) VALUES (?1, ?2) \
@@ -272,4 +276,35 @@ fn require_not_carried(conn: &Connection, year: i32) -> Result<(), StoreError> {
         return Err(OpeningError::CarriedYear(year).into());
     }
     Ok(())
+}
+
+fn require_no_drafts(
+    conn: &Connection,
+    year: i32,
+    first_day: NaiveDate,
+    next_day: NaiveDate,
+) -> Result<(), StoreError> {
+    let ids = conn
+        .prepare(
+            "SELECT id FROM journal_entry WHERE status = ?1 AND date >= ?2 AND date < ?3 \
+             ORDER BY id",
+        )?
+        .query_map(
+            params![
+                EntryStatus::Draft.code(),
+                first_day.to_string(),
+                next_day.to_string()
+            ],
+            |row| row.get::<_, i64>(0),
+        )?
+        .map(|id| id.map(|id| id.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    if ids.is_empty() {
+        return Ok(());
+    }
+    Err(OpeningError::OpenDrafts {
+        year,
+        ids: ids.join(", "),
+    }
+    .into())
 }

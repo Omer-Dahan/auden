@@ -36,6 +36,8 @@ pub enum OpeningError {
     ProfitAccount(u32),
     #[error("שנת {0} כבר סגורה, כדי לשנות את הסגירה יש לפתוח אותה מחדש")]
     AlreadyClosed(i32),
+    #[error("אי אפשר לסגור את שנת {year}, יש בה טיוטות (מזהים {ids}). יש לקלוט או למחוק אותן")]
+    OpenDrafts { year: i32, ids: String },
     #[error("שנת {0} אינה סגורה")]
     NotClosed(i32),
     #[error("שנת {0} סגורה, יש לפתוח אותה לפני פתיחת שנה מוקדמת ממנה")]

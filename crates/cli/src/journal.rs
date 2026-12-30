@@ -45,6 +45,29 @@ pub enum JournalCommand {
                           --reason <סיבה> [אפשרויות]"
     )]
     Edit(EditArgs),
+    /// מחיקת טיוטה
+    #[command(
+        help_template = "{about}\n\nשימוש: {usage}\n\n{positionals}\n\n{options}",
+        override_usage = "auden --book <מספר עסק> journal delete <מזהה> --reason <סיבה>"
+    )]
+    Delete {
+        /// מזהה הטיוטה, כפי שמופיע ב-journal list
+        #[arg(value_name = "מזהה")]
+        id: i64,
+        /// סיבת המחיקה
+        #[arg(long, value_name = "סיבה")]
+        reason: String,
+    },
+    /// קליטה סופית של טיוטות, הכול או כלום
+    #[command(
+        help_template = "{about}\n\nשימוש: {usage}\n\n{positionals}\n\n{options}",
+        override_usage = "auden --book <מספר עסק> journal release <מזהה>..."
+    )]
+    Release {
+        /// מזהי הטיוטות, כפי שמופיעים ב-journal list
+        #[arg(value_name = "מזהה", required = true)]
+        ids: Vec<i64>,
+    },
 }
 
 #[derive(Args)]
@@ -333,6 +356,13 @@ pub fn run(command: JournalCommand, db_path: &Path, business: &str) -> Result<()
         JournalCommand::Edit(args) => edit(&book, args)?,
         JournalCommand::List(args) => list(&book, args)?,
         JournalCommand::Show { id } => show(&book, id)?,
+        JournalCommand::Delete { id, reason } => {
+            book.delete_entry_draft(id, &reason)?;
+            println!("הטיוטה נמחקה");
+        }
+        JournalCommand::Release { ids } => {
+            println!("נקלטו {} טיוטות", book.post_drafts(&ids)?);
+        }
     }
     Ok(())
 }

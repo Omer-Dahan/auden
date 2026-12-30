@@ -1,5 +1,7 @@
 //! Repository for the journal of a book.
 
+use std::collections::BTreeSet;
+
 use auden_core::document::DocumentKind;
 use auden_core::journal::{EntryStatus, JournalEntry, JournalError, JournalLine, parse_date};
 use chrono::NaiveDate;
@@ -152,11 +154,49 @@ impl BookDb {
             ));
         }
         if posted.outcome != PostOutcome::Unchanged {
-            let subject = format!("{} {} {}", entry.reference.trim(), entry.number, entry.date);
-            self.audit(&tx, "journal-post", &subject)?;
+            self.audit(&tx, "journal-post", &subject(entry))?;
         }
         tx.commit()?;
         Ok(posted)
+    }
+
+    /// Posts drafts in one transaction: when any of them is refused, none is posted. An id
+    /// given twice counts once. Returns the number of entries posted.
+    pub fn post_drafts(&self, ids: &[i64]) -> Result<usize, StoreError> {
+        let ids: BTreeSet<i64> = ids.iter().copied().collect();
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.write()?;
+        let mut subjects = Vec::new();
+        for &id in &ids {
+            let mut entry = read_draft(&tx, id)?;
+            entry.status = EntryStatus::Open;
+            entry.validate()?;
+            set_status(&tx, id, entry.status)?;
+            subjects.push(subject(&entry));
+        }
+        self.audit(&tx, "journal-release", &subjects.join("; "))?;
+        tx.commit()?;
+        Ok(ids.len())
+    }
+
+    /// Deletes a draft that no source record owns. A posted entry is never deleted.
+    pub fn delete_entry_draft(&self, id: i64, reason: &str) -> Result<(), StoreError> {
+        let reason = reason.trim();
+        if reason.is_empty() {
+            return Err(EditError::EmptyReason.into());
+        }
+        let tx = self.write()?;
+        let entry = read_draft(&tx, id)?;
+        require_unowned(&tx, id, &entry)?;
+        require_unmatched(&tx, id)?;
+        tx.execute("DELETE FROM journal_line WHERE entry_id = ?1", [id])?;
+        tx.execute("DELETE FROM journal_entry WHERE id = ?1", [id])?;
+        let subject = format!("{}, {reason}", subject(&entry));
+        self.audit(&tx, "journal-delete", &subject)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Entries of both statuses dated within the period, both ends included, oldest first.
@@ -255,6 +295,32 @@ impl BookDb {
             locks,
         })
     }
+}
+
+/// How an audit row names an entry.
+fn subject(entry: &JournalEntry) -> String {
+    format!("{} {} {}", entry.reference.trim(), entry.number, entry.date)
+}
+
+/// The entry with its lines, refused unless it is a draft.
+fn read_draft(conn: &Connection, id: i64) -> Result<JournalEntry, StoreError> {
+    let (_, mut entry) = conn
+        .query_row(&format!("{SELECT} WHERE id = ?1"), [id], header_from_row)
+        .optional()?
+        .ok_or(EditError::EntryIdNotFound(id))?;
+    if entry.status != EntryStatus::Draft {
+        return Err(EditError::NotDraft(id).into());
+    }
+    entry.lines = read_lines(conn, id)?;
+    Ok(entry)
+}
+
+fn set_status(conn: &Connection, id: i64, status: EntryStatus) -> Result<(), StoreError> {
+    conn.execute(
+        "UPDATE journal_entry SET status = ?1 WHERE id = ?2",
+        params![status.code(), id],
+    )?;
+    Ok(())
 }
 
 /// The record links come first: an imported entry may carry any reference.
@@ -430,10 +496,7 @@ fn repost(
         });
     }
     if opens {
-        conn.execute(
-            "UPDATE journal_entry SET status = ?1 WHERE id = ?2",
-            params![EntryStatus::Open.code(), id],
-        )?;
+        set_status(conn, id, EntryStatus::Open)?;
     }
     Ok(Posted {
         id,
