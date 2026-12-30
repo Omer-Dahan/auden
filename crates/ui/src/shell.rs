@@ -9,6 +9,7 @@ use crate::expenses::Expenses;
 use crate::gallery::Gallery;
 use crate::home;
 use crate::import::Import;
+use crate::journal::{self, Journal};
 use crate::kit::{self, t};
 use crate::launcher::{self, Launcher};
 use crate::menubar::{Menubar, Target};
@@ -28,6 +29,7 @@ use gpui::{
 enum Page {
     Home,
     Customers,
+    Journal,
     Documents,
     Receipts,
     Expenses,
@@ -39,9 +41,10 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 10] = [
+    const ALL: [Page; 11] = [
         Page::Home,
         Page::Customers,
+        Page::Journal,
         Page::Documents,
         Page::Receipts,
         Page::Expenses,
@@ -56,6 +59,7 @@ impl Page {
         match self {
             Page::Home => "בית",
             Page::Customers => "לקוחות",
+            Page::Journal => "פקודות יומן",
             Page::Documents => "מסמכים",
             Page::Receipts => "קבלות",
             Page::Expenses => "חשבוניות הוצאה",
@@ -72,6 +76,7 @@ impl Page {
         match self {
             Page::Home => today_line(chrono::Local::now().date_naive()),
             Page::Customers => "כרטיסי הלקוחות, פרטי קשר ויתרות".to_owned(),
+            Page::Journal => "רשימת הפקודות, צד חובה וצד זכות".to_owned(),
             Page::Documents => "חשבוניות ושאר המסמכים שהופקו".to_owned(),
             Page::Receipts => "תקבולים מלקוחות וסגירת מסמכים".to_owned(),
             Page::Expenses => "חשבוניות שהתקבלו מספקים".to_owned(),
@@ -87,7 +92,7 @@ impl Page {
     fn category(self) -> Option<usize> {
         match self {
             Page::Home => None,
-            Page::Customers | Page::Expenses | Page::SupplierPayment => Some(0),
+            Page::Customers | Page::Journal | Page::Expenses | Page::SupplierPayment => Some(0),
             Page::Documents | Page::Sales => Some(1),
             Page::Receipts => Some(2),
             Page::Reports => Some(3),
@@ -108,6 +113,7 @@ impl Page {
         match self {
             Page::Home => "home",
             Page::Customers => "customers",
+            Page::Journal => "journal",
             Page::Documents => "documents",
             Page::Receipts => "receipts",
             Page::Expenses => "expenses",
@@ -130,6 +136,7 @@ pub struct Shell {
     source: home::Source,
     launcher: Entity<Launcher>,
     customers: Entity<Customers>,
+    journal: Entity<Journal>,
     documents: Entity<Documents>,
     receipts: Entity<Receipts>,
     expenses: Entity<Expenses>,
@@ -163,6 +170,10 @@ impl Shell {
         cx.observe(&launcher, |_, _, cx| cx.notify()).detach();
         let customers = cx.new(|cx| Customers::new(source.db.clone(), source.book.clone(), cx));
         cx.observe(&customers, |_, _, cx| cx.notify()).detach();
+        let journal = cx.new(|cx| Journal::new(source.db.clone(), source.book.clone(), cx));
+        cx.observe(&journal, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&journal, |this, _, &event, cx| this.follow(event, cx))
+            .detach();
         let documents = cx.new(|cx| Documents::new(source.db.clone(), source.book.clone(), cx));
         cx.observe(&documents, |_, _, cx| cx.notify()).detach();
         let receipts = cx.new(|_| Receipts::new(source.db.clone(), source.book.clone()));
@@ -196,6 +207,8 @@ impl Shell {
                 this.source.book = Some(number.clone());
                 this.page = Page::Home;
                 this.customers
+                    .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
+                this.journal
                     .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
                 this.documents
                     .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
@@ -239,6 +252,9 @@ impl Shell {
                 }
                 _ => {}
             });
+        }
+        if !in_launcher && page == Page::Journal && dialog == "detail" {
+            journal.update(cx, |view, cx| view.show_first(cx));
         }
         if !in_launcher && page == Page::Documents {
             documents.update(cx, |view, cx| match dialog {
@@ -287,6 +303,7 @@ impl Shell {
             source,
             launcher,
             customers,
+            journal,
             documents,
             receipts,
             expenses,
@@ -311,6 +328,7 @@ impl Shell {
         match page {
             Page::Home => self.dashboard = load_dashboard(&self.source),
             Page::Customers => self.customers.update(cx, |view, cx| view.visit(cx)),
+            Page::Journal => self.journal.update(cx, |view, cx| view.visit(cx)),
             Page::Documents => self.documents.update(cx, |view, cx| view.visit(cx)),
             Page::Receipts => self.receipts.update(cx, |view, cx| view.visit(cx)),
             Page::Expenses => self.expenses.update(cx, |view, cx| view.visit(cx)),
@@ -336,6 +354,7 @@ impl Shell {
                 cx.notify();
             }
             Target::Customers => self.show(Page::Customers, cx),
+            Target::Journal => self.show(Page::Journal, cx),
             Target::Documents => self.show(Page::Documents, cx),
             Target::NewDocument(kind) => {
                 self.show(Page::Documents, cx);
@@ -355,6 +374,18 @@ impl Shell {
             }
             Target::Settings => self.show(Page::Settings, cx),
             Target::Import => self.show(Page::Import, cx),
+        }
+    }
+
+    /// Go from a journal entry to what it was posted for.
+    fn follow(&mut self, event: journal::Event, cx: &mut Context<Self>) {
+        match event {
+            journal::Event::Document(id) => {
+                self.show(Page::Documents, cx);
+                self.documents.update(cx, |view, cx| view.show(id, cx));
+            }
+            journal::Event::Receipts => self.show(Page::Receipts, cx),
+            journal::Event::Expenses => self.show(Page::Expenses, cx),
         }
     }
 
@@ -538,6 +569,14 @@ impl Render for Shell {
             }
             Page::Customers => {
                 let (buttons, body) = self.customers.update(cx, |view, cx| {
+                    scroll_id = view.scroll_id();
+                    (view.actions(cx), view.body(cx))
+                });
+                actions = buttons;
+                body
+            }
+            Page::Journal => {
+                let (buttons, body) = self.journal.update(cx, |view, cx| {
                     scroll_id = view.scroll_id();
                     (view.actions(cx), view.body(cx))
                 });

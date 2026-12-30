@@ -151,6 +151,11 @@ impl Documents {
         self.visit(cx);
     }
 
+    pub fn show(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.shown = Some(id);
+        cx.notify();
+    }
+
     /// `AUDEN_DIALOG=detail`: the newest tax invoice, for screenshots.
     pub fn show_first(&mut self, cx: &mut Context<Self>) {
         self.shown = self.loaded.as_ref().ok().and_then(|loaded| {

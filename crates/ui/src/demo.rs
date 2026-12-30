@@ -8,8 +8,9 @@ use auden_core::business::{Business, BusinessNumber, BusinessType};
 use auden_core::customer::{CardKind, Customer};
 use auden_core::document::{DocumentContent, DocumentKind, DocumentLine};
 use auden_core::item::Item;
+use auden_core::journal::{EntryStatus, JournalEntry, JournalLine};
 use auden_core::vat::{SortCode, VatClass};
-use auden_store::{BookSettings, BusinessDb, ExpenseAccounts, PaymentAccounts};
+use auden_store::{BookDb, BookSettings, BusinessDb, ExpenseAccounts, PaymentAccounts};
 use chrono::{Days, NaiveDate};
 
 use crate::home::Source;
@@ -31,7 +32,8 @@ const SALES_SORT: u32 = 100;
 const OUTSIDE_SORT: u32 = 900;
 
 /// Creates the sample files in `dir`: two businesses, the first with three customers, a second
-/// supplier, the expense accounts, two unpaid proformas and one unpaid tax invoice.
+/// supplier, the expense accounts, two unpaid proformas, one unpaid tax invoice
+/// and journal entries written by hand.
 pub fn create(dir: &Path, today: NaiveDate) -> Result<Source, Box<dyn Error>> {
     let db = dir.join("auden.db");
     let registry = BusinessDb::open(&db)?;
@@ -235,12 +237,63 @@ pub fn create(dir: &Path, today: NaiveDate) -> Result<Source, Box<dyn Error>> {
             lines,
         })?;
     }
+    sample_entries(&book, today)?;
     sample_sources(dir)?;
     Ok(Source {
         db,
         book: Some(NUMBER.to_owned()),
         data_dir: None,
     })
+}
+
+/// A two-line entry, one with two accounts on each side, and a draft. None of them touches the
+/// income or VAT accounts, so the dashboard figures are those of the documents.
+fn sample_entries(book: &BookDb, today: NaiveDate) -> Result<(), Box<dyn Error>> {
+    let line = |account, side, amount| JournalLine {
+        account,
+        side,
+        amount,
+        project: None,
+    };
+    let (debit, credit) = (Side::Debit, Side::Credit);
+    for (days_ago, reference, description, status, lines) in [
+        (
+            6,
+            "8841",
+            "חשבון חשמל",
+            EntryStatus::Open,
+            vec![line(UTILITIES, debit, 64_250), line(BANK, credit, 64_250)],
+        ),
+        (
+            2,
+            "8842",
+            "קניות לנגרייה ומים",
+            EntryStatus::Open,
+            vec![
+                line(MATERIALS, debit, 250_000),
+                line(UTILITIES, debit, 64_250),
+                line(BANK, credit, 200_000),
+                line(CASH, credit, 114_250),
+            ],
+        ),
+        (
+            1,
+            "8843",
+            "דבק ואביזרים",
+            EntryStatus::Draft,
+            vec![line(MATERIALS, debit, 18_600), line(CASH, credit, 18_600)],
+        ),
+    ] {
+        book.post_entry(&JournalEntry {
+            date: today - Days::new(days_ago),
+            reference: reference.to_owned(),
+            number: 1,
+            description: description.to_owned(),
+            status,
+            lines,
+        })?;
+    }
+    Ok(())
 }
 
 /// What the import screen is photographed with: a table of cards and a small uniform export.

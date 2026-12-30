@@ -19,6 +19,7 @@ pub enum Target {
     /// The list of all businesses.
     Launcher,
     Customers,
+    Journal,
     Documents,
     /// The new-document form on this document kind.
     NewDocument(usize),
@@ -205,6 +206,9 @@ fn target(category: &str, command: &str) -> Option<Target> {
     Some(match (category, command) {
         ("הנהלת חשבונות", "כרטיסי חשבון - מפורט / אינדקס חשבונות") => {
             Target::Customers
+        }
+        ("הנהלת חשבונות", "קליטה/עדכון פקודות יומן") => {
+            Target::Journal
         }
         ("הנהלת חשבונות", "קליטת חשבוניות הוצאה/הכנסה") => {
             Target::Expenses
@@ -573,6 +577,7 @@ mod tests {
         for wanted in [
             Target::Launcher,
             Target::Customers,
+            Target::Journal,
             Target::Documents,
             Target::NewDocument(0),
             Target::NewDocument(1),
