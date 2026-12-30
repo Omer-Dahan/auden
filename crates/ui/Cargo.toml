@@ -15,5 +15,8 @@ auden-store = { path = "../store" }
 tempfile.workspace = true
 unicode-bidi.workspace = true
 
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+
 [build-dependencies]
 embed-resource = "3.0"

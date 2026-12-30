@@ -105,7 +105,7 @@ pub fn busy_dot(id: impl Into<ElementId>, color: Hsla) -> AnimationElement<Div> 
 // then the page, then an open dialog. Enter and Space on a focused control are GPUI's own keyboard
 // click, so any `on_click` control works from the keyboard once it is tabbable.
 
-actions!(auden, [FocusNext, FocusPrev, DialogConfirm, DialogCancel]);
+actions!(auden, [FocusNext, FocusPrev, DialogCancel]);
 // Where an empty state sends the user; `Shell` follows these.
 actions!(auden, [ShowLauncher, NewDocument]);
 
@@ -113,7 +113,6 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("tab", FocusNext, None),
         KeyBinding::new("shift-tab", FocusPrev, None),
-        KeyBinding::new("enter", DialogConfirm, Some("Dialog")),
         KeyBinding::new("escape", DialogCancel, Some("Dialog")),
     ]);
     // FocusNext/FocusPrev are handled on the root view (`Shell::render`), which keeps focus inside it.
@@ -1609,14 +1608,15 @@ pub struct Dialog {
 }
 
 /// The confirm dialog. `ok`/`cancel` are its buttons' focus handles: the owner focuses `cancel` (the safe
-/// choice) when it opens; Tab cycles between the two only; Enter confirms, Esc cancels.
+/// choice) when it opens; Tab cycles between the two only; Enter presses the focused one (GPUI's
+/// keyboard click, so no binding of our own may take the key), Esc cancels.
 pub fn dialog(d: &Dialog, ok: &FocusHandle, cancel: &FocusHandle) -> Div {
     let (on_ok, on_close) = (d.on_ok.clone(), d.on_close.clone());
     let confirm = Rc::new(move |window: &mut Window, cx: &mut App| {
         on_ok(window, cx);
         on_close(window, cx);
     });
-    let (confirm2, close, close2) = (confirm.clone(), d.on_close.clone(), d.on_close.clone());
+    let (close, close2) = (d.on_close.clone(), d.on_close.clone());
     let (ok2, cancel2) = (ok.clone(), cancel.clone());
     let swap = move |window: &mut Window, cx: &mut App| {
         let to = if ok2.is_focused(window) {
@@ -1650,14 +1650,13 @@ pub fn dialog(d: &Dialog, ok: &FocusHandle, cancel: &FocusHandle) -> Div {
                 d.body.clone(),
                 button("dlg-ok", d.ok_label.clone(), ok_variant)
                     .track_focus(ok)
-                    .on_click(move |_, window, cx| confirm2(window, cx)),
+                    .on_click(move |_, window, cx| confirm(window, cx)),
                 button("dlg-cancel", t("ביטול"), Variant::Standard)
                     .track_focus(cancel)
                     .on_click(move |_, window, cx| close2(window, cx)),
             )
             .id("dialog")
             .key_context("Dialog")
-            .on_action(move |_: &DialogConfirm, window, cx| confirm(window, cx))
             .on_action(move |_: &DialogCancel, window, cx| close(window, cx))
             .on_action(move |_: &FocusNext, window, cx| swap(window, cx))
             .on_action(move |_: &FocusPrev, window, cx| swap2(window, cx))

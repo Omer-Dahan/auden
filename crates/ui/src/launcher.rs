@@ -272,6 +272,65 @@ fn more(number: &BusinessNumber, cx: &mut Context<Launcher>) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, Window};
+
+    /// The launcher's dialog alone, as the shell lays it over the page.
+    struct Host(Entity<Launcher>);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .children(self.0.update(cx, |view, cx| view.dialog(cx)))
+        }
+    }
+
+    /// A whole key press: the focused button clicks on the release.
+    fn press(cx: &mut VisualTestContext, key: &'static str) {
+        let keystroke = Keystroke::parse(key).unwrap();
+        cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(KeyUpEvent { keystroke });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn enter_presses_the_focused_button_of_the_deletion_question(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+        let demo = crate::demo::create(dir.path(), today).unwrap();
+        // A business without a book, so it may be deleted.
+        let number: BusinessNumber = "515327120".parse().unwrap();
+        cx.update(kit::bind_keys);
+        let (host, cx) =
+            cx.add_window_view(|_, cx| Host(cx.new(|cx| Launcher::new(demo.db.clone(), cx))));
+        let launcher = host.read_with(cx, |host, _| host.0.clone());
+        let count = launcher.read_with(cx, |view, _| view.taken().len());
+        let ask = |cx: &mut VisualTestContext| {
+            launcher.update_in(cx, |view, window, cx| view.ask_delete(&number, window, cx));
+            cx.run_until_parked();
+        };
+
+        // Cancel has the focus when the question opens.
+        ask(cx);
+        press(cx, "enter");
+        launcher.read_with(cx, |view, _| {
+            assert!(view.deletion.is_none());
+            assert_eq!(view.taken().len(), count);
+        });
+
+        ask(cx);
+        press(cx, "tab");
+        press(cx, "enter");
+        launcher.read_with(cx, |view, _| {
+            assert!(view.deletion.is_none());
+            assert!(view.find(number.as_str()).is_none());
+            assert_eq!(view.taken().len(), count - 1);
+        });
+    }
 
     #[test]
     fn a_card_counts_the_open_book_and_creates_none() {
