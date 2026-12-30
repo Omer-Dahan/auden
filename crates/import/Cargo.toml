@@ -6,9 +6,12 @@ publish.workspace = true
 
 [dependencies]
 auden-core = { path = "../core" }
+calamine.workspace = true
 chrono.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+cfb = "=0.17.0"
+rust_xlsxwriter = "=0.107.0"
 serde_json.workspace = true
 tempfile.workspace = true

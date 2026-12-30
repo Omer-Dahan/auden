@@ -2,4 +2,5 @@
 
 mod encoding;
 pub mod sa12;
+pub mod table;
 pub mod uniform;
