@@ -7,7 +7,7 @@
 //! the launcher or the customers page, and `detail` the first customer card or the newest tax invoice.
 //! On the launcher `menu|edit|delete` opens the first card's menu, edit dialog or deletion question.
 //! On journal `detail` opens the newest entry of a document, and `picker|picker-search` the
-//! account picker.
+//! account picker. `new|new-filled|new-saved` there opens the entry form, fills it, and posts it.
 //! On documents `new|new-filled|new-issued` opens the invoice form, fills it, and saves it.
 //! On receipts `new|new-filled|new-saved` does the same with the receipt form.
 //! On expenses `new|new-filled|new-saved` opens the invoice form, fills it, and saves it.

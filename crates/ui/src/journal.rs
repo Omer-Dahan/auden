@@ -1,19 +1,23 @@
 //! The journal of the open book (פקודות יומן): filter the entries, look at one with its debit
-//! and credit sides, and follow it to the document it came from.
+//! and credit sides, follow it to the document it came from, and type a new one.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use auden_core::account::Side;
+use auden_core::account::{Account, Side};
 use auden_core::document::DocumentKind;
 use auden_core::expense;
 use auden_core::journal::{EntryStatus, JournalEntry, JournalLine};
-use auden_core::money::parse_agorot;
+use auden_core::money::{MAX_AMOUNT, format_agorot, parse_agorot};
+use auden_core::vat::VatAccounts;
 use auden_store::{
     BookDb, BusinessDb, EntryDetail, EntryLock, FoundEntry, JournalFilter, SourceKind, StoreError,
 };
 use chrono::{Datelike, NaiveDate};
-use gpui::{AnyElement, Context, Div, Entity, EventEmitter, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, Div, Entity, EventEmitter, Focusable, KeyDownEvent, Window, div,
+    prelude::*, px,
+};
 
 use crate::documents::{day, ils, parse_day};
 use crate::field::{AccountPicker, Field, Picked};
@@ -131,6 +135,8 @@ pub struct Journal {
     /// 0 is every status, then draft and open.
     status: usize,
     shown: Option<Result<Shown, String>>,
+    /// The entry being typed. It stays while the user looks at other pages.
+    form: Option<Form>,
 }
 
 impl EventEmitter<Event> for Journal {}
@@ -170,6 +176,7 @@ impl Journal {
             source: 0,
             status: 0,
             shown: None,
+            form: None,
         };
         this.this_month(cx);
         this.reload(cx);
@@ -239,6 +246,13 @@ impl Journal {
         let (accounts, account) = (accounts.unwrap_or_default(), self.account);
         self.picker
             .update(cx, |picker, cx| picker.show(accounts, account, cx));
+        let facts = self.form.is_some().then(|| self.open());
+        if let (Some(Ok(Some(book))), Some(form)) = (facts, &mut self.form)
+            && let Ok(facts) = read_facts(&book)
+        {
+            form.facts = facts;
+            form.offer_accounts(cx);
+        }
     }
 
     /// Back to the list, read again.
@@ -250,6 +264,7 @@ impl Journal {
 
     pub fn open_book(&mut self, book: Option<String>, cx: &mut Context<Self>) {
         self.book = book;
+        self.form = None;
         self.clear(cx);
         self.this_month(cx);
         self.visit(cx);
@@ -312,15 +327,25 @@ impl Journal {
 
     /// The list and an entry keep their own scroll positions.
     pub fn scroll_id(&self) -> &'static str {
-        match self.shown {
-            Some(_) => "journal-entry",
-            None => "journal",
+        match (&self.form, &self.shown) {
+            (Some(_), _) => "journal-new",
+            (None, Some(_)) => "journal-entry",
+            (None, None) => "journal",
         }
     }
 
-    /// The button beside the page title.
+    /// The buttons beside the page title.
     pub fn actions(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.shown.as_ref()?;
+        if let Some(form) = &self.form {
+            return Some(self.form_actions(form, cx).into_any_element());
+        }
+        if self.shown.is_none() {
+            // With no entry yet the empty state holds the screen's one action.
+            self.loaded.as_ref().ok().filter(|l| !l.empty)?;
+            let new = kit::button("journal-new", t("פקודה חדשה"), Variant::Primary)
+                .on_click(cx.listener(|this, _, _, cx| this.start_new(None, cx)));
+            return Some(new.into_any_element());
+        }
         let back = kit::button("journal-back", t("חזרה לרשימה"), Variant::Standard)
             .on_click(cx.listener(|this, _, _, cx| this.visit(cx)));
         Some(back.into_any_element())
@@ -337,10 +362,17 @@ impl Journal {
             Ok(loaded) => loaded,
             Err(error) => return failed(error),
         };
+        if let Some(form) = &self.form {
+            return self.form_body(form, cx);
+        }
         match &self.shown {
             Some(Ok(shown)) => detail(loaded, shown, cx),
             Some(Err(error)) => failed(error),
-            None if loaded.empty => kit::empty_state(Icon::Book, t("עדיין אין פקודות יומן"), None),
+            None if loaded.empty => {
+                let first = kit::button("journal-first", t("פקודה חדשה"), Variant::Primary)
+                    .on_click(cx.listener(|this, _, _, cx| this.start_new(None, cx)));
+                kit::empty_state(Icon::Book, t("עדיין אין פקודות יומן"), Some(first))
+            }
             None => self.list(loaded, cx),
         }
     }
@@ -557,6 +589,828 @@ fn detail(loaded: &Loaded, shown: &Shown, cx: &mut Context<Journal>) -> Div {
     kit::groups().child(kit::stack(header)).child(sides)
 }
 
+// ---------------------------------------------------------------- entry form
+
+/// One row as typed.
+#[derive(Clone, Default)]
+struct LineText {
+    account: Option<u32>,
+    debit: String,
+    credit: String,
+}
+
+impl LineText {
+    fn blank(&self) -> bool {
+        self.account.is_none() && self.debit.trim().is_empty() && self.credit.trim().is_empty()
+    }
+
+    /// The side and amount that were typed, `None` while both boxes are empty.
+    fn amount(&self) -> Result<Option<(Side, i64)>, &'static str> {
+        let (side, typed) = match (self.debit.trim(), self.credit.trim()) {
+            ("", "") => return Ok(None),
+            (debit, "") => (Side::Debit, debit),
+            ("", credit) => (Side::Credit, credit),
+            _ => return Err("שורה היא בחובה או בזכות, לא בשניהם"),
+        };
+        match parse_agorot(typed) {
+            Ok(0) => Err("הסכום חייב להיות גדול מאפס"),
+            Ok(amount) if amount > MAX_AMOUNT => Err("סכום גדול מהמותר"),
+            Ok(amount) => Ok(Some((side, amount))),
+            Err(_) => Err("סכום לא תקין"),
+        }
+    }
+}
+
+/// Debit and credit of the rows that can already be read.
+fn sums<'a>(lines: impl IntoIterator<Item = &'a LineText>) -> (i64, i64) {
+    let mut sums = (0_i64, 0_i64);
+    for line in lines {
+        match line.amount() {
+            Ok(Some((Side::Debit, amount))) => sums.0 = sums.0.saturating_add(amount),
+            Ok(Some((Side::Credit, amount))) => sums.1 = sums.1.saturating_add(amount),
+            _ => {}
+        }
+    }
+    sums
+}
+
+/// What the balance line says, and whether the two sides agree.
+fn balance_message(lines: &[LineText]) -> (String, bool) {
+    let (debit, credit) = sums(lines);
+    let missing = |side: &str, amount| format!("חסר {side} {}", ltr(ils(amount)));
+    if debit > credit {
+        (missing("בזכות", debit - credit), false)
+    } else if credit > debit {
+        (missing("בחובה", credit - debit), false)
+    } else if debit == 0 {
+        ("עוד לא הוקלדו סכומים".to_owned(), false)
+    } else {
+        ("הפקודה מאוזנת".to_owned(), true)
+    }
+}
+
+/// What row `index` needs on `side` for the entry to balance, if it needs anything there.
+fn completion(lines: &[LineText], index: usize, side: Side) -> Option<i64> {
+    let others = lines.iter().enumerate().filter(|&(i, _)| i != index);
+    let (debit, credit) = sums(others.map(|(_, line)| line));
+    let need = match side {
+        Side::Debit => credit - debit,
+        Side::Credit => debit - credit,
+    };
+    (need > 0).then_some(need)
+}
+
+/// The number after the last one the reference has.
+fn next_free(taken: &[(String, u32)], reference: &str) -> u32 {
+    let used = taken
+        .iter()
+        .filter(|t| t.0 == reference.trim())
+        .map(|t| t.1);
+    used.max().unwrap_or(0).saturating_add(1)
+}
+
+/// The entry form as typed.
+struct Draft {
+    date: String,
+    reference: String,
+    /// Empty takes the next free number of the reference.
+    number: String,
+    description: String,
+    lines: Vec<LineText>,
+}
+
+/// Why the form cannot be saved yet.
+#[derive(Debug, Default)]
+struct Problems {
+    date: Option<String>,
+    number: Option<String>,
+    /// One for every row.
+    lines: Vec<Option<String>>,
+    /// What is still to be filled in.
+    missing: Vec<String>,
+}
+
+impl Draft {
+    fn check(
+        &self,
+        taken: &[(String, u32)],
+        status: EntryStatus,
+    ) -> Result<JournalEntry, Problems> {
+        let mut problems = Problems::default();
+        let date = match parse_day(&self.date) {
+            Ok(Some(date)) => Some(date),
+            Ok(None) => {
+                problems.missing.push("תאריך".to_owned());
+                None
+            }
+            Err(e) => {
+                problems.date = Some(e);
+                None
+            }
+        };
+        let reference = self.reference.trim();
+        if reference.is_empty() {
+            problems.missing.push("אסמכתא".to_owned());
+        }
+        let free = next_free(taken, reference);
+        let number = match self.number.trim() {
+            "" => Some(free),
+            typed => match typed.parse::<u32>() {
+                Ok(number) if number > 0 => {
+                    if taken.iter().any(|t| t.0 == reference && t.1 == number) {
+                        problems.number = Some(format!(
+                            "המספר תפוס באסמכתא הזאת, הפנוי הבא הוא {}",
+                            ltr(free.to_string())
+                        ));
+                    }
+                    Some(number)
+                }
+                _ => {
+                    problems.number = Some("מספר שלם וחיובי".to_owned());
+                    None
+                }
+            },
+        };
+        let mut lines = Vec::new();
+        for (index, text) in self.lines.iter().enumerate() {
+            let mut error = None;
+            if !text.blank() {
+                let row = ltr((index + 1).to_string());
+                match (text.account, text.amount()) {
+                    (_, Err(e)) => error = Some(e.to_owned()),
+                    (None, _) => problems.missing.push(format!("חשבון בשורה {row}")),
+                    (_, Ok(None)) => problems.missing.push(format!("סכום בשורה {row}")),
+                    (Some(account), Ok(Some((side, amount)))) => lines.push(JournalLine {
+                        account,
+                        side,
+                        amount,
+                        project: None,
+                    }),
+                }
+            }
+            problems.lines.push(error);
+        }
+        if self.lines.iter().filter(|l| !l.blank()).count() < 2 {
+            problems.missing.push("לפחות שתי שורות".to_owned());
+        }
+        let clean = problems.date.is_none()
+            && problems.number.is_none()
+            && problems.missing.is_empty()
+            && problems.lines.iter().all(Option::is_none);
+        match (date, number) {
+            (Some(date), Some(number)) if clean && balance_message(&self.lines).1 => {
+                Ok(JournalEntry {
+                    date,
+                    reference: reference.to_owned(),
+                    number,
+                    description: self.description.trim().to_owned(),
+                    status,
+                    lines,
+                })
+            }
+            _ => Err(problems),
+        }
+    }
+}
+
+/// What the form needs from the book.
+#[derive(Default)]
+struct Facts {
+    accounts: Vec<Account>,
+    /// Sort codes of sales and of inputs.
+    taxed: HashSet<u32>,
+    vat: VatAccounts,
+    /// Reference and number of every stored entry.
+    taken: Vec<(String, u32)>,
+    /// The entry recorded last, for F12.
+    previous: Option<JournalEntry>,
+}
+
+fn read_facts(book: &BookDb) -> Result<Facts, StoreError> {
+    let taxed = book.list_sort_codes()?;
+    let entries = book.find_entries(&JournalFilter::default())?;
+    Ok(Facts {
+        accounts: book.list_accounts()?,
+        taxed: taxed
+            .into_iter()
+            .filter(|s| s.class.is_taxed())
+            .map(|s| s.code)
+            .collect(),
+        vat: book.vat_accounts()?,
+        taken: entries
+            .iter()
+            .map(|f| (f.entry.reference.clone(), f.entry.number))
+            .collect(),
+        previous: entries.into_iter().max_by_key(|f| f.id).map(|f| f.entry),
+    })
+}
+
+/// What looks wrong but does not stop the save.
+fn warnings(draft: &Draft, facts: &Facts, today: NaiveDate) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if let Ok(Some(date)) = parse_day(&draft.date) {
+        if date > today {
+            warnings.push("התאריך עתידי".to_owned());
+        }
+        if date.year() != today.year() {
+            warnings.push("התאריך אינו בשנה הנוכחית".to_owned());
+        }
+    }
+    let used: Vec<&Account> = draft
+        .lines
+        .iter()
+        .filter_map(|l| facts.accounts.iter().find(|a| Some(a.code) == l.account))
+        .collect();
+    let mut unsorted: Vec<String> = Vec::new();
+    for account in used.iter().filter(|a| a.sort_code.is_none()) {
+        let code = ltr(account.code.to_string());
+        if !unsorted.contains(&code) {
+            unsorted.push(code);
+        }
+    }
+    if !unsorted.is_empty() {
+        warnings.push(format!("חשבון בלי קוד מיון: {}", unsorted.join(", ")));
+    }
+    let vat = [facts.vat.output, facts.vat.input];
+    let has_vat = used.iter().any(|a| vat.contains(&Some(a.code)));
+    let has_base = used
+        .iter()
+        .any(|a| a.sort_code.is_some_and(|c| facts.taxed.contains(&c)));
+    if has_vat && !has_base {
+        warnings.push("יש שורת מע\"מ בלי שורת מכירות או תשומות".to_owned());
+    }
+    warnings
+}
+
+/// A box of the form, for F12.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cell {
+    Date,
+    Reference,
+    Description,
+    Account(usize),
+    Debit(usize),
+    Credit(usize),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Copied {
+    Text(String),
+    Account(u32),
+}
+
+/// F12: the same box of the row above, or of the entry recorded last for the header and the
+/// first row.
+fn copied(draft: &Draft, previous: Option<&JournalEntry>, cell: Cell) -> Option<Copied> {
+    let text = |text: String| (!text.is_empty()).then_some(Copied::Text(text));
+    let earlier = |index: usize| match index.checked_sub(1) {
+        Some(above) => draft.lines.get(above).cloned(),
+        None => previous?.lines.first().map(|line| {
+            let amount = |side| {
+                let amount = (line.side == side).then(|| format_agorot(line.amount));
+                amount.unwrap_or_default()
+            };
+            LineText {
+                account: Some(line.account),
+                debit: amount(Side::Debit),
+                credit: amount(Side::Credit),
+            }
+        }),
+    };
+    match cell {
+        Cell::Date => text(day(previous?.date)),
+        Cell::Reference => text(previous?.reference.clone()),
+        Cell::Description => text(previous?.description.clone()),
+        Cell::Account(i) => earlier(i)?.account.map(Copied::Account),
+        Cell::Debit(i) => text(earlier(i)?.debit),
+        Cell::Credit(i) => text(earlier(i)?.credit),
+    }
+}
+
+struct LineFields {
+    /// Keeps element ids stable when a row above is removed.
+    id: u64,
+    account: Option<u32>,
+    picker: Entity<AccountPicker>,
+    debit: Entity<Field>,
+    credit: Entity<Field>,
+}
+
+struct Form {
+    date: Entity<Field>,
+    reference: Entity<Field>,
+    number: Entity<Field>,
+    description: Entity<Field>,
+    lines: Vec<LineFields>,
+    next_line: u64,
+    facts: Facts,
+    /// What the last save recorded.
+    saved: Option<String>,
+    failed: Option<String>,
+    /// Cancel was pressed once on a form with something in it.
+    leaving: bool,
+}
+
+impl Form {
+    fn draft(&self, cx: &gpui::App) -> Draft {
+        let text = |field: &Entity<Field>| field.read(cx).text().to_owned();
+        Draft {
+            date: text(&self.date),
+            reference: text(&self.reference),
+            number: text(&self.number),
+            description: text(&self.description),
+            lines: self
+                .lines
+                .iter()
+                .map(|l| LineText {
+                    account: l.account,
+                    debit: text(&l.debit),
+                    credit: text(&l.credit),
+                })
+                .collect(),
+        }
+    }
+
+    /// Something was typed that leaving would lose.
+    fn dirty(&self, cx: &gpui::App) -> bool {
+        let draft = self.draft(cx);
+        let header = [&draft.reference, &draft.number, &draft.description];
+        header.iter().any(|t| !t.is_empty()) || draft.lines.iter().any(|l| !l.blank())
+    }
+
+    fn offer_accounts(&self, cx: &mut Context<Journal>) {
+        let accounts = self.facts.accounts.iter();
+        let accounts: Vec<(u32, String)> = accounts.map(|a| (a.code, a.name.clone())).collect();
+        for line in &self.lines {
+            let (accounts, account) = (accounts.clone(), line.account);
+            line.picker
+                .update(cx, |picker, cx| picker.show(accounts, account, cx));
+        }
+    }
+}
+
+fn form_field(latin: bool, text: &str, cx: &mut Context<Journal>) -> Entity<Field> {
+    let field = cx.new(|cx| Field::new(latin, cx));
+    field.update(cx, |f, cx| f.set(text, cx));
+    // Typing changes the balance line and the hints.
+    cx.observe(&field, |_, _, cx| cx.notify()).detach();
+    field
+}
+
+/// Runs `copy` for F12 on whatever is inside.
+fn on_f12(content: impl IntoElement, cell: Cell, cx: &mut Context<Journal>) -> Div {
+    let copy = cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+        if event.keystroke.key == "f12" {
+            this.copy(cell, cx);
+            cx.stop_propagation();
+        }
+    });
+    div().on_key_down(copy).child(content)
+}
+
+impl Journal {
+    fn start_new(&mut self, date: Option<String>, cx: &mut Context<Self>) {
+        kit::close_menu();
+        let facts = self.open().and_then(|book| {
+            let Some(book) = book else {
+                return Ok(Facts::default());
+            };
+            read_facts(&book)
+        });
+        let facts = match facts {
+            Ok(facts) => facts,
+            Err(e) => {
+                self.loaded = Err(e.to_string());
+                return cx.notify();
+            }
+        };
+        let date = date.unwrap_or_else(|| day(chrono::Local::now().date_naive()));
+        self.shown = None;
+        self.form = Some(Form {
+            date: form_field(true, &date, cx),
+            reference: form_field(false, "", cx),
+            number: form_field(true, "", cx),
+            description: form_field(false, "", cx),
+            lines: Vec::new(),
+            next_line: 0,
+            facts,
+            saved: None,
+            failed: None,
+            leaving: false,
+        });
+        self.add_line(cx);
+        self.add_line(cx);
+    }
+
+    fn add_line(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.form.as_ref().map(|f| f.next_line) else {
+            return;
+        };
+        let picker = cx.new(|cx| AccountPicker::new("בחירת חשבון", cx));
+        cx.subscribe(&picker, move |this, _, &Picked(code), cx| {
+            let lines = this.form.iter_mut().flat_map(|f| &mut f.lines);
+            for line in lines.filter(|l| l.id == id) {
+                line.account = code;
+            }
+            cx.notify();
+        })
+        .detach();
+        let [debit, credit] = [Side::Debit, Side::Credit].map(|side| {
+            let field = cx.new(|cx| Field::new(true, cx));
+            cx.observe(&field, move |this, _, cx| this.typed(id, side, cx))
+                .detach();
+            field
+        });
+        if let Some(form) = &mut self.form {
+            form.lines.push(LineFields {
+                id,
+                account: None,
+                picker,
+                debit,
+                credit,
+            });
+            form.next_line += 1;
+            form.offer_accounts(cx);
+        }
+        cx.notify();
+    }
+
+    /// An amount box changed: `=` asks for the difference, and a row has one side only.
+    fn typed(&mut self, id: u64, side: Side, cx: &mut Context<Self>) {
+        cx.notify();
+        let Some(form) = &self.form else {
+            return;
+        };
+        let Some(index) = form.lines.iter().position(|l| l.id == id) else {
+            return;
+        };
+        let line = &form.lines[index];
+        let (own, other) = match side {
+            Side::Debit => (line.debit.clone(), line.credit.clone()),
+            Side::Credit => (line.credit.clone(), line.debit.clone()),
+        };
+        let text = own.read(cx).text().to_owned();
+        if text.contains('=') {
+            let need = completion(&form.draft(cx).lines, index, side);
+            let text = need.map_or_else(|| text.replace('=', ""), format_agorot);
+            own.update(cx, |f, cx| f.set(&text, cx));
+        } else if !text.is_empty() && !other.read(cx).text().is_empty() {
+            other.update(cx, |f, cx| f.set("", cx));
+        }
+    }
+
+    fn copy(&mut self, cell: Cell, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.form else {
+            return;
+        };
+        let Some(copied) = copied(&form.draft(cx), form.facts.previous.as_ref(), cell) else {
+            return;
+        };
+        match (copied, cell) {
+            (Copied::Account(code), Cell::Account(i)) => {
+                if let Some(line) = form.lines.get_mut(i) {
+                    line.account = Some(code);
+                }
+                form.offer_accounts(cx);
+            }
+            (Copied::Text(text), cell) => {
+                let field = match cell {
+                    Cell::Date => Some(&form.date),
+                    Cell::Reference => Some(&form.reference),
+                    Cell::Description => Some(&form.description),
+                    Cell::Debit(i) => form.lines.get(i).map(|l| &l.debit),
+                    Cell::Credit(i) => form.lines.get(i).map(|l| &l.credit),
+                    Cell::Account(_) => None,
+                };
+                if let Some(field) = field {
+                    field.update(cx, |f, cx| f.set(&text, cx));
+                }
+            }
+            (Copied::Account(_), _) => {}
+        }
+        cx.notify();
+    }
+
+    /// Records the form as a draft or as a final entry, then opens a fresh one on the same date.
+    fn save(&mut self, status: EntryStatus, window: &mut Window, cx: &mut Context<Self>) {
+        kit::close_menu();
+        let book = self.open();
+        let Some(form) = &mut self.form else {
+            return;
+        };
+        let draft = form.draft(cx);
+        let Ok(entry) = draft.check(&form.facts.taken, status) else {
+            return;
+        };
+        let posted = book.and_then(|book| match book {
+            Some(book) => book.post_entry(&entry).map(Some),
+            None => Ok(None),
+        });
+        cx.notify();
+        match posted {
+            Ok(None) => {}
+            Err(e) => form.failed = Some(e.to_string()),
+            Ok(Some(_)) => {
+                let what = match status {
+                    EntryStatus::Draft => "נשמרה כטיוטה",
+                    EntryStatus::Open => "נרשמה",
+                };
+                let saved = format!("פקודה {} {what}", reference(&entry));
+                self.reveal(entry.date, cx);
+                self.start_new(Some(draft.date), cx);
+                if let Some(form) = &mut self.form {
+                    form.saved = Some(saved);
+                    let next = form.reference.focus_handle(cx);
+                    window.focus(&next, cx);
+                }
+            }
+        }
+    }
+
+    /// Changes the filters so that an entry of this date is listed.
+    fn reveal(&mut self, date: NaiveDate, cx: &mut Context<Self>) {
+        self.account = None;
+        self.source = 0;
+        self.status = 0;
+        for field in [&self.text, &self.amount] {
+            field.update(cx, |f, cx| f.set("", cx));
+        }
+        for (field, is_from) in [(&self.from, true), (&self.to, false)] {
+            let outside = match parse_day(field.read(cx).text()) {
+                Ok(Some(bound)) if is_from => date < bound,
+                Ok(Some(bound)) => date > bound,
+                Ok(None) => false,
+                Err(_) => true,
+            };
+            if outside {
+                field.update(cx, |f, cx| f.set(&day(date), cx));
+            }
+        }
+        self.reload(cx);
+    }
+
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        kit::close_menu();
+        match &mut self.form {
+            Some(form) if !form.leaving && form.dirty(cx) => form.leaving = true,
+            _ => {
+                self.form = None;
+                self.reload(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// `AUDEN_DIALOG=new|new-filled|new-saved`: opens the form, types an entry into it and
+    /// records it.
+    pub fn script(&mut self, step: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(step, "new" | "new-filled" | "new-saved") {
+            return;
+        }
+        self.start_new(None, cx);
+        if step == "new" {
+            return;
+        }
+        self.add_line(cx);
+        let Some(form) = &mut self.form else {
+            return;
+        };
+        form.reference.update(cx, |f, cx| f.set("9001", cx));
+        form.description
+            .update(cx, |f, cx| f.set("רכישת עץ אלון", cx));
+        let samples = [
+            (5000, "3559.32", ""),
+            (1400, "640.68", ""),
+            (1020, "", "4200.00"),
+        ];
+        for (line, (account, debit, credit)) in form.lines.iter_mut().zip(samples) {
+            line.account = Some(account);
+            line.debit.update(cx, |f, cx| f.set(debit, cx));
+            line.credit.update(cx, |f, cx| f.set(credit, cx));
+        }
+        form.offer_accounts(cx);
+        if step == "new-saved" {
+            self.save(EntryStatus::Open, window, cx);
+        }
+    }
+
+    /// Cancel, save as draft and post. The last two wait for a complete and balanced entry.
+    fn form_actions(&self, form: &Form, cx: &mut Context<Self>) -> Div {
+        let ready = form
+            .draft(cx)
+            .check(&form.facts.taken, EntryStatus::Open)
+            .is_ok();
+        let (label, variant) = if form.leaving {
+            ("יציאה בלי שמירה", Variant::DangerQuiet)
+        } else {
+            ("ביטול", Variant::Standard)
+        };
+        let cancel = kit::button("journal-cancel", t(label), variant)
+            .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)));
+        let save = |id: &'static str, label: &str, variant, status| {
+            if !ready {
+                return kit::disabled_button(id, t(label));
+            }
+            kit::button(id, t(label), variant)
+                .on_click(cx.listener(move |this, _, window, cx| this.save(status, window, cx)))
+        };
+        let draft = save(
+            "journal-draft",
+            "שמירה כטיוטה",
+            Variant::Standard,
+            EntryStatus::Draft,
+        );
+        let post = save(
+            "journal-post",
+            "רישום סופי",
+            Variant::Primary,
+            EntryStatus::Open,
+        );
+        kit::row()
+            .items_center()
+            .gap(px(th::S_8))
+            .child(cancel)
+            .child(draft)
+            .child(post)
+    }
+
+    /// The balance line, pinned under the form.
+    pub fn footer(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let form = self.form.as_ref()?;
+        let draft = form.draft(cx);
+        let (debit, credit) = sums(&draft.lines);
+        let (message, balanced) = balance_message(&draft.lines);
+        let missing = draft
+            .check(&form.facts.taken, EntryStatus::Open)
+            .err()
+            .map(|p| p.missing)
+            .filter(|m| !m.is_empty())
+            .map(|m| kit::small(t(&format!("עוד חסר: {}", m.join(", ")))));
+        let total = |label: &str, amount| {
+            kit::para(t(&format!("{label} {}", ltr(ils(amount))))).text_color(th::ink())
+        };
+        let tone = if balanced { Tone::Ok } else { Tone::Warn };
+        let line = kit::row()
+            .items_center()
+            .gap(px(th::S_24))
+            .child(total("חובה", debit))
+            .child(total("זכות", credit))
+            .child(kit::status(t(&message), tone));
+        let inner = div()
+            .w_full()
+            .max_w(px(th::PAGE_W))
+            .mx_auto()
+            .flex()
+            .flex_col()
+            .gap(px(th::S_4))
+            .child(line)
+            .children(missing.map(|m| kit::row().child(m)));
+        Some(
+            div()
+                .flex_none()
+                .px(px(th::S_24))
+                .py(px(th::S_12))
+                .bg(th::surface())
+                .border_t_1()
+                .border_color(th::line())
+                .child(inner),
+        )
+    }
+
+    fn form_body(&self, form: &Form, cx: &mut Context<Self>) -> Div {
+        let draft = form.draft(cx);
+        let problems = draft
+            .check(&form.facts.taken, EntryStatus::Open)
+            .err()
+            .unwrap_or_default();
+        let saved = form
+            .saved
+            .as_ref()
+            .filter(|_| !form.dirty(cx))
+            .map(|saved| kit::banner(Tone::Ok, t(saved), None));
+        let failed = form
+            .failed
+            .as_ref()
+            .map(|e| kit::banner(Tone::Bad, t("הפקודה לא נשמרה"), Some(t(e))));
+        let leaving = form.leaving.then(|| {
+            let title = t("הפקודה עוד לא נשמרה");
+            let what = t("לחיצה נוספת על יציאה תמחק את מה שהוקלד");
+            kit::banner(Tone::Warn, title, Some(what))
+        });
+
+        let error = |e: &Option<String>| {
+            e.as_deref()
+                .map(|e| kit::small(t(e)).text_color(th::danger()))
+        };
+        let input = |label: &str, width: f32, field: &Entity<Field>, cell, cx: &mut _| {
+            let field = on_f12(field.clone(), cell, cx);
+            kit::labelled(label, div().w(px(width)).child(field))
+        };
+        let number = kit::labelled("מספר", div().w(px(80.)).child(form.number.clone()));
+        let free = (draft.number.is_empty() && !draft.reference.trim().is_empty()).then(|| {
+            let free = next_free(&form.facts.taken, &draft.reference);
+            kit::small(t(&format!("יירשם {}", ltr(free.to_string()))))
+        });
+        let header = kit::filter_bar()
+            .child(input("תאריך", 130., &form.date, Cell::Date, cx).children(error(&problems.date)))
+            .child(input("אסמכתא", 140., &form.reference, Cell::Reference, cx))
+            .child(number.children(free))
+            .child(input(
+                "תיאור",
+                300.,
+                &form.description,
+                Cell::Description,
+                cx,
+            ));
+        let number_error = error(&problems.number);
+
+        let heading = line_row(
+            kit::small(t("חשבון")),
+            kit::figure(kit::small(t("חובה ₪"))),
+            kit::figure(kit::small(t("זכות ₪"))),
+            div(),
+        );
+        let mut lines = kit::card().gap(px(th::S_8)).child(heading);
+        for (index, line) in form.lines.iter().enumerate() {
+            let id = line.id;
+            let picker = line.picker.clone();
+            let account = on_f12(line.picker.clone(), Cell::Account(index), cx).on_key_down(
+                move |event, window, cx| {
+                    if event.keystroke.key == "f11" {
+                        picker.update(cx, |picker, cx| picker.open(window, cx));
+                        cx.stop_propagation();
+                    }
+                },
+            );
+            let remove = kit::button(
+                ("journal-line-remove", id),
+                t("הסרה"),
+                Variant::SubtleDanger,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(form) = &mut this.form {
+                    form.lines.retain(|l| l.id != id);
+                }
+                cx.notify();
+            }));
+            let row = line_row(
+                account,
+                on_f12(line.debit.clone(), Cell::Debit(index), cx),
+                on_f12(line.credit.clone(), Cell::Credit(index), cx),
+                remove,
+            );
+            let wrong = problems.lines.get(index).and_then(error);
+            lines = lines.child(kit::col().gap(px(th::S_4)).child(row).children(wrong));
+        }
+        let add = kit::button("journal-line-add", t("הוספת שורה"), Variant::Standard)
+            .on_click(cx.listener(|this, _, _, cx| this.add_line(cx)));
+        let none = form
+            .facts
+            .accounts
+            .is_empty()
+            .then(|| kit::fill(kit::small(t("אין בספר חשבונות"))).text_color(th::danger()));
+        let keys = "F11 חיפוש חשבון, F12 העתקה מהשורה או מהפקודה הקודמת, = השלמה לאיזון";
+        let lines = lines
+            .children(none)
+            .child(kit::note(t(keys)))
+            .child(kit::row().child(add));
+
+        let today = chrono::Local::now().date_naive();
+        let warned = warnings(&draft, &form.facts, today);
+        let warned = (!warned.is_empty()).then(|| {
+            let body = warned.join(" · ");
+            kit::banner(Tone::Warn, t("כדאי לבדוק, אפשר לשמור"), Some(t(&body)))
+        });
+
+        kit::groups()
+            .children(saved)
+            .children(failed)
+            .children(leaving)
+            .child(kit::card().child(header).children(number_error))
+            .child(lines)
+            .children(warned)
+    }
+}
+
+/// The columns shared by the rows and their headings.
+fn line_row(
+    account: impl IntoElement,
+    debit: impl IntoElement,
+    credit: impl IntoElement,
+    end: impl IntoElement,
+) -> Div {
+    kit::columns()
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .child(kit::row().child(account)),
+        )
+        .child(div().w(px(140.)).flex_none().child(debit))
+        .child(div().w(px(140.)).flex_none().child(credit))
+        .child(kit::row().w(px(64.)).flex_none().child(end))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -610,5 +1464,114 @@ mod tests {
         ));
         let own = book.entry_detail(multi[0].id).unwrap();
         assert_eq!(source_link(&book, &own).unwrap(), None);
+    }
+
+    fn row(account: u32, debit: &str, credit: &str) -> LineText {
+        LineText {
+            account: Some(account),
+            debit: debit.to_owned(),
+            credit: credit.to_owned(),
+        }
+    }
+
+    fn typed(lines: Vec<LineText>) -> Draft {
+        Draft {
+            date: "28/12/2026".to_owned(),
+            reference: "77".to_owned(),
+            number: String::new(),
+            description: "שכר דירה".to_owned(),
+            lines,
+        }
+    }
+
+    #[test]
+    fn the_balance_line_says_which_side_is_short_and_by_how_much() {
+        let mut lines = vec![row(5000, "3559.32", ""), row(1400, "640.68", "")];
+        let short = format!("חסר בזכות {}", ltr(ils(420_000)));
+        assert_eq!(balance_message(&lines), (short, false));
+        lines.push(row(1020, "", "5000"));
+        let short = format!("חסר בחובה {}", ltr(ils(80_000)));
+        assert_eq!(balance_message(&lines), (short, false));
+        lines[2].credit = "4200".to_owned();
+        assert!(balance_message(&lines).1);
+        assert!(!balance_message(&[LineText::default()]).1);
+    }
+
+    #[test]
+    fn the_difference_completes_the_row_on_the_side_that_is_short() {
+        let lines = [
+            row(5000, "3559.32", ""),
+            row(1400, "640.68", ""),
+            // What the row holds now does not count.
+            row(1020, "", "1"),
+        ];
+        assert_eq!(completion(&lines, 2, Side::Credit), Some(420_000));
+        assert_eq!(completion(&lines, 2, Side::Debit), None);
+    }
+
+    #[test]
+    fn a_form_that_cannot_be_saved_says_why() {
+        let taken = [("77".to_owned(), 4)];
+        let mut draft = typed(vec![row(5000, "10", ""), LineText::default()]);
+        draft.number = "4".to_owned();
+        let problems = draft.check(&taken, EntryStatus::Open).unwrap_err();
+        assert!(problems.number.unwrap().contains(&ltr("5")));
+        assert_eq!(problems.missing, ["לפחות שתי שורות"]);
+        draft.lines = vec![row(5000, "10", "10"), row(1020, "", "abc")];
+        let problems = draft.check(&taken, EntryStatus::Open).unwrap_err();
+        assert!(problems.lines.iter().all(Option::is_some));
+    }
+
+    #[test]
+    fn f12_copies_from_the_row_above_or_from_the_previous_entry() {
+        let draft = typed(vec![row(5000, "12.50", ""), LineText::default()]);
+        let previous = draft_entry();
+        let from = |cell| copied(&draft, Some(&previous), cell);
+        assert_eq!(from(Cell::Account(1)), Some(Copied::Account(5000)));
+        assert_eq!(from(Cell::Debit(1)), Some(Copied::Text("12.50".to_owned())));
+        assert_eq!(from(Cell::Credit(1)), None);
+        assert_eq!(from(Cell::Account(0)), Some(Copied::Account(1020)));
+        assert_eq!(from(Cell::Reference), Some(Copied::Text("12".to_owned())));
+    }
+
+    fn draft_entry() -> JournalEntry {
+        let mut draft = typed(vec![row(1020, "5", ""), row(1000, "", "5")]);
+        draft.reference = "12".to_owned();
+        draft.check(&[], EntryStatus::Open).unwrap()
+    }
+
+    #[test]
+    fn a_saved_entry_shows_in_the_list_and_takes_its_number() {
+        let dir = tempfile::tempdir().unwrap();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+        let source = crate::demo::create(dir.path(), today).unwrap();
+        let number = source.book.unwrap().parse().unwrap();
+        let book = BusinessDb::open(&source.db)
+            .unwrap()
+            .open_book(&number)
+            .unwrap();
+        let draft = typed(vec![
+            row(5000, "3559.32", ""),
+            row(1400, "640.68", ""),
+            row(1020, "", "4200"),
+            LineText::default(),
+        ]);
+        let facts = read_facts(&book).unwrap();
+        let entry = draft.check(&facts.taken, EntryStatus::Draft).unwrap();
+        book.post_entry(&entry).unwrap();
+
+        let listed = find(&book, &Wanted::default()).unwrap();
+        assert!(listed.iter().any(|f| f.entry.reference == "77"
+            && f.entry.status == EntryStatus::Draft
+            && total(&f.entry.lines, Side::Credit) == 420_000));
+        let facts = read_facts(&book).unwrap();
+        assert_eq!(next_free(&facts.taken, "77"), 2);
+        assert_eq!(facts.previous.as_ref().unwrap().reference, "77");
+        let later = NaiveDate::from_ymd_opt(2026, 12, 27).unwrap();
+        assert!(
+            warnings(&draft, &facts, later)
+                .iter()
+                .any(|w| w == "התאריך עתידי")
+        );
     }
 }

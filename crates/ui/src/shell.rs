@@ -256,6 +256,9 @@ impl Shell {
         if !in_launcher && page == Page::Journal && dialog == "detail" {
             journal.update(cx, |view, cx| view.show_first(cx));
         }
+        if !in_launcher && page == Page::Journal && dialog.starts_with("new") {
+            journal.update(cx, |view, cx| view.script(dialog, window, cx));
+        }
         if !in_launcher && page == Page::Journal && dialog.starts_with("picker") {
             let search = dialog == "picker-search";
             journal.update(cx, |view, cx| view.show_picker(search, window, cx));
@@ -562,6 +565,8 @@ impl Render for Shell {
             return self.launcher_screen(cx);
         }
         let actions;
+        // Pinned under a form, outside what scrolls.
+        let mut footer = None;
         let mut scroll_id = self.page.id();
         let body = match self.page {
             Page::Home => {
@@ -582,6 +587,7 @@ impl Render for Shell {
             Page::Journal => {
                 let (buttons, body) = self.journal.update(cx, |view, cx| {
                     scroll_id = view.scroll_id();
+                    footer = view.footer(cx);
                     (view.actions(cx), view.body(cx))
                 });
                 actions = buttons;
@@ -679,6 +685,12 @@ impl Render for Shell {
                 Page::Settings => {
                     let page =
                         kit::page_with_pinned_title(scroll_id, title, subtitle, actions, body);
+                    d.child(kit::enter_page(enter, page, self.forward))
+                }
+                _ if footer.is_some() => {
+                    let page =
+                        kit::page_with_pinned_title(scroll_id, title, subtitle, actions, body)
+                            .children(footer);
                     d.child(kit::enter_page(enter, page, self.forward))
                 }
                 _ => {
