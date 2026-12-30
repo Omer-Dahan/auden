@@ -16,6 +16,7 @@ mod doctype;
 mod expense;
 mod export;
 mod fx;
+mod import;
 mod item;
 mod journal;
 mod opening;
@@ -273,6 +274,13 @@ enum Command {
         override_usage = "auden --book <מספר עסק> maintenance <פקודה>"
     )]
     Maintenance(backup::MaintenanceCommand),
+    /// יבוא נתונים מתוכנה אחרת: סריקה, תצוגה מקדימה, הרצה וביטול
+    #[command(
+        subcommand,
+        help_template = HELP_TEMPLATE,
+        override_usage = "auden [--book <מספר עסק>] import <פקודה>"
+    )]
+    Import(import::ImportCommand),
     /// יצוא דוחות לקובץ CSV
     #[command(
         subcommand,
@@ -296,6 +304,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
         Err(err) => return report_usage(err),
     };
     let result = match cli.command {
+        Command::Import(command) => import::run(command, &cli.db, cli.book.as_deref()),
         Command::Business(command) => business::run(command, &cli.db).map_err(CliError::from),
         Command::Book(command) => match book::run(command, &cli.db, cli.book.as_deref()) {
             Some(result) => result.map_err(CliError::from),

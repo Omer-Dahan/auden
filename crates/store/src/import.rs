@@ -66,6 +66,33 @@ pub struct ImportRun {
     pub plan: Plan,
 }
 
+/// A run as it is listed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunRecord {
+    pub id: i64,
+    /// Local time with offset, RFC 3339.
+    pub at: String,
+    pub system: String,
+    pub fingerprint: String,
+    pub undone_at: Option<String>,
+    /// Rows the run added that are still in the book.
+    pub added: u32,
+}
+
+const RUN_RECORDS: &str = "SELECT id, at, system, fingerprint, undone_at, \
+     (SELECT COUNT(*) FROM import_key WHERE run_id = import_run.id) FROM import_run";
+
+fn run_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunRecord> {
+    Ok(RunRecord {
+        id: row.get(0)?,
+        at: row.get(1)?,
+        system: row.get(2)?,
+        fingerprint: row.get(3)?,
+        undone_at: row.get(4)?,
+        added: row.get(5)?,
+    })
+}
+
 /// What a row did: the number other rows may refer to it by, or why it was left out.
 enum Outcome {
     Created(Option<i64>),
@@ -198,6 +225,45 @@ impl BookDb {
         self.audit(&tx, "import-run", &subject)?;
         tx.commit()?;
         Ok(ImportRun { id, plan })
+    }
+
+    /// Every run of this book, oldest first.
+    pub fn import_runs(&self) -> Result<Vec<RunRecord>, StoreError> {
+        let runs = self
+            .connection()
+            .prepare(&format!("{RUN_RECORDS} ORDER BY id"))?
+            .query_map([], run_record)?
+            .collect::<Result<_, _>>()?;
+        Ok(runs)
+    }
+
+    /// A run and the report saved for it, if one was.
+    pub fn import_report(&self, run: i64) -> Result<(RunRecord, Option<String>), StoreError> {
+        let record = self
+            .connection()
+            .query_row(&format!("{RUN_RECORDS} WHERE id = ?1"), [run], run_record)
+            .optional()?
+            .ok_or(ImportError::RunNotFound(run))?;
+        let report = self
+            .connection()
+            .query_row(
+                "SELECT report FROM import_report WHERE run_id = ?1",
+                [run],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok((record, report))
+    }
+
+    pub fn save_import_report(&self, run: i64, report: &str) -> Result<(), StoreError> {
+        let tx = self.write()?;
+        tx.execute(
+            "INSERT INTO import_report (run_id, report) VALUES (?1, ?2)",
+            params![run, report],
+        )?;
+        self.audit(&tx, "import-report", &run.to_string())?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Takes back everything a run added. Refused once anything depends on it: a record that

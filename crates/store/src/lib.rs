@@ -93,7 +93,7 @@ pub use export::{Cell, ReportPeriod, ReportRow, ReportTable};
 pub use home::{HomeItem, HomeLayout, HomePreset, HomeSection};
 pub use identity::Channel;
 pub use identity::set_channel;
-pub use import::{ImportError, ImportRun, Plan, PlannedRow, RowAction};
+pub use import::{ImportError, ImportRun, Plan, PlannedRow, RowAction, RunRecord};
 pub use journal::{PostOutcome, Posted};
 pub use maintenance::{ForeignImport, Imported};
 pub use management::NumberSeries;

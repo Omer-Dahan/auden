@@ -129,6 +129,8 @@ impl PostArgs {
 
 #[derive(Debug, thiserror::Error)]
 pub enum CliError {
+    #[error(transparent)]
+    Import(#[from] crate::import::Refusal),
     #[error("ערך לא תקין: {0} (בתבנית מזהה:on|off, ואפשר להוסיף :מקום)")]
     HomeItem(String),
     #[error("אפשר לציין --pad-number רק לסוג pad-invoice")]

@@ -12,6 +12,7 @@ path = "src/main.rs"
 chrono.workspace = true
 clap.workspace = true
 auden-core = { path = "../core" }
+auden-import = { path = "../import" }
 auden-store = { path = "../store" }
 tempfile.workspace = true
 thiserror.workspace = true

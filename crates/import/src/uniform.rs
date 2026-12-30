@@ -67,6 +67,18 @@ pub struct Reading {
     pub batch: ImportBatch,
     /// Found while reading. `ImportBatch::validate` is separate.
     pub issues: Vec<Issue>,
+    pub summary: Summary,
+}
+
+/// What the export says about itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Summary {
+    pub vat_number: String,
+    pub business_name: String,
+    /// The tax year of the export.
+    pub year: i32,
+    /// Data records found, by record type.
+    pub records: Vec<(&'static str, usize)>,
 }
 
 /// Reads the folder that holds `INI.TXT` and `BKMVDATA.TXT`.
@@ -97,7 +109,17 @@ pub fn read(folder: &Path) -> Result<Reading, UniformError> {
     reader.entries()?;
     reader.documents()?;
     reader.cards()?;
+    let records = DATA_RECORDS
+        .iter()
+        .map(|&(code, _)| (code, reader.of_type(code).len()))
+        .collect();
     Ok(Reading {
+        summary: Summary {
+            vat_number: header.vat_number.clone(),
+            business_name: header.business_name.clone(),
+            year: header.year,
+            records,
+        },
         batch: reader.batch,
         issues: reader.issues,
     })
@@ -258,6 +280,7 @@ struct Header {
     total_records: u64,
     vat_number: String,
     primary_id: String,
+    business_name: String,
     year: i32,
 }
 
@@ -279,6 +302,7 @@ impl Header {
             total_records: record.number(10, 15)?,
             vat_number: record.text(25, 9),
             primary_id: record.text(34, 15),
+            business_name: record.text(215, 50),
             year,
         })
     }

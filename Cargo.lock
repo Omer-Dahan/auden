@@ -509,6 +509,7 @@ name = "auden-cli"
 version = "0.1.0"
 dependencies = [
  "auden-core",
+ "auden-import",
  "auden-store",
  "chrono",
  "clap",
