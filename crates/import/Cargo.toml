@@ -1,0 +1,13 @@
+[package]
+name = "auden-import"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+auden-core = { path = "../core" }
+chrono.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,7 +1,8 @@
 [workspace]
-members = ["crates/core", "crates/store", "crates/cli", "crates/mcp", "crates/ui"]
+members = ["crates/core", "crates/store", "crates/cli", "crates/mcp", "crates/ui", "crates/import"]
 # crates/ui needs system GUI dev packages (docs/gpui-feasibility.md), so a plain
 # `cargo build` or `cargo test` skips it. Build it with `-p auden-ui`.
+# crates/import is left out too; test it with `cargo test -p auden-import`.
 default-members = ["crates/core", "crates/store", "crates/cli", "crates/mcp"]
 resolver = "3"
 

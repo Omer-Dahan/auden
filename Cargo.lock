@@ -528,6 +528,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "auden-import"
+version = "0.1.0"
+dependencies = [
+ "auden-core",
+ "chrono",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "auden-mcp"
 version = "0.1.0"
 dependencies = [
