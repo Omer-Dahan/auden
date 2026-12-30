@@ -228,6 +228,17 @@ impl PostArgs {
 
 #[derive(Debug, thiserror::Error)]
 pub enum CliError {
+    #[error("שורה לא תקינה: {0} (בתבנית j12.1)")]
+    CardLineText(String),
+    #[error("השורה {line} אינה בחשבון {account}")]
+    CardLineAccount {
+        line: auden_core::card_match::LineId,
+        account: u32,
+    },
+    #[error(transparent)]
+    CardMatch(#[from] auden_core::card_match::CardMatchError),
+    #[error("נמצאו התאמות לא תקינות: {0}")]
+    CardCheck(usize),
     #[error("מקור לא מוכר: {0} (אפשרי: manual, document, receipt, bank)")]
     Source(String),
     #[error(transparent)]

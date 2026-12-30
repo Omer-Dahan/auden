@@ -6,6 +6,7 @@ mod bank;
 mod book;
 mod budget;
 mod business;
+mod card_match;
 mod cash;
 mod cashbook;
 mod check;
@@ -114,6 +115,13 @@ enum Command {
         override_usage = "auden --book <מספר עסק> project <פקודה>"
     )]
     Project(project::ProjectCommand),
+    /// התאמת כרטיסים
+    #[command(
+        subcommand,
+        help_template = HELP_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> card <פקודה>"
+    )]
+    Card(card_match::CardCommand),
     /// תרשים החשבונות
     #[command(
         subcommand,
@@ -328,6 +336,10 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
         },
         Command::Project(command) => match cli.book.as_deref() {
             Some(number) => project::run(command, &cli.db, number),
+            None => return report_usage(clap::Error::new(ErrorKind::MissingRequiredArgument)),
+        },
+        Command::Card(command) => match cli.book.as_deref() {
+            Some(number) => card_match::run(command, &cli.db, number),
             None => return report_usage(clap::Error::new(ErrorKind::MissingRequiredArgument)),
         },
         Command::Account(command) => match cli.book.as_deref() {
