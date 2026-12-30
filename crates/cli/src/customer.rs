@@ -52,7 +52,7 @@ pub enum CustomerCommand {
 #[derive(Args)]
 pub struct EditArgs {
     /// מספרי כרטיסים מופרדים בפסיק|שדה|ערך, אפשר לחזור על האפשרות. שדות: name, type,
-    /// id-number, address, city, contact, phone, email, payment-days, withholding, active
+    /// id-number, address, city, contact, phone, email, payment-days, withholding, active, vat-dealer
     #[arg(long = "cell", value_name = "תא", required = true)]
     cells: Vec<String>,
     /// שם המשתמש המעדכן
@@ -128,6 +128,17 @@ pub struct AddArgs {
     /// הכרטיס אינו פעיל
     #[arg(long)]
     inactive: bool,
+    /// עוסק מורשה: כן או לא, בלי האפשרות לא ידוע
+    #[arg(long = "vat-dealer", value_name = "כן|לא", value_parser = parse_vat_dealer)]
+    vat_dealer: Option<bool>,
+}
+
+fn parse_vat_dealer(value: &str) -> Result<bool, String> {
+    match value {
+        "yes" | "כן" => Ok(true),
+        "no" | "לא" => Ok(false),
+        _ => Err(format!("ערך לא תקין: {value} (כן או לא)")),
+    }
 }
 
 impl AddArgs {
@@ -144,6 +155,7 @@ impl AddArgs {
             payment_days: self.payment_days,
             withholding: self.withholding.parse()?,
             active: !self.inactive,
+            vat_dealer: self.vat_dealer,
         })
     }
 }
@@ -230,6 +242,12 @@ fn print_details(card: &CustomerCard) {
         ("תנאי תשלום בימים", &payment_days),
         ("ניכוי מס במקור", &withholding),
         ("פעיל", if customer.active { "כן" } else { "לא" }),
+        (
+            "עוסק מורשה",
+            customer
+                .vat_dealer
+                .map_or("לא ידוע", |dealer| if dealer { "כן" } else { "לא" }),
+        ),
     ];
     for (label, value) in fields {
         println!("{label}: {value}");

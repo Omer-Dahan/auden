@@ -8,7 +8,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, params};
 use crate::{BookDb, StoreError, journal};
 
 const SELECT: &str = "SELECT id, name, kind, tax_id, address, city, contact, phone, email, \
-                      payment_days, withholding, active FROM customer";
+                      payment_days, withholding, active, vat_dealer FROM customer";
 
 /// A stored card with the number the book gave it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,8 +26,8 @@ impl BookDb {
         }
         self.connection().execute(
             "INSERT INTO customer (name, kind, tax_id, address, city, contact, phone, email, \
-             payment_days, withholding, active) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+             payment_days, withholding, active, vat_dealer) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 name,
                 customer.kind.code(),
@@ -40,6 +40,7 @@ impl BookDb {
                 customer.payment_days,
                 customer.withholding.hundredths(),
                 customer.active,
+                customer.vat_dealer,
             ],
         )?;
         Ok(self.connection().last_insert_rowid())
@@ -156,6 +157,7 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<CustomerCard> {
             payment_days: row.get(9)?,
             withholding,
             active: row.get(11)?,
+            vat_dealer: row.get(12)?,
         },
     })
 }

@@ -226,7 +226,7 @@ impl Content for Project {
 
 impl Content for Customer {
     fn content(&self) -> String {
-        canonical((
+        let card = canonical((
             self.name.trim(),
             self.kind,
             &self.tax_id,
@@ -235,7 +235,12 @@ impl Content for Customer {
             self.payment_days,
             self.withholding,
             self.active,
-        ))
+        ));
+        // Appended only when set, so that rows imported before it existed still compare equal.
+        match self.vat_dealer {
+            Some(dealer) => card + &canonical(dealer),
+            None => card,
+        }
     }
 }
 

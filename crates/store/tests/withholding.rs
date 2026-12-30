@@ -38,6 +38,7 @@ fn card(book: &BookDb, name: &str, kind: CardKind, rate: &str) -> i64 {
         payment_days: 0,
         withholding: rate.parse().unwrap(),
         active: true,
+        vat_dealer: None,
     })
     .unwrap()
 }

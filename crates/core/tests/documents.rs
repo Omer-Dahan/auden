@@ -80,6 +80,7 @@ fn book_of(kind: BusinessType) -> (TempDir, BookDb) {
         payment_days: 0,
         withholding: WithholdingRate::default(),
         active: true,
+        vat_dealer: None,
     })
     .unwrap();
     for (code, account_type, sort_code) in [

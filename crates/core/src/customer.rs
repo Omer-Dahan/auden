@@ -16,7 +16,7 @@ pub enum CustomerError {
     #[error("סוג כרטיס לא מוכר: {0} (אפשרי: לקוח, ספק, שניהם)")]
     UnknownKind(String),
     #[error(
-        "שדה לא מוכר: {0} (אפשרי: name, type, id-number, address, city, contact, phone, email, payment-days, withholding, active)"
+        "שדה לא מוכר: {0} (אפשרי: name, type, id-number, address, city, contact, phone, email, payment-days, withholding, active, vat-dealer)"
     )]
     UnknownField(String),
     #[error("ערך לא תקין בשדה {field}: {value}")]
@@ -198,6 +198,8 @@ pub struct Customer {
     pub payment_days: u16,
     pub withholding: WithholdingRate,
     pub active: bool,
+    /// Whether the customer is a licensed VAT dealer; `None` when the card does not say.
+    pub vat_dealer: Option<bool>,
 }
 
 impl Customer {
@@ -221,6 +223,7 @@ impl Customer {
             "payment-days",
             "withholding",
             "active",
+            "vat-dealer",
         ]
         .into_iter()
         .find(|name| *name == field.trim())
@@ -244,13 +247,12 @@ impl Customer {
             "email" => self.email = value.to_owned(),
             "payment-days" => self.payment_days = value.parse().map_err(|_| invalid())?,
             "withholding" => self.withholding = value.parse()?,
-            _ => {
-                self.active = match value {
-                    "yes" | "כן" => true,
-                    "no" | "לא" => false,
-                    _ => return Err(invalid()),
-                }
+            "vat-dealer" => {
+                self.vat_dealer = (!value.is_empty())
+                    .then(|| parse_yes_no(value).ok_or_else(invalid))
+                    .transpose()?;
             }
+            _ => self.active = parse_yes_no(value).ok_or_else(invalid)?,
         }
         Ok((name, old, self.field_text(name)))
     }
@@ -270,7 +272,20 @@ impl Customer {
             "email" => self.email.clone(),
             "payment-days" => self.payment_days.to_string(),
             "withholding" => self.withholding.to_string(),
-            _ => if self.active { "כן" } else { "לא" }.to_owned(),
+            "vat-dealer" => self.vat_dealer.map_or("", yes_no).to_owned(),
+            _ => yes_no(self.active).to_owned(),
         }
     }
+}
+
+fn parse_yes_no(value: &str) -> Option<bool> {
+    match value {
+        "yes" | "כן" => Some(true),
+        "no" | "לא" => Some(false),
+        _ => None,
+    }
+}
+
+fn yes_no(value: bool) -> &'static str {
+    if value { "כן" } else { "לא" }
 }

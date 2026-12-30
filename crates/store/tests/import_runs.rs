@@ -95,6 +95,7 @@ fn batch() -> ImportBatch {
                 payment_days: 0,
                 withholding: WithholdingRate::from_hundredths(0).unwrap(),
                 active: true,
+                vat_dealer: None,
             },
         )],
         openings: vec![row(

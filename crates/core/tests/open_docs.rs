@@ -48,6 +48,7 @@ fn book() -> (TempDir, BookDb) {
             payment_days,
             withholding: WithholdingRate::default(),
             active: true,
+            vat_dealer: None,
         })
         .unwrap();
     }

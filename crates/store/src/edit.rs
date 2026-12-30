@@ -138,7 +138,7 @@ impl BookDb {
             tx.execute(
                 "UPDATE customer SET name = ?2, kind = ?3, tax_id = ?4, address = ?5, city = ?6, \
                  contact = ?7, phone = ?8, email = ?9, payment_days = ?10, withholding = ?11, \
-                 active = ?12 WHERE id = ?1",
+                 active = ?12, vat_dealer = ?13 WHERE id = ?1",
                 params![
                     cell.card,
                     customer.name,
@@ -152,9 +152,13 @@ impl BookDb {
                     customer.payment_days,
                     customer.withholding.hundredths(),
                     customer.active,
+                    customer.vat_dealer,
                 ],
             )?;
             audit(&tx, "customer", cell.card, by, &changes)?;
+            if field == "vat-dealer" {
+                self.recheck_tax_allocations(&tx, cell.card)?;
+            }
             count += changes.len();
         }
         tx.commit()?;

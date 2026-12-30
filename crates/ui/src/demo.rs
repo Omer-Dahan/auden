@@ -88,6 +88,7 @@ pub fn create(dir: &Path, today: NaiveDate) -> Result<Source, Box<dyn Error>> {
         payment_days: 30,
         withholding: Default::default(),
         active: true,
+        vat_dealer: None,
     })?;
     book.add_customer(&Customer {
         name: "קפה הגינה".to_owned(),
@@ -101,6 +102,7 @@ pub fn create(dir: &Path, today: NaiveDate) -> Result<Source, Box<dyn Error>> {
         payment_days: 45,
         withholding: "5".parse()?,
         active: true,
+        vat_dealer: None,
     })?;
     book.add_customer(&Customer {
         name: "עצים ופרזול הדרום".to_owned(),
@@ -114,6 +116,7 @@ pub fn create(dir: &Path, today: NaiveDate) -> Result<Source, Box<dyn Error>> {
         payment_days: 60,
         withholding: Default::default(),
         active: false,
+        vat_dealer: None,
     })?;
     book.add_customer(&Customer {
         name: "פלדות הצפון".to_owned(),
@@ -127,6 +130,7 @@ pub fn create(dir: &Path, today: NaiveDate) -> Result<Source, Box<dyn Error>> {
         payment_days: 30,
         withholding: Default::default(),
         active: true,
+        vat_dealer: None,
     })?;
     // The accounts a tax invoice and an expense invoice are posted to.
     for (code, name, class, vat_rate) in [
@@ -438,6 +442,7 @@ pub fn donations(db: &Path, business: &str) -> Result<(), Box<dyn Error>> {
             payment_days: 0,
             withholding: Default::default(),
             active: true,
+            vat_dealer: None,
         })?)
     };
     let michal = donor("מיכל אברהם", "123456782")?;

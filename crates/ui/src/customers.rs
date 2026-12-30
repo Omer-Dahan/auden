@@ -14,6 +14,17 @@ use crate::theme as th;
 
 const KINDS: [CardKind; 3] = [CardKind::Customer, CardKind::Supplier, CardKind::Both];
 
+/// The choices of the dealer combo, in the order shown.
+const DEALER: [(Option<bool>, &str); 3] =
+    [(None, "לא ידוע"), (Some(true), "כן"), (Some(false), "לא")];
+
+fn dealer_label(dealer: Option<bool>) -> &'static str {
+    DEALER
+        .into_iter()
+        .find_map(|(value, label)| (value == dealer).then_some(label))
+        .unwrap_or_default()
+}
+
 /// The add form's values as typed.
 #[derive(Clone, PartialEq)]
 struct Draft {
@@ -28,6 +39,7 @@ struct Draft {
     payment_days: String,
     withholding: String,
     active: bool,
+    vat_dealer: usize,
 }
 
 impl Default for Draft {
@@ -44,6 +56,7 @@ impl Default for Draft {
             payment_days: String::new(),
             withholding: String::new(),
             active: true,
+            vat_dealer: 0,
         }
     }
 }
@@ -101,6 +114,7 @@ impl Draft {
             payment_days,
             withholding,
             active: self.active,
+            vat_dealer: DEALER[self.vat_dealer].0,
         })
     }
 
@@ -144,6 +158,7 @@ struct Form {
     withholding: Entity<Field>,
     kind: usize,
     active: bool,
+    vat_dealer: usize,
     tried: bool,
     failed: Option<String>,
     focus: FocusHandle,
@@ -164,6 +179,7 @@ impl Form {
             payment_days: text(&self.payment_days),
             withholding: text(&self.withholding),
             active: self.active,
+            vat_dealer: self.vat_dealer,
         }
     }
 }
@@ -272,6 +288,7 @@ impl Customers {
             withholding: new_field(true, cx),
             kind: 0,
             active: true,
+            vat_dealer: 0,
             tried: false,
             failed: None,
             focus: cx.focus_handle(),
@@ -546,6 +563,11 @@ impl Customers {
                 })
                 .into(),
             ),
+            value(
+                "עוסק מורשה",
+                "קובע אם חשבונית צריכה מספר הקצאה",
+                t(dealer_label(customer.vat_dealer)).into(),
+            ),
         ];
         kit::groups().child(head).child(kit::stack(rows))
     }
@@ -593,6 +615,20 @@ impl Customers {
                 view.update(cx, |this, cx| {
                     if let Some(form) = &mut this.form {
                         form.kind = i;
+                    }
+                    cx.notify();
+                })
+            },
+        );
+        let view = cx.entity();
+        let dealer = kit::combo(
+            "customer-vat-dealer",
+            kit::choices(DEALER.map(|(_, label)| t(label))),
+            form.vat_dealer,
+            move |i, _, cx| {
+                view.update(cx, |this, cx| {
+                    if let Some(form) = &mut this.form {
+                        form.vat_dealer = i;
                     }
                     cx.notify();
                 })
@@ -647,6 +683,7 @@ impl Customers {
                 errors.withholding,
                 &form.withholding,
             ),
+            kit::setting(t("עוסק מורשה")).end(dealer),
             kit::setting(t("כרטיס פעיל")).end(active),
         ];
 

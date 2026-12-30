@@ -155,6 +155,7 @@ fn book_with_receipt() -> (TempDir, BookDb, u32) {
             payment_days: 0,
             withholding: WithholdingRate::default(),
             active: true,
+            vat_dealer: None,
         })
         .unwrap();
     let receipt = ReceiptContent {

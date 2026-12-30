@@ -384,6 +384,7 @@ impl BookDb {
             "ימי אשראי",
             "ניכוי במקור",
             "פעיל",
+            "עוסק מורשה",
         ]);
         for card in self.list_customers()? {
             let customer = card.customer;
@@ -403,6 +404,10 @@ impl BookDb {
                 customer.payment_days.to_string(),
                 customer.withholding.to_string(),
                 if customer.active { "כן" } else { "לא" }.to_owned(),
+                customer
+                    .vat_dealer
+                    .map_or("", |dealer| if dealer { "כן" } else { "לא" })
+                    .to_owned(),
             ]);
         }
         Ok(csv.0)

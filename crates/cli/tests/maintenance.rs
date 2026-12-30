@@ -76,9 +76,9 @@ const FILES: [(&str, &str); 4] = [
     ),
     (
         "cards.csv",
-        "name,type,tax_id,address,city,contact,phone,email,payment_days,withholding,active\n\
-         דנה,customer,000000018,הרצל 1,חיפה,,050,a@b.co,30,5.5,1\n\
-         ספק בע\"מ,supplier,,,,,,,0,0,0\n",
+        "name,type,tax_id,address,city,contact,phone,email,payment_days,withholding,active,vat_dealer\n\
+         דנה,customer,000000018,הרצל 1,חיפה,,050,a@b.co,30,5.5,1,1\n\
+         ספק בע\"מ,supplier,,,,,,,0,0,0,\n",
     ),
     (
         "items.csv",

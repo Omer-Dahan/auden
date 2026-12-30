@@ -35,6 +35,7 @@ fn card(name: &str, kind: CardKind) -> Customer {
         payment_days: 10,
         withholding: WithholdingRate::default(),
         active: true,
+        vat_dealer: None,
     }
 }
 

@@ -34,11 +34,15 @@ fn customer(tax_id: Option<&str>) -> Customer {
         payment_days: 0,
         withholding: WithholdingRate::default(),
         active: true,
+        vat_dealer: None,
     }
 }
 
 fn dealer() -> Customer {
-    customer(Some("514000009"))
+    Customer {
+        vat_dealer: Some(true),
+        ..customer(Some("514000009"))
+    }
 }
 
 fn invoice(customer: &Customer, date: NaiveDate, subtotal: i64) -> Invoice<'_> {
@@ -48,7 +52,6 @@ fn invoice(customer: &Customer, date: NaiveDate, subtotal: i64) -> Invoice<'_> {
         subtotal,
         vat: subtotal * 18 / 100,
         customer,
-        vat_dealer: Some(true),
         book_vat_exempt: false,
     }
 }
@@ -91,6 +94,14 @@ fn the_threshold_is_the_latest_one_in_force() {
 fn what_needs_no_number() {
     let dealer = dealer();
     let private = customer(None);
+    let exempt = Customer {
+        vat_dealer: Some(false),
+        ..dealer.clone()
+    };
+    let unsaid = Customer {
+        vat_dealer: None,
+        ..dealer.clone()
+    };
     let base = invoice(&dealer, date(2026, 7, 1), 500_001);
     // A credit note is not a document kind; no kind but the two invoices needs a number.
     let other_kinds = DocumentKind::ALL.into_iter().filter(|kind| {
@@ -110,7 +121,7 @@ fn what_needs_no_number() {
             ..base
         },
         Invoice {
-            vat_dealer: Some(false),
+            customer: &exempt,
             ..base
         },
     ];
@@ -126,7 +137,7 @@ fn what_needs_no_number() {
         );
     }
     let unmarked = Invoice {
-        vat_dealer: None,
+        customer: &unsaid,
         ..base
     };
     assert_eq!(

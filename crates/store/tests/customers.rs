@@ -43,6 +43,7 @@ fn card(name: &str, kind: CardKind) -> Customer {
         payment_days: 0,
         withholding: WithholdingRate::default(),
         active: true,
+        vat_dealer: None,
     }
 }
 
@@ -75,6 +76,7 @@ fn added_card_is_shown_with_all_its_details() {
         payment_days: 60,
         withholding: "3.5".parse().unwrap(),
         active: false,
+        vat_dealer: None,
         ..card("  אבן וסיד  ", CardKind::Both)
     };
 

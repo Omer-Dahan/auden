@@ -180,8 +180,6 @@ pub struct Invoice<'a> {
     pub subtotal: i64,
     pub vat: i64,
     pub customer: &'a Customer,
-    /// Whether the customer is a VAT dealer; `None` when the card does not say.
-    pub vat_dealer: Option<bool>,
     pub book_vat_exempt: bool,
 }
 
@@ -198,7 +196,7 @@ pub fn requirement(invoice: &Invoice<'_>, thresholds: &[Threshold]) -> Allocatio
     if !taxed_invoice || !above || invoice.customer.tax_id.is_none() {
         return AllocationStatus::NotRequired;
     }
-    match invoice.vat_dealer {
+    match invoice.customer.vat_dealer {
         Some(true) => AllocationStatus::Pending,
         Some(false) => AllocationStatus::NotRequired,
         None => AllocationStatus::NeedsDetails,

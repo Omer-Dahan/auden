@@ -62,6 +62,7 @@ fn a_vat_exempt_institution_prints_its_registry_number_as_such() {
             payment_days: 0,
             withholding: WithholdingRate::default(),
             active: true,
+            vat_dealer: None,
         })
         .unwrap();
     let receipt = book

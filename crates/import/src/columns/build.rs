@@ -178,6 +178,12 @@ impl Line<'_> {
             "" => WithholdingRate::default(),
             text => text.parse().map_err(|_| self.invalid(Field::Withholding))?,
         };
+        let vat_dealer = match self.text(Field::VatDealer).as_str() {
+            "" => None,
+            "1" | "כן" | "yes" => Some(true),
+            "0" | "לא" | "no" => Some(false),
+            _ => return Err(self.invalid(Field::VatDealer)),
+        };
         let phone = self.text(Field::Phone);
         let prefix = self.text(Field::PhonePrefix);
         Ok(Customer {
@@ -195,6 +201,7 @@ impl Line<'_> {
             payment_days: self.integer(Field::PaymentDays)?.unwrap_or(0),
             withholding,
             active: true,
+            vat_dealer,
         })
     }
 

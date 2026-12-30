@@ -29,6 +29,7 @@ fn card(name: &str, kind: CardKind, tax_id: Option<&str>) -> Customer {
         payment_days: 30,
         withholding: WithholdingRate::from_hundredths(500).unwrap(),
         active: true,
+        vat_dealer: None,
     }
 }
 

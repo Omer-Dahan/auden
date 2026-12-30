@@ -61,6 +61,7 @@ fn filled_book() -> (TempDir, BookDb) {
             payment_days: 0,
             withholding: WithholdingRate::default(),
             active: true,
+            vat_dealer: None,
         })
         .unwrap();
     let cheque = |number, due, amount| Payment {

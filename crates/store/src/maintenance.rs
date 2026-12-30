@@ -38,7 +38,7 @@ const ACCOUNT_HEADER: [&str; 7] = [
     "vat_code",
     "section",
 ];
-const CARD_HEADER: [&str; 11] = [
+const CARD_HEADER: [&str; 12] = [
     "name",
     "type",
     "tax_id",
@@ -50,6 +50,7 @@ const CARD_HEADER: [&str; 11] = [
     "payment_days",
     "withholding",
     "active",
+    "vat_dealer",
 ];
 const ITEM_HEADER: [&str; 9] = [
     "number",
@@ -504,6 +505,7 @@ impl BookDb {
                     c.payment_days.to_string(),
                     c.withholding.to_string(),
                     flag(c.active),
+                    c.vat_dealer.map_or_else(String::new, flag),
                 ]
             })
             .collect();
@@ -625,6 +627,10 @@ impl BookDb {
                         rate => rate.parse()?,
                     },
                     active: parse_flag(table.optional(record, "active"))?,
+                    vat_dealer: match table.optional(record, "vat_dealer").trim() {
+                        "" => None,
+                        dealer => Some(parse_flag(dealer)?),
+                    },
                 };
                 let known = stored.iter().any(|card| match &customer.tax_id {
                     Some(_) => card.tax_id == customer.tax_id,

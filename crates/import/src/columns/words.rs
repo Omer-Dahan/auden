@@ -131,6 +131,10 @@ const CARDS: Words = &[
             "withholding",
         ],
     ),
+    (
+        Field::VatDealer,
+        &["עוסק מורשה", "vat dealer", "vat-dealer"],
+    ),
 ];
 
 const OPENINGS: Words = &[

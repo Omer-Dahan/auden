@@ -115,6 +115,7 @@ fn new_book() -> (TempDir, BookDb, i64) {
             payment_days: 0,
             withholding: WithholdingRate::from_hundredths(2_000).unwrap(),
             active: true,
+            vat_dealer: None,
         })
         .unwrap();
     (dir, book, donor)

@@ -55,6 +55,7 @@ fields! {
     Email = "email", "דוא\"ל";
     PaymentDays = "payment-days", "ימי אשראי";
     Withholding = "withholding", "ניכוי מס במקור";
+    VatDealer = "vat-dealer", "עוסק מורשה";
     Year = "year", "שנה";
     Date = "date", "תאריך";
     DueDate = "due-date", "תאריך פירעון";

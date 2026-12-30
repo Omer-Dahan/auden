@@ -69,6 +69,7 @@ fn new_book() -> (TempDir, PathBuf, String) {
             payment_days: 0,
             withholding: WithholdingRate::default(),
             active: true,
+            vat_dealer: None,
         })
         .unwrap();
     (dir, path, donor.to_string())

@@ -3,12 +3,12 @@
 use auden_core::document::{DocumentContent, DocumentKind, DocumentTotals};
 use auden_core::journal::parse_date;
 use auden_core::tax_allocation::{
-    ConfirmationNumber, Invoice, TaxAllocation, Threshold, requirement,
+    AllocationStatus, ConfirmationNumber, Invoice, TaxAllocation, Threshold, requirement,
 };
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use crate::{BookDb, StoreError, customer};
+use crate::{BookDb, StoreError, customer, document};
 
 impl BookDb {
     /// `None` for a document that was never checked.
@@ -44,30 +44,69 @@ impl BookDb {
         ) {
             return Ok(());
         }
-        let card = customer::read_card(conn, content.customer)?;
-        let vat_dealer = conn.query_row(
-            "SELECT vat_dealer FROM customer WHERE id = ?1",
-            [content.customer],
-            |row| row.get(0),
-        )?;
-        let status = requirement(
-            &Invoice {
-                kind: content.kind,
-                date: content.date,
-                subtotal: totals.subtotal,
-                vat: totals.vat,
-                customer: &card.customer,
-                vat_dealer,
-                book_vat_exempt: self.vat_exempt(),
-            },
-            &read_thresholds(conn)?,
-        );
+        let status = self.required_status(conn, content, totals)?;
         conn.execute(
             "INSERT INTO allocation (document_id, invoice_id, status) \
              VALUES (?1, lower(hex(randomblob(16))), ?2)",
             params![document, status.code()],
         )?;
         Ok(())
+    }
+
+    /// Re-evaluates the open allocations of a customer whose card changed: the ones still
+    /// waiting for details or for a number. A request that may have reached the authority,
+    /// and a settled row, stay as they are.
+    pub(crate) fn recheck_tax_allocations(
+        &self,
+        conn: &Connection,
+        customer: i64,
+    ) -> Result<(), StoreError> {
+        use AllocationStatus::{Error, NeedsDetails, Pending};
+
+        let mut statement = conn.prepare(
+            "SELECT a.document_id, a.status FROM allocation a \
+             JOIN document d ON d.id = a.document_id \
+             WHERE d.customer = ?1 AND a.status IN (?2, ?3, ?4)",
+        )?;
+        let open = statement
+            .query_map(
+                params![customer, NeedsDetails.code(), Pending.code(), Error.code()],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        for (id, old) in open {
+            let document = document::read_document(conn, id)?;
+            let status = self.required_status(conn, &document.content, document.totals)?;
+            // A failed request stays failed while a number is still needed.
+            if status.code() == old || (old == Error.code() && status == Pending) {
+                continue;
+            }
+            conn.execute(
+                "UPDATE allocation SET status = ?2 WHERE document_id = ?1",
+                params![id, status.code()],
+            )?;
+        }
+        Ok(())
+    }
+
+    fn required_status(
+        &self,
+        conn: &Connection,
+        content: &DocumentContent,
+        totals: DocumentTotals,
+    ) -> Result<AllocationStatus, StoreError> {
+        let card = customer::read_card(conn, content.customer)?;
+        Ok(requirement(
+            &Invoice {
+                kind: content.kind,
+                date: content.date,
+                subtotal: totals.subtotal,
+                vat: totals.vat,
+                customer: &card.customer,
+                book_vat_exempt: self.vat_exempt(),
+            },
+            &read_thresholds(conn)?,
+        ))
     }
 }
 
