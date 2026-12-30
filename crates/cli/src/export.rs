@@ -30,6 +30,21 @@ pub enum ExportCommand {
         #[command(flatten)]
         output: CsvArgs,
     },
+    /// התאמת כרטסת לתאריך
+    #[command(
+        help_template = "{about}\n\nשימוש: {usage}\n\nארגומנטים:\n{positionals}\n\nאפשרויות:\n{options}",
+        override_usage = "auden --book <מספר עסק> export card-match <קוד חשבון> --to <תאריך> --csv <קובץ>"
+    )]
+    CardMatch {
+        /// קוד החשבון
+        #[arg(value_name = "קוד")]
+        account_code: u32,
+        /// נכון לתאריך (YYYY-MM-DD)
+        #[arg(long, value_name = "תאריך")]
+        to: String,
+        #[command(flatten)]
+        output: CsvArgs,
+    },
     /// מאזן בוחן לתקופה
     #[command(
         help_template = OPTIONS_TEMPLATE,
@@ -106,6 +121,14 @@ pub fn run(command: ExportCommand, db_path: &Path, business: &str) -> Result<(),
             period,
             output,
         } => (book.ledger_csv(account_code, period.period()?)?, output),
+        ExportCommand::CardMatch {
+            account_code,
+            to,
+            output,
+        } => {
+            let table = book.card_match_table(account_code, parse_date(&to)?)?;
+            (table.csv(), output)
+        }
         ExportCommand::TrialBalance { period, output } => {
             (book.trial_balance_csv(period.period()?)?, output)
         }

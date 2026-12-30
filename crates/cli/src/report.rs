@@ -22,7 +22,7 @@ use auden_core::sales::{Sale, by_customer, by_item, by_month, totals};
 use auden_core::search::TextFilter;
 use auden_core::statements::{Section, balance_sheet, profit_and_loss};
 use auden_core::vat::{Against, VatReport, compare_vat, vat_period, vat_report, vat_summary};
-use auden_store::{BookDb, BusinessDb, ImportedEntry, StoreError, WithholdingSide};
+use auden_store::{BookDb, BusinessDb, Cell, ImportedEntry, StoreError, WithholdingSide};
 use chrono::{Datelike, NaiveDate};
 use clap::{Args, Subcommand, ValueEnum};
 
@@ -102,6 +102,19 @@ pub enum ReportCommand {
         /// בנק|סניף|מספר חשבון
         #[arg(long, value_name = "חשבון בנק")]
         account: String,
+        /// נכון לתאריך (YYYY-MM-DD)
+        #[arg(long, value_name = "תאריך")]
+        to: String,
+    },
+    /// התאמת כרטסת: התאמות ושורות פתוחות לתאריך
+    #[command(
+        help_template = LEDGER_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> report card-match <קוד חשבון> --to <תאריך>"
+    )]
+    CardMatch {
+        /// קוד החשבון
+        #[arg(value_name = "קוד")]
+        account_code: u32,
         /// נכון לתאריך (YYYY-MM-DD)
         #[arg(long, value_name = "תאריך")]
         to: String,
@@ -544,6 +557,9 @@ pub fn run(command: ReportCommand, db_path: &Path, business: &str) -> Result<(),
         ReportCommand::BalanceSheet { to } => print_balance_sheet(&book, parse_date(&to)?),
         ReportCommand::BankRecon { account, to } => {
             print_bank_recon(&book, &account, parse_date(&to)?)
+        }
+        ReportCommand::CardMatch { account_code, to } => {
+            print_card_match(&book, account_code, parse_date(&to)?)
         }
         ReportCommand::CustomerBalance { customer } => print_customer_balance(&book, customer),
         ReportCommand::SupplierBalance { to } => {
@@ -1503,6 +1519,25 @@ fn balance_text(balance: i64) -> String {
         Some(side) => format!("{amount} ₪ {}", side.label()),
         None => format!("{amount} ₪"),
     }
+}
+
+fn print_card_match(book: &BookDb, code: u32, to: NaiveDate) -> Result<(), CliError> {
+    let table = book.card_match_table(code, to)?;
+    println!("התאמת כרטסת חשבון {code} נכון ל-{to}");
+    println!("{}", table.headers.join(" | "));
+    for row in table.rows {
+        let cells: Vec<String> = row
+            .cells
+            .into_iter()
+            .map(|cell| match cell {
+                Cell::Text(text) | Cell::Code(text) => text,
+                Cell::Money(agorot) => ils(agorot),
+                Cell::Empty => String::new(),
+            })
+            .collect();
+        println!("{}", cells.join(" | "));
+    }
+    Ok(())
 }
 
 fn print_bank_recon(book: &BookDb, account: &str, to: NaiveDate) -> Result<(), CliError> {

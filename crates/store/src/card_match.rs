@@ -3,12 +3,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use auden_core::card_match::{CardLine, LineId, MatchGroup, check_group};
-use auden_core::journal::parse_date;
+use auden_core::account::Side;
+use auden_core::card_match::{CardLine, LineId, MatchGroup, card_state, check_group};
+use auden_core::journal::{JournalError, parse_date};
+use auden_core::report::{Period, balance_side};
+use chrono::NaiveDate;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::receipt::conversion;
-use crate::{BookDb, StoreError};
+use crate::{BookDb, Cell, ReportPeriod, ReportTable, StoreError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardMatchAuditRow {
@@ -123,6 +126,90 @@ impl BookDb {
         groups(self.connection(), Some(account))
     }
 
+    /// The matched groups and the open lines of `account` as of `to`, adding up to the balance
+    /// of the ledger. Whatever of that balance no open line explains, such as an opening balance
+    /// typed for a year, gets a row of its own.
+    pub fn card_match_table(&self, account: u32, to: NaiveDate) -> Result<ReportTable, StoreError> {
+        let control = self.ledger(account, Period::new(to, to)?)?.closing;
+        let lines = self.card_lines(account)?;
+        let groups = self.card_matches(account)?;
+        let state = card_state(account, &lines, &groups, to)?;
+        let mut statement = self
+            .connection()
+            .prepare("SELECT reference FROM journal_entry WHERE id = ?1")?;
+        let mut table = ReportTable::new(
+            &["מצב", "שורה", "תאריך", "אסמכתא", "חובה", "זכות"],
+            ReportPeriod::AsOf(to),
+        );
+        let mut row = |status: String, line: &CardLine| -> Result<(), StoreError> {
+            let reference: String = statement.query_row([line.id.entry], |row| row.get(0))?;
+            let [debit, credit] = sides(line.side, line.amount);
+            table.row(vec![
+                Cell::Text(status),
+                Cell::Code(line.id.to_string()),
+                Cell::Code(line.date.to_string()),
+                Cell::Text(reference),
+                debit,
+                credit,
+            ]);
+            Ok(())
+        };
+        for group in groups.iter().filter(|g| state.groups.contains(&g.id)) {
+            for line in lines.iter().filter(|line| group.lines.contains(&line.id)) {
+                row(format!("התאמה {}", group.id), line)?;
+            }
+        }
+        for line in &state.unmatched {
+            row("פתוחה".to_owned(), line)?;
+        }
+
+        // The groups balance, so the open lines carry the whole balance of the lines.
+        let unexplained = control
+            .checked_sub(state.balance())
+            .ok_or(JournalError::Overflow)?;
+        let mut open = [0_i64; 2];
+        let mut add = |side: Side, amount: i64| {
+            let sum = &mut open[usize::from(side == Side::Credit)];
+            *sum = sum.checked_add(amount).ok_or(JournalError::Overflow)?;
+            Ok::<_, JournalError>(())
+        };
+        for line in &state.unmatched {
+            add(line.side, line.amount)?;
+        }
+        if let Some(side) = balance_side(unexplained) {
+            let amount = unexplained.saturating_abs();
+            add(side, amount)?;
+            let [debit, credit] = sides(side, amount);
+            table.row(vec![
+                Cell::text("יתרת פתיחה שאינה מפורטת בשורות"),
+                Cell::Empty,
+                Cell::Empty,
+                Cell::Empty,
+                debit,
+                credit,
+            ]);
+        }
+        table.empty = table.rows.is_empty();
+        let [debit, credit] = open;
+        let mut summary = |label: &str, debit: Cell, credit: Cell| {
+            table.summary(vec![
+                Cell::text(label),
+                Cell::Empty,
+                Cell::Empty,
+                Cell::Empty,
+                debit,
+                credit,
+            ]);
+        };
+        summary("סה\"כ פתוחות", Cell::Money(debit), Cell::Money(credit));
+        let [debit, credit] = match balance_side(control) {
+            Some(side) => sides(side, control.saturating_abs()),
+            None => [Cell::Money(0), Cell::Money(0)],
+        };
+        summary("יתרת הכרטסת", debit, credit);
+        Ok(table)
+    }
+
     /// Oldest first.
     pub fn card_match_audit_log(&self) -> Result<Vec<CardMatchAuditRow>, StoreError> {
         let mut statement = self.connection().prepare(
@@ -141,6 +228,14 @@ impl BookDb {
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+}
+
+/// The debit and credit cells of an amount.
+fn sides(side: Side, amount: i64) -> [Cell; 2] {
+    match side {
+        Side::Debit => [Cell::Money(amount), Cell::Empty],
+        Side::Credit => [Cell::Empty, Cell::Money(amount)],
     }
 }
 
