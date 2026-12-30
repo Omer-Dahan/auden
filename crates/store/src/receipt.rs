@@ -36,6 +36,8 @@ pub enum DonationError {
     NoApproval(String),
     #[error("סוג קבלה {0} אינו סוג של תרומות")]
     NotADonationType(u32),
+    #[error("לתורם אין תרומות בשנת המס {0}")]
+    NothingDonated(i32),
     #[error("סוג קבלה של תרומות מופק רק כקבלת תרומה")]
     OwnPath,
     #[error("קבלת תרומה לא סוגרת מסמכים")]

@@ -25,6 +25,7 @@ pub enum Target {
     /// The new-document form on this document kind.
     NewDocument(usize),
     Receipts,
+    Donations,
     Expenses,
     SupplierPayment,
     /// The card matching page on this view.
@@ -234,6 +235,7 @@ fn target(category: &str, command: &str) -> Option<Target> {
         ("קופה", "קבלות") | ("קופה" | "דוחות", "דוח קבלות") => {
             Target::Receipts
         }
+        ("קופה", "ריכוז תרומות") => Target::Donations,
         ("דוחות", "דוח מע\"מ") => Target::Report("vat"),
         ("דוחות", "מאזן בוחן") => Target::Report("trial-balance"),
         ("הגדרות", "פרטי עסק") => Target::Settings,

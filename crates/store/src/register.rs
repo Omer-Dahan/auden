@@ -1,8 +1,7 @@
 //! The cash register beyond single receipts: its code tables (הגדרות קופה), copies of receipts
-//! and deposits, and the donations summary (ריכוז תרומות).
+//! and deposits.
 
 use auden_core::deposit::DepositKind;
-use auden_core::journal::JournalError;
 use chrono::NaiveDate;
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -44,16 +43,6 @@ pub struct RegisterCode {
     pub section46: bool,
     /// A receipt type for donations that carry no section 46 approval.
     pub donation: bool,
-}
-
-/// The donations of one donor within a period.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Donor {
-    pub customer: i64,
-    pub name: String,
-    pub tax_id: Option<String>,
-    pub receipts: u32,
-    pub total: i64,
 }
 
 impl BookDb {
@@ -155,34 +144,6 @@ impl BookDb {
         let original = self.deposit(kind, number)?;
         let lines: Vec<_> = original.lines.iter().map(|line| line.source).collect();
         self.add_deposit(kind, date, bank.unwrap_or(original.bank_account), &lines)
-    }
-
-    /// Who donated within the period, both ends included: live receipts of section 46 types.
-    pub fn donations(&self, from: NaiveDate, to: NaiveDate) -> Result<Vec<Donor>, StoreError> {
-        if from > to {
-            return Err(JournalError::InvalidPeriod { from, to }.into());
-        }
-        let mut statement = self.connection().prepare(
-            "SELECT c.id, c.name, c.tax_id, COUNT(*), SUM(r.total) FROM receipt r \
-             JOIN receipt_type_of t ON t.receipt_number = r.number \
-             JOIN register_code k ON k.list = 'receipt_type' AND k.code = t.type_code \
-             JOIN customer c ON c.id = r.customer \
-             WHERE k.section46 = 1 AND r.date BETWEEN ?1 AND ?2 \
-             AND r.number NOT IN (SELECT receipt_number FROM receipt_cancellation) \
-             GROUP BY c.id ORDER BY c.name, c.id",
-        )?;
-        let donors = statement
-            .query_map(params![from.to_string(), to.to_string()], |row| {
-                Ok(Donor {
-                    customer: row.get(0)?,
-                    name: row.get(1)?,
-                    tax_id: row.get(2)?,
-                    receipts: row.get(3)?,
-                    total: row.get(4)?,
-                })
-            })?
-            .collect::<Result<_, _>>()?;
-        Ok(donors)
     }
 }
 

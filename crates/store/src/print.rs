@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 
 use auden_core::document::DocumentTotals;
 use auden_core::journal::parse_date;
-use auden_core::print::{Donation, DonorId, Heading, Mark, PrintPage, Recipient, Seller};
+use auden_core::money::format_ils;
+use auden_core::print::{Donation, DonorId, Heading, Mark, PrintPage, Recipient, Seller, day};
 use rusqlite::{OptionalExtension, params};
 
 use crate::{BookDb, DonationError, DonationRecord, DonorIdentity, StoreError, pdf};
@@ -16,6 +17,12 @@ pub enum PrintSource {
     Document(i64),
     Receipt(u32),
     CreditNote(u32),
+    /// The letter that sums up the donations of one donor card in a tax year. It is always
+    /// marked [`Mark::Letter`].
+    DonorSummary {
+        customer: i64,
+        year: i32,
+    },
 }
 
 /// The files of one printout.
@@ -41,10 +48,12 @@ impl BookDb {
         let (number, page) = self.numbered_page(source, mark)?;
         // Documents of different types are numbered separately.
         let kind = match source {
-            PrintSource::Document(id) => self.document(id)?.content.kind.code(),
-            PrintSource::Receipt(_) => "receipt",
-            PrintSource::CreditNote(_) => "credit",
+            PrintSource::Document(id) => self.document(id)?.content.kind.code().to_owned(),
+            PrintSource::Receipt(_) => "receipt".to_owned(),
+            PrintSource::CreditNote(_) => "credit".to_owned(),
+            PrintSource::DonorSummary { customer, .. } => format!("donations-{customer}"),
         };
+        let mark = page.mark;
         let stem = format!("{kind}-{number}");
         let files = PrintFiles {
             html: folder.join(format!("{stem}-{}.html", mark.code())),
@@ -76,6 +85,9 @@ impl BookDb {
         mark: Mark,
     ) -> Result<(u32, PrintPage), StoreError> {
         match source {
+            PrintSource::DonorSummary { customer, year } => {
+                Ok((year.unsigned_abs(), self.donor_letter(customer, year)?))
+            }
             PrintSource::Document(id) => {
                 let document = self.document(id)?;
                 let number = document.number.ok_or(StoreError::PrintDraft)?;
@@ -144,6 +156,37 @@ impl BookDb {
                 Ok((number, page))
             }
         }
+    }
+
+    fn donor_letter(&self, customer: i64, year: i32) -> Result<PrintPage, StoreError> {
+        let Some(donor) = self.donor_summaries(year, Some(customer))?.pop() else {
+            return Err(DonationError::NothingDonated(year).into());
+        };
+        let mut heading = self.heading(customer, Mark::Letter, false)?;
+        heading.recipient.name.clone_from(&donor.name);
+        heading.recipient.tax_id = donor.id_number.clone().unwrap_or_default();
+        let rows = donor
+            .lines
+            .iter()
+            .map(|line| {
+                vec![
+                    line.receipt.to_string(),
+                    day(line.date),
+                    line.methods.clone(),
+                    line.report_text().to_owned(),
+                    line.approval_text().to_owned(),
+                    format_ils(line.amount),
+                ]
+            })
+            .collect();
+        Ok(PrintPage::donor_summary(
+            heading,
+            year,
+            chrono::Local::now().date_naive(),
+            rows,
+            donor.approved_total(),
+            donor.total(),
+        ))
     }
 
     /// The donation part of a printout. The original of a section 46 receipt waits for the

@@ -1,13 +1,14 @@
 use auden_core::account::{Account, AccountType, Side};
 use auden_core::business::{Business, BusinessNumber, BusinessType};
 use auden_core::customer::{CardKind, Customer, WithholdingRate};
+use auden_core::print::{Mark, NOT_A_RECEIPT};
 use auden_core::receipt::{Cheque, Payment, PaymentMethod, ReceiptContent};
 use auden_core::vat::{SortCode, VatClass};
 use auden_store::{
-    BookDb, BookSettings, BusinessDb, CodeList, DonationContent, DonationError, Institution,
-    PaymentAccounts, RegisterCode, StoreError,
+    BookDb, BookSettings, BusinessDb, Cell, CodeList, DonationContent, DonationError, Institution,
+    PaymentAccounts, PrintSource, RegisterCode, StoreError, pdf_lines,
 };
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use tempfile::TempDir;
 
 const RECEIVABLE: u32 = 100;
@@ -224,4 +225,76 @@ fn a_report_number_is_given_once_and_only_to_a_section_46_receipt() {
         DonationError::NotAwaitingReport(unapproved)
     );
     assert_eq!(waiting(&book), [(second, None)]);
+}
+
+#[test]
+fn the_annual_summary_equals_the_receipts_less_the_cancellations() {
+    let (_dir, book, donor) = new_book();
+    let first = book.add_donation(&donation(donor)).unwrap();
+    let second = book.add_donation(&donation(donor)).unwrap();
+    book.set_report_number(first[0].number, "111").unwrap();
+    cancel(&book, second[0].number);
+    cancel(&book, second[1].number);
+    let mut plain = donation(donor);
+    plain.receipt_type = PLAIN_DONATION;
+    plain.receipt.payments = vec![cheque(9, date(2026, 12, 20))];
+    let third = book.add_donation(&plain).unwrap();
+
+    // Every receipt that was issued, and every one that was cancelled, by tax year.
+    let issued = |year: i32| -> (i64, i64) {
+        let mut totals = (0, 0);
+        for receipt in first.iter().chain(&second).chain(&third) {
+            let stored = book.receipt(receipt.number).unwrap();
+            let PaymentMethod::Cheque(paid) = stored.content.payments[0].method else {
+                panic!("every payment here is a cheque");
+            };
+            if paid.due.year() == year {
+                totals.0 += stored.total;
+                if stored.cancelled_on.is_some() {
+                    totals.1 += stored.total;
+                }
+            }
+        }
+        totals
+    };
+    for (year, expected) in [(2026, 20_000), (2027, 20_000)] {
+        let donors = book.donor_summaries(year, None).unwrap();
+        let summed: i64 = donors.iter().map(|d| d.total()).sum();
+        let (all, cancelled) = issued(year);
+        assert_eq!(summed, all - cancelled, "{year}");
+        assert_eq!(summed, expected, "{year}");
+        let table = book.donor_table(year, Some(donor)).unwrap();
+        assert_eq!(table.rows.last().unwrap().cells[8], Cell::Money(summed));
+    }
+
+    let this_year = &book.donor_summaries(2026, None).unwrap()[0];
+    assert_eq!(this_year.approved_total(), 10_000);
+    let reports: Vec<&str> = this_year.lines.iter().map(|l| l.report_text()).collect();
+    assert_eq!(reports, ["111", "לא נדרש"]);
+    assert!(book.donor_summaries(2028, None).unwrap().is_empty());
+}
+
+#[test]
+fn the_donor_letter_says_it_is_not_a_receipt() {
+    let (dir, book, donor) = new_book();
+    book.add_donation(&donation(donor)).unwrap();
+    let source = PrintSource::DonorSummary {
+        customer: donor,
+        year: 2027,
+    };
+    let page = book.print_page(source, Mark::Letter).unwrap();
+    let files = book.export_print(source, Mark::Letter, dir.path()).unwrap();
+    let html = std::fs::read_to_string(files.html).unwrap();
+    let pdf = pdf_lines(&page).unwrap().join("\n");
+    for text in [NOT_A_RECEIPT, "ריכוז תרומות לשנת המס 2027", "200.00"] {
+        assert!(html.contains(text) && pdf.contains(text), "{text}");
+    }
+    let empty = PrintSource::DonorSummary {
+        customer: donor,
+        year: 2025,
+    };
+    assert_eq!(
+        refusal(book.print_page(empty, Mark::Letter)),
+        DonationError::NothingDonated(2025)
+    );
 }

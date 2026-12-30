@@ -9,9 +9,13 @@ use auden_core::customer::{CardKind, Customer};
 use auden_core::document::{DocumentContent, DocumentKind, DocumentLine};
 use auden_core::item::Item;
 use auden_core::journal::{EntryStatus, JournalEntry, JournalLine};
+use auden_core::receipt::{Cheque, Payment, PaymentMethod, ReceiptContent};
 use auden_core::vat::{SortCode, VatClass};
-use auden_store::{BookDb, BookSettings, BusinessDb, ExpenseAccounts, PaymentAccounts};
-use chrono::{Days, NaiveDate};
+use auden_store::{
+    BookDb, BookSettings, BusinessDb, CodeList, DonationContent, ExpenseAccounts, Institution,
+    InstitutionKind, PaymentAccounts,
+};
+use chrono::{Datelike, Days, NaiveDate};
 
 use crate::home::Source;
 use crate::import::{SAMPLE_FOLDER, SAMPLE_JOURNAL, SAMPLE_TABLE};
@@ -387,4 +391,101 @@ fn uniform_sample() -> (String, String) {
             .collect()
     };
     (text(ini), text(body))
+}
+
+/// A public institution with two donors and their donations of this year, for the donor
+/// summary: a reported receipt, one that still waits, a cheque that falls due next year and a
+/// donation without section 46.
+pub fn donations(db: &Path, business: &str) -> Result<(), Box<dyn Error>> {
+    const DONATIONS: u32 = 4100;
+    let book = BusinessDb::open(db)?.open_book(&business.parse()?)?;
+    let today = chrono::Local::now().date_naive();
+    let day = |month, day| NaiveDate::from_ymd_opt(today.year(), month, day).unwrap_or(today);
+    book.add_account(&Account {
+        code: DONATIONS,
+        name: "תרומות".to_owned(),
+        side: Side::Credit,
+        kind: AccountType::Income,
+        sort_code: Some(OUTSIDE_SORT),
+        vat_code: None,
+        report_section: "4".to_owned(),
+    })?;
+    book.save_institution(&Institution {
+        kind: Some(InstitutionKind::Association),
+        tax_file: "935000017".to_owned(),
+        section46_from: None,
+        section46_until: today.checked_add_days(Days::new(200)),
+        donation_income_account: Some(DONATIONS),
+    })?;
+    crate::donation_settings::ensure_receipt_types(&book)?;
+    let types = book.register_codes(CodeList::ReceiptType)?;
+    let of = |approved: bool| {
+        let found = types
+            .iter()
+            .find(|c| (c.section46, c.donation) == (approved, !approved));
+        found.map(|c| c.code).unwrap_or_default()
+    };
+    let donor = |name: &str, id: &str| -> Result<i64, Box<dyn Error>> {
+        Ok(book.add_customer(&Customer {
+            name: name.to_owned(),
+            kind: CardKind::Customer,
+            tax_id: Some(id.parse()?),
+            address: String::new(),
+            city: "חולון".to_owned(),
+            contact: String::new(),
+            phone: String::new(),
+            email: String::new(),
+            payment_days: 0,
+            withholding: Default::default(),
+            active: true,
+        })?)
+    };
+    let michal = donor("מיכל אברהם", "123456782")?;
+    let yosef = donor("יוסף מזרחי", "000000018")?;
+    let cheque = |due| {
+        PaymentMethod::Cheque(Cheque {
+            bank: 12,
+            branch: 600,
+            number: 1001,
+            due,
+        })
+    };
+    let next_year = NaiveDate::from_ymd_opt(today.year().saturating_add(1), 1, 15).unwrap_or(today);
+    for (customer, date, method, amount, approved, report) in [
+        (
+            michal,
+            day(2, 8),
+            PaymentMethod::BankTransfer,
+            120_000,
+            true,
+            Some("20480115"),
+        ),
+        (michal, day(6, 17), PaymentMethod::Cash, 36_000, true, None),
+        (michal, day(9, 2), cheque(next_year), 50_000, true, None),
+        (
+            yosef,
+            day(3, 30),
+            PaymentMethod::CreditCard,
+            18_000,
+            true,
+            Some("20519402"),
+        ),
+        (yosef, day(11, 5), PaymentMethod::Cash, 10_000, false, None),
+    ] {
+        let receipts = book.add_donation(&DonationContent {
+            receipt: ReceiptContent {
+                date,
+                customer,
+                notes: String::new(),
+                payments: vec![Payment { method, amount }],
+            },
+            receipt_type: of(approved),
+            identity: None,
+            purpose: String::new(),
+        })?;
+        if let (Some(number), Some(receipt)) = (report, receipts.first()) {
+            book.set_report_number(receipt.number, number)?;
+        }
+    }
+    Ok(())
 }

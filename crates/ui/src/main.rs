@@ -20,6 +20,7 @@
 //! On settings `changed|saved` types a new VAT rate (and saves it), `invalid` saves refused
 //! values and `month` opens the fiscal month list; `home-changed|home-saved` edits the home screen
 //! layout (and saves it) and `home-off` saves it with everything turned off.
+//! On donations, with the demo, `sample[-export]` issues a few donations first.
 //! On import `table|folder` reads the demo's sample file or export folder;
 //! `mapping|validation|result` go on with the table of cards, `journal-validation|journal-result`
 //! with the sample journal.
@@ -36,6 +37,7 @@ mod demo;
 mod doc_new;
 mod documents;
 mod donation_settings;
+mod donor_summary;
 mod expenses;
 mod field;
 mod gallery;

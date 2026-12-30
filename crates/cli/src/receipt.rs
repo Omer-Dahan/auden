@@ -97,18 +97,22 @@ pub enum ReceiptCommand {
         #[arg(long, value_name = "מספר כרטיס")]
         customer: Option<i64>,
     },
-    /// ריכוז תרומות: קבלות מסוגי סעיף 46 לפי תורם
+    /// ריכוז תרומות שנתי לפי תורם, עם פירוט הקבלות ומכתב לתורם
     #[command(
         help_template = OPTIONS_TEMPLATE,
-        override_usage = "auden --book <מספר עסק> receipt donations --from <תאריך> --to <תאריך>"
+        override_usage = "auden --book <מספר עסק> receipt donations --year <שנה> \
+                          [--customer <מספר כרטיס>] [--letter <תיקייה>]"
     )]
     Donations {
-        /// מתאריך (YYYY-MM-DD)
-        #[arg(long, value_name = "תאריך")]
-        from: String,
-        /// עד תאריך (YYYY-MM-DD)
-        #[arg(long, value_name = "תאריך")]
-        to: String,
+        /// שנת המס. שיק דחוי שייך לשנת הפירעון שלו
+        #[arg(long, value_name = "שנה")]
+        year: i32,
+        /// תורם אחד בלבד
+        #[arg(long, value_name = "מספר כרטיס")]
+        customer: Option<i64>,
+        /// תיקייה לשמירת מכתב לכל תורם, בקובצי HTML ו-PDF
+        #[arg(long, value_name = "תיקייה")]
+        letter: Option<PathBuf>,
     },
     /// הגדרות קופה: סוגי קבלה, הפקדה ותקבול וקודי בנק
     #[command(subcommand)]
@@ -406,30 +410,11 @@ pub fn run(command: ReceiptCommand, db_path: &Path, business: &str) -> Result<()
         ReceiptCommand::Report { from, to, customer } => {
             report(&book, &from, &to, customer)?;
         }
-        ReceiptCommand::Donations { from, to } => {
-            let (from, to) = (parse_date(&from)?, parse_date(&to)?);
-            let donors = book.donations(from, to)?;
-            println!("ריכוז תרומות לתקופה {from} עד {to}");
-            if let Some(until) = book.section46_until()? {
-                println!("אישור סעיף 46 בתוקף עד {until}");
-            }
-            println!("כרטיס | תורם | מספר זהות | קבלות | סה\"כ");
-            for donor in &donors {
-                println!(
-                    "{} | {} | {} | {} | {}",
-                    donor.customer,
-                    donor.name,
-                    donor.tax_id.as_deref().unwrap_or("-"),
-                    donor.receipts,
-                    format_agorot(donor.total),
-                );
-            }
-            println!(
-                "תורמים: {}, סה\"כ תרומות {}",
-                donors.len(),
-                format_agorot(donors.iter().map(|d| d.total).sum()),
-            );
-        }
+        ReceiptCommand::Donations {
+            year,
+            customer,
+            letter,
+        } => donations(&book, year, customer, letter.as_deref())?,
         ReceiptCommand::Settings(command) => settings(&book, command)?,
     }
     Ok(())
@@ -461,6 +446,60 @@ fn report(book: &BookDb, from: &str, to: &str, customer: Option<i64>) -> Result<
         }
     }
     println!("קבלות: {count}, סה\"כ {}", format_agorot(total));
+    Ok(())
+}
+
+fn donations(
+    book: &BookDb,
+    year: i32,
+    customer: Option<i64>,
+    letter: Option<&Path>,
+) -> Result<(), CliError> {
+    if let Some(customer) = customer {
+        book.find_customer(customer)?;
+    }
+    let donors = book.donor_summaries(year, customer)?;
+    println!("ריכוז תרומות לשנת המס {year}");
+    if let Some(until) = book.section46_until()? {
+        println!("אישור סעיף 46 בתוקף עד {until}");
+    }
+    println!("קבלה | תאריך | אמצעי תשלום | מספר דיווח | סעיף 46 | סכום");
+    for donor in &donors {
+        println!(
+            "תורם: {} | כרטיס {} | מספר זהות {}",
+            donor.name,
+            donor.customer,
+            donor.id_number.as_deref().unwrap_or("-"),
+        );
+        for line in &donor.lines {
+            println!(
+                "{} | {} | {} | {} | {} | {}",
+                line.receipt,
+                line.date,
+                line.methods,
+                line.report_text(),
+                line.approval_text(),
+                format_agorot(line.amount),
+            );
+        }
+        println!("סה\"כ לתורם {}", format_agorot(donor.total()));
+    }
+    println!(
+        "תורמים: {}, סה\"כ תרומות {}, מזה לפי סעיף 46 {}",
+        donors.len(),
+        format_agorot(donors.iter().map(|d| d.total()).sum()),
+        format_agorot(donors.iter().map(|d| d.approved_total()).sum()),
+    );
+    if let Some(folder) = letter {
+        for donor in &donors {
+            let source = PrintSource::DonorSummary {
+                customer: donor.customer,
+                year,
+            };
+            let files = book.export_print(source, Mark::Letter, folder)?;
+            println!("{}\n{}", files.html.display(), files.pdf.display());
+        }
+    }
     Ok(())
 }
 

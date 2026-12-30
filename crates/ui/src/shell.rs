@@ -6,6 +6,7 @@ use crate::card_match::CardMatching;
 use crate::customers::Customers;
 use crate::dashboard;
 use crate::documents::Documents;
+use crate::donor_summary::DonorSummaries;
 use crate::expenses::Expenses;
 use crate::gallery::Gallery;
 use crate::home;
@@ -33,6 +34,7 @@ enum Page {
     Journal,
     Documents,
     Receipts,
+    Donations,
     Expenses,
     SupplierPayment,
     CardMatch,
@@ -43,12 +45,13 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 12] = [
+    const ALL: [Page; 13] = [
         Page::Home,
         Page::Customers,
         Page::Journal,
         Page::Documents,
         Page::Receipts,
+        Page::Donations,
         Page::Expenses,
         Page::SupplierPayment,
         Page::CardMatch,
@@ -65,6 +68,7 @@ impl Page {
             Page::Journal => "פקודות יומן",
             Page::Documents => "מסמכים",
             Page::Receipts => "קבלות",
+            Page::Donations => "ריכוז תרומות",
             Page::Expenses => "חשבוניות הוצאה",
             Page::SupplierPayment => "תשלום לספק",
             Page::CardMatch => "התאמת כרטיסים",
@@ -82,6 +86,7 @@ impl Page {
             Page::Customers => "כרטיסי הלקוחות, פרטי קשר ויתרות".to_owned(),
             Page::Journal => "רשימת הפקודות, צד חובה וצד זכות".to_owned(),
             Page::Documents => "חשבוניות ושאר המסמכים שהופקו".to_owned(),
+            Page::Donations => "תרומות לפי תורם ושנת מס, ומכתב לתורם".to_owned(),
             Page::Receipts => "תקבולים מלקוחות וסגירת מסמכים".to_owned(),
             Page::Expenses => "חשבוניות שהתקבלו מספקים".to_owned(),
             Page::SupplierPayment => "רישום תשלום לספק".to_owned(),
@@ -103,7 +108,7 @@ impl Page {
             | Page::SupplierPayment
             | Page::CardMatch => Some(0),
             Page::Documents | Page::Sales => Some(1),
-            Page::Receipts => Some(2),
+            Page::Receipts | Page::Donations => Some(2),
             Page::Reports => Some(3),
             Page::Settings => Some(4),
             Page::Import => Some(5),
@@ -125,6 +130,7 @@ impl Page {
             Page::Journal => "journal",
             Page::Documents => "documents",
             Page::Receipts => "receipts",
+            Page::Donations => "donations",
             Page::Expenses => "expenses",
             Page::SupplierPayment => "supplier-payment",
             Page::CardMatch => "card-match",
@@ -149,6 +155,7 @@ pub struct Shell {
     journal: Entity<Journal>,
     documents: Entity<Documents>,
     receipts: Entity<Receipts>,
+    donations: Entity<DonorSummaries>,
     expenses: Entity<Expenses>,
     payments: Entity<SupplierPayments>,
     matching: Entity<CardMatching>,
@@ -189,6 +196,9 @@ impl Shell {
         cx.observe(&documents, |_, _, cx| cx.notify()).detach();
         let receipts = cx.new(|_| Receipts::new(source.db.clone(), source.book.clone()));
         cx.observe(&receipts, |_, _, cx| cx.notify()).detach();
+        let donations =
+            cx.new(|cx| DonorSummaries::new(source.db.clone(), source.book.clone(), cx));
+        cx.observe(&donations, |_, _, cx| cx.notify()).detach();
         let expenses = cx.new(|cx| Expenses::new(source.db.clone(), source.book.clone(), cx));
         cx.observe(&expenses, |_, _, cx| cx.notify()).detach();
         let payments =
@@ -226,6 +236,8 @@ impl Shell {
                 this.documents
                     .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
                 this.receipts
+                    .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
+                this.donations
                     .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
                 this.expenses
                     .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
@@ -310,6 +322,9 @@ impl Shell {
                 _ => {}
             });
         }
+        if !in_launcher && demo && page == Page::Donations {
+            donations.update(cx, |view, cx| view.script(dialog, cx));
+        }
         if !in_launcher && page == Page::Expenses {
             expenses.update(cx, |view, cx| view.script(dialog, cx));
         }
@@ -340,6 +355,7 @@ impl Shell {
             journal,
             documents,
             receipts,
+            donations,
             expenses,
             payments,
             matching,
@@ -366,6 +382,7 @@ impl Shell {
             Page::Journal => self.journal.update(cx, |view, cx| view.visit(cx)),
             Page::Documents => self.documents.update(cx, |view, cx| view.visit(cx)),
             Page::Receipts => self.receipts.update(cx, |view, cx| view.visit(cx)),
+            Page::Donations => self.donations.update(cx, |view, cx| view.visit(cx)),
             Page::Expenses => self.expenses.update(cx, |view, cx| view.visit(cx)),
             Page::SupplierPayment => self.payments.update(cx, |view, cx| view.visit(cx)),
             Page::CardMatch => self.matching.update(cx, |view, cx| view.visit(cx)),
@@ -398,6 +415,7 @@ impl Shell {
                     .update(cx, |view, cx| view.start_new_of(kind, cx));
             }
             Target::Receipts => self.show(Page::Receipts, cx),
+            Target::Donations => self.show(Page::Donations, cx),
             Target::Expenses => self.show(Page::Expenses, cx),
             Target::SupplierPayment => self.show(Page::SupplierPayment, cx),
             Target::CardMatch(tab) => {
@@ -647,6 +665,13 @@ impl Render for Shell {
                     scroll_id = view.scroll_id();
                     (view.actions(cx), view.body(cx))
                 });
+                actions = buttons;
+                body
+            }
+            Page::Donations => {
+                let (buttons, body) = self
+                    .donations
+                    .update(cx, |view, cx| (view.actions(cx), view.body(cx)));
                 actions = buttons;
                 body
             }

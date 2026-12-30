@@ -15,6 +15,8 @@ pub enum Mark {
     Original,
     Copy,
     Draft,
+    /// A letter that only informs, which is no document of the books.
+    Letter,
 }
 
 impl Mark {
@@ -23,6 +25,7 @@ impl Mark {
             Self::Original => "מקור",
             Self::Copy => "העתק",
             Self::Draft => "טיוטה",
+            Self::Letter => "לידיעה",
         }
     }
 
@@ -32,6 +35,7 @@ impl Mark {
             Self::Original => "original",
             Self::Copy => "copy",
             Self::Draft => "draft",
+            Self::Letter => "letter",
         }
     }
 }
@@ -60,6 +64,9 @@ pub struct Recipient {
 
 /// The wording the income tax rules require of an institution with a section 46 approval.
 const SECTION46_STATEMENT: &str = "למוסד אישור מס הכנסה לענין תרומות לפי סעיף 46 לפקודה";
+
+/// Printed on the donor summary, so that it is not taken for a receipt.
+pub const NOT_A_RECEIPT: &str = "ריכוז לידיעה, אינו קבלה";
 
 /// The numbers reported to the Tax Authority for a donor who has no Israeli ID number.
 const NO_ID_NUMBER: &str = "999999999";
@@ -116,6 +123,15 @@ const PAYMENT_COLUMNS: &[Column] = &[
     column("אמצעי תשלום", 24, false),
     column("פרטים", 55, false),
     column("סכום", 21, true),
+];
+
+const SUMMARY_COLUMNS: &[Column] = &[
+    column("קבלה", 13, true),
+    column("תאריך", 15, true),
+    column("אמצעי תשלום", 24, false),
+    column("מספר דיווח", 20, false),
+    column("סעיף 46", 10, false),
+    column("סכום", 18, true),
 ];
 
 /// One printable page of a document.
@@ -297,8 +313,30 @@ impl PrintPage {
         }
     }
 
-    /// What must stand out on a donation receipt, above the donor. Empty for any other page.
+    /// The letter that sums up a donor's donations of a tax year. Each row holds the cells of
+    /// one receipt: number, date, payment methods, report number, section 46 and amount.
+    pub fn donor_summary(
+        heading: Heading,
+        year: i32,
+        date: NaiveDate,
+        rows: Vec<Vec<String>>,
+        approved: i64,
+        total: i64,
+    ) -> Self {
+        let totals = vec![
+            ("מזה לפי סעיף 46".to_owned(), format_ils(approved)),
+            ("סה\"כ תרומות".to_owned(), format_ils(total)),
+        ];
+        let title = format!("ריכוז תרומות לשנת המס {year}");
+        Self::new(heading, title, date, SUMMARY_COLUMNS, rows, totals, "")
+    }
+
+    /// What must stand out above the addressee of a donation receipt or a donor summary.
+    /// Empty for any other page.
     pub fn donation_headlines(&self) -> Vec<String> {
+        if self.mark == Mark::Letter {
+            return vec![NOT_A_RECEIPT.to_owned()];
+        }
         let Some(donation) = &self.donation else {
             return Vec::new();
         };
@@ -312,8 +350,12 @@ impl PrintPage {
         vec![SECTION46_STATEMENT.to_owned(), report]
     }
 
-    /// What the money was received for. Empty for any page but a donation receipt.
+    /// What the money was received for. Empty for any page but a donation receipt or a donor
+    /// summary.
     pub fn donation_lines(&self) -> Vec<String> {
+        if self.mark == Mark::Letter {
+            return vec!["להלן פירוט התרומות שהתקבלו מכם. תודה על התמיכה.".to_owned()];
+        }
         let Some(donation) = &self.donation else {
             return Vec::new();
         };
@@ -352,6 +394,10 @@ impl PrintPage {
                     format!("מספר זהות: {NO_ID_NUMBER}"),
                 ];
             }
+            None if self.mark == Mark::Letter => vec![
+                format!("לכבוד: {}", recipient.name),
+                format!("מספר תורם: {}", recipient.number),
+            ],
             Some(_) => vec![
                 format!("שם התורם: {}", recipient.name),
                 format!("מספר תורם: {}", recipient.number),
@@ -380,9 +426,10 @@ impl PrintPage {
 
     pub fn to_html(&self) -> String {
         let title = escape(&self.title);
-        let donation_style = match self.donation {
-            Some(_) => DONATION_STYLE,
-            None => "",
+        let donation_style = if self.donation_headlines().is_empty() {
+            ""
+        } else {
+            DONATION_STYLE
         };
         let mut html = format!(
             "<!doctype html>\n<html lang=\"he\" dir=\"rtl\">\n<head>\n<meta charset=\"utf-8\">\n\

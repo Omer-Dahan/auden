@@ -19,6 +19,7 @@ mod deposit;
 mod doc_admin;
 mod document;
 mod document_type;
+mod donor_summary;
 mod edit;
 mod exchange_rate;
 mod expense;
@@ -92,6 +93,7 @@ pub use deposit::{BankAccount, Deposit, DepositLine, ReceiptLineRef};
 pub use doc_admin::{AdminError, AuditAction, AuditRow, CloseSource};
 pub use document::{BookSettings, Document, DocumentReportRow, ImportedDocument, ImportedEntry};
 pub use document_type::DocumentType;
+pub use donor_summary::{DonorSummary, SummaryLine};
 pub use edit::{CellEdit, EditAuditRow, EditError, EntryEdit, ExpenseEdit, Signature};
 pub use expense::{ExpenseAccounts, ExpenseInvoice, SupplierBalance};
 pub use export::{Cell, ReportPeriod, ReportRow, ReportTable};
@@ -118,7 +120,7 @@ pub use receipt::{
     Allocation, DonationContent, DonationError, DonationRecord, DonorIdentity,
     FIRST_DONATION_NUMBER, OpenDocument, PaymentAccounts, PendingReport, Receipt,
 };
-pub use register::{CodeList, Donor, RegisterCode};
+pub use register::{CodeList, RegisterCode};
 pub use retainer::{RetainerCard, RetainerCharge};
 pub use sales::SalesBy;
 pub use setting_list::{ChequeSeries, OptionScreen, SettingCode, SettingList};

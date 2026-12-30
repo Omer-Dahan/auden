@@ -88,6 +88,22 @@ pub enum ExportCommand {
         #[command(flatten)]
         output: CsvArgs,
     },
+    /// ריכוז תרומות שנתי לפי תורם
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> export donations --year <שנה> \
+                          [--customer <מספר כרטיס>] --csv <קובץ>"
+    )]
+    Donations {
+        /// שנת המס
+        #[arg(long, value_name = "שנה")]
+        year: i32,
+        /// תורם אחד בלבד
+        #[arg(long, value_name = "מספר כרטיס")]
+        customer: Option<i64>,
+        #[command(flatten)]
+        output: CsvArgs,
+    },
     /// דוח גיול יתרות לתאריך
     #[command(
         help_template = OPTIONS_TEMPLATE,
@@ -144,6 +160,11 @@ pub fn run(command: ExportCommand, db_path: &Path, business: &str) -> Result<(),
             let period = vat_period(year, month).map_err(StoreError::from)?;
             (book.vat_csv(period)?, output)
         }
+        ExportCommand::Donations {
+            year,
+            customer,
+            output,
+        } => (book.donor_table(year, customer)?.csv(), output),
         ExportCommand::Aging { to, output } => (book.aging_csv(parse_date(&to)?)?, output),
     };
     write_csv(&output, content.as_bytes())?;

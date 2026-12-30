@@ -251,9 +251,29 @@ fn the_donations_summary_counts_only_section_46_receipts() {
         &path,
         &["receipt", "copy", "5000001", "--date", "2026-03-09"],
     );
-    let text = run(&path, &[&["receipt", "donations"][..], &PERIOD].concat());
+    let text = run(&path, &["receipt", "donations", "--year", "2026"]);
     assert!(text.contains("2027-12-31"), "{text}");
     assert!(text.contains("תורמים: 1, סה\"כ תרומות 80.00"), "{text}");
+    let csv = _dir.path().join("donations.csv");
+    let csv_path = csv.display().to_string();
+    run(
+        &path,
+        &["export", "donations", "--year", "2026", "--csv", &csv_path],
+    );
+    assert!(std::fs::read_to_string(csv).unwrap().contains("80.00"));
+    let letters = _dir.path().join("letters").display().to_string();
+    let printed = run(
+        &path,
+        &[
+            "receipt",
+            "donations",
+            "--year",
+            "2026",
+            "--letter",
+            &letters,
+        ],
+    );
+    assert!(printed.contains("-letter.pdf"), "{printed}");
 }
 
 #[test]
