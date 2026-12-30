@@ -279,6 +279,9 @@ impl Layout {
         if page.cancelled {
             self.paragraph("מסמך מבוטל", heading, RIGHT - LEFT);
         }
+        if let Some(line) = &page.allocation {
+            self.paragraph(line, heading, RIGHT - LEFT);
+        }
         for line in page.donation_headlines() {
             self.paragraph(&line, heading, RIGHT - LEFT);
         }

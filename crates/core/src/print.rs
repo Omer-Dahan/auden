@@ -8,6 +8,7 @@ use chrono::NaiveDate;
 use crate::document::{DocumentContent, DocumentError, DocumentTotals, format_quantity};
 use crate::money::format_ils;
 use crate::receipt::{PaymentMethod, ReceiptContent};
+use crate::tax_allocation::PrintGate;
 
 /// Whether this printout is the original, a copy of it, or a draft that is neither.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +68,9 @@ const SECTION46_STATEMENT: &str = "למוסד אישור מס הכנסה לענ�
 
 /// Printed on the donor summary, so that it is not taken for a receipt.
 pub const NOT_A_RECEIPT: &str = "ריכוז לידיעה, אינו קבלה";
+
+/// Printed on a copy of an invoice that still waits for its allocation number.
+const NO_ALLOCATION_YET: &str = "טרם התקבל מספר הקצאה";
 
 /// The numbers reported to the Tax Authority for a donor who has no Israeli ID number.
 const NO_ID_NUMBER: &str = "999999999";
@@ -150,6 +154,8 @@ pub struct PrintPage {
     pub totals: Vec<(String, String)>,
     pub notes: String,
     pub donation: Option<Donation>,
+    /// The allocation number of an invoice, or what stands in its place.
+    pub allocation: Option<String>,
 }
 
 /// What every kind of printout has, whatever its table holds.
@@ -205,7 +211,20 @@ impl PrintPage {
             totals,
             notes: notes.trim().to_owned(),
             donation: None,
+            allocation: None,
         }
+    }
+
+    /// Applies the allocation gate of an invoice. A blocked one has no original, and the
+    /// reason is returned; any other printout of it says that the number is missing.
+    pub fn gated(mut self, gate: PrintGate) -> Result<Self, &'static str> {
+        self.allocation = match gate {
+            PrintGate::Allowed => None,
+            PrintGate::AllowedWithNote(note) => Some(note),
+            PrintGate::Blocked(reason) if self.mark == Mark::Original => return Err(reason),
+            PrintGate::Blocked(_) => Some(NO_ALLOCATION_YET.to_owned()),
+        };
+        Ok(self)
     }
 
     /// A sales document. The totals are the ones it was issued with.
@@ -431,9 +450,14 @@ impl PrintPage {
         } else {
             DONATION_STYLE
         };
+        let allocation_style = if self.allocation.is_some() {
+            ALLOCATION_STYLE
+        } else {
+            ""
+        };
         let mut html = format!(
             "<!doctype html>\n<html lang=\"he\" dir=\"rtl\">\n<head>\n<meta charset=\"utf-8\">\n\
-             <title>{title}</title>\n<style>{STYLE}{donation_style}</style>\n</head>\n<body>\n<header>\n<div>\n\
+             <title>{title}</title>\n<style>{STYLE}{donation_style}{allocation_style}</style>\n</head>\n<body>\n<header>\n<div>\n\
              <p class=\"seller\">{}</p>\n",
             escape(&self.seller.name)
         );
@@ -447,6 +471,9 @@ impl PrintPage {
         );
         if self.cancelled {
             html.push_str("<p class=\"cancelled\">מסמך מבוטל</p>\n");
+        }
+        if let Some(line) = &self.allocation {
+            let _ = writeln!(html, "<p class=\"allocation\">{}</p>", escape(line));
         }
         for line in self.donation_headlines() {
             let _ = writeln!(html, "<p class=\"donation\">{}</p>", escape(&line));
@@ -525,6 +552,7 @@ th, td { text-align: right; padding: 6px 4px; vertical-align: top; }
 ";
 
 const DONATION_STYLE: &str = ".donation { font-size: 13pt; font-weight: 700; }\n";
+const ALLOCATION_STYLE: &str = ".allocation { font-size: 13pt; font-weight: 700; }\n";
 
 fn paragraphs(html: &mut String, lines: &[String]) {
     for line in lines {

@@ -198,6 +198,8 @@ pub enum StoreError {
     BookAsRegistry(PathBuf),
     #[error("אפשר להדפיס רק מסמך שהופק ויש לו מספר")]
     PrintDraft,
+    #[error("אי אפשר להדפיס מקור: {0}. אפשר להדפיס העתק")]
+    AllocationMissing(&'static str),
     #[error("לא נמצא זיכוי מספר {0}")]
     CreditNoteNotFound(u32),
     #[error("יצירת קובץ ה-PDF נכשלה: {0}")]

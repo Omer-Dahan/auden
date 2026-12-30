@@ -6,6 +6,7 @@ use auden_core::document::DocumentTotals;
 use auden_core::journal::parse_date;
 use auden_core::money::format_ils;
 use auden_core::print::{Donation, DonorId, Heading, Mark, PrintPage, Recipient, Seller, day};
+use auden_core::tax_allocation::print_gate;
 use rusqlite::{OptionalExtension, params};
 
 use crate::{BookDb, DonationError, DonationRecord, DonorIdentity, StoreError, pdf};
@@ -99,7 +100,9 @@ impl BookDb {
                     &document.content,
                     document.vat_rate,
                     document.totals,
-                )?;
+                )?
+                .gated(print_gate(self.tax_allocation(id)?.as_ref()))
+                .map_err(StoreError::AllocationMissing)?;
                 Ok((number, page))
             }
             PrintSource::Receipt(number) => {

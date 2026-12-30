@@ -1,6 +1,6 @@
 //! The `auden doc` subcommands. They work on the book selected with `--book`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use auden_core::credit_note::LABEL;
 use auden_core::document::{
@@ -8,9 +8,11 @@ use auden_core::document::{
 };
 use auden_core::journal::parse_date;
 use auden_core::money::{format_agorot, parse_agorot};
+use auden_core::print::Mark;
 use auden_core::search::TextFilter;
 use auden_store::{
-    Allocation, BookDb, BookSetup, BusinessDb, CloseSource, CreditScope, Document, StoreError,
+    Allocation, BookDb, BookSetup, BusinessDb, CloseSource, CreditScope, Document, PrintSource,
+    StoreError,
 };
 use chrono::NaiveDate;
 use clap::{Args, Subcommand};
@@ -112,6 +114,25 @@ pub enum DocCommand {
         /// מזהה הטיוטה
         #[arg(value_name = "מזהה")]
         id: i64,
+    },
+    /// הדפסת מסמך שהופק לקובצי HTML ו-PDF
+    #[command(
+        help_template = SHOW_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> doc print <סוג> <מספר> --out <תיקייה> [--copy]"
+    )]
+    Print {
+        /// סוג המסמך
+        #[arg(value_name = "סוג")]
+        kind: String,
+        /// מספר המסמך
+        #[arg(value_name = "מספר")]
+        number: u32,
+        /// תיקייה לשמירת הקבצים
+        #[arg(long, value_name = "תיקייה")]
+        out: PathBuf,
+        /// העתק ולא מקור
+        #[arg(long)]
+        copy: bool,
     },
     /// עדכון הערה למסמך שהופק
     #[command(
@@ -488,6 +509,17 @@ pub fn run(command: DocCommand, db_path: &Path, business: &str) -> Result<(), Cl
             }
         }
         DocCommand::Issue { id } => print_issued(&book, &book.issue_document(id)?)?,
+        DocCommand::Print {
+            kind,
+            number,
+            out,
+            copy,
+        } => {
+            let document = book.find_document(kind.parse()?, number)?;
+            let mark = if copy { Mark::Copy } else { Mark::Original };
+            let files = book.export_print(PrintSource::Document(document.id), mark, &out)?;
+            println!("{}\n{}", files.html.display(), files.pdf.display());
+        }
         DocCommand::Note { kind, number, note } => {
             let kind: DocumentKind = kind.parse()?;
             book.update_document_note(kind, number, &note, &user())?;
