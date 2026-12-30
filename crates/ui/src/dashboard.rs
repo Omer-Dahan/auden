@@ -359,12 +359,13 @@ pub fn action_buttons(
         .collect()
 }
 
-/// The row the quick actions sit in: it wraps rather than squeeze the page title.
+/// The row the quick actions sit in: one line for the usual handful, wrapping rather than
+/// squeeze the page title.
 pub fn action_row() -> Div {
     kit::row()
         .flex_wrap()
         .justify_end()
-        .max_w(px(600.))
+        .max_w(px(720.))
         .gap(px(th::S_8))
 }
 
@@ -407,7 +408,10 @@ impl Kpi {
 fn kpi(data: &Data, id: &'static str) -> Option<Kpi> {
     Some(match id {
         "open_collect" => Kpi::new(Icon::Wallet, id, &data.open, |open| {
-            let sub = format!("מסמכים: {} · לקוחות: {}", open.documents, open.customers);
+            let sub = match open.documents {
+                0 => "חשבונית שטרם שולמה תופיע כאן".to_owned(),
+                documents => format!("מסמכים: {documents} · לקוחות: {}", open.customers),
+            };
             (amount(open.balance), sub)
         }),
         "overdue" => {
@@ -423,7 +427,11 @@ fn kpi(data: &Data, id: &'static str) -> Option<Kpi> {
             card
         }
         "income_month" => Kpi::new(Icon::Chart, id, &data.income, |income| {
-            (amount(*income), "לפני מע\"מ".to_owned())
+            let sub = match *income {
+                0 => "חשבונית שתופק החודש תופיע כאן",
+                _ => "לפני מע\"מ",
+            };
+            (amount(*income), sub.to_owned())
         }),
         "vat_due" => {
             let mut card = Kpi::new(Icon::Tag, id, &data.vat, |net| match net {
@@ -440,7 +448,10 @@ fn kpi(data: &Data, id: &'static str) -> Option<Kpi> {
             card
         }
         "open_count" => Kpi::new(Icon::Document, id, &data.open, |open| {
-            let sub = format!("לקוחות: {}", open.customers);
+            let sub = match open.documents {
+                0 => "חשבונית שטרם שולמה תופיע כאן".to_owned(),
+                _ => format!("לקוחות: {}", open.customers),
+            };
             (open.documents.to_string(), sub)
         }),
         "top_debtors" => {
@@ -458,11 +469,17 @@ fn kpi(data: &Data, id: &'static str) -> Option<Kpi> {
             card
         }
         "cheques_due" => Kpi::new(Icon::Calendar, id, &data.cheques, |&(count, sum)| {
-            let sub = format!("צ'קים ב-{CHEQUE_DAYS} הימים הקרובים: {count}");
+            let sub = match count {
+                0 => "צ'ק שיירשם בקבלה יופיע כאן".to_owned(),
+                _ => format!("צ'קים ב-{CHEQUE_DAYS} הימים הקרובים: {count}"),
+            };
             (amount(sum), sub)
         }),
         "expenses_month" => Kpi::new(Icon::Page, id, &data.expenses, |&(count, sum)| {
-            let sub = format!("חשבוניות ספקים: {count} · לפני מע\"מ");
+            let sub = match count {
+                0 => "חשבונית ספק מהחודש תופיע כאן".to_owned(),
+                _ => format!("חשבוניות ספקים: {count} · לפני מע\"מ"),
+            };
             (amount(sum), sub)
         }),
         _ => return None,
@@ -478,13 +495,10 @@ fn kpi_card(kpi: Kpi) -> Div {
     let head = kit::row()
         .items_center()
         .gap(px(th::S_8))
-        .child(kit::icon(kpi.icon, 18., th::muted()))
-        .child(kit::para(t(kpi.label)));
+        .child(kit::icon(kpi.icon, 16., th::muted()))
+        .child(kit::strong(t(kpi.label)));
     let line = |text: &str| kit::fill(kit::small(t(text))).text_color(quiet);
-    // No minimum of zero: a very long figure moves its card to a second line instead of being cut.
-    kit::card()
-        .flex_grow(1.)
-        .flex_basis(px(180.))
+    cell(kit::card())
         .gap(px(th::S_4))
         .child(head)
         .child(
@@ -492,6 +506,7 @@ fn kpi_card(kpi: Kpi) -> Div {
                 .text_size(px(th::FS_28))
                 .line_height(px(36.))
                 .font_weight(FontWeight::BOLD)
+                .font_features(th::tabular())
                 .text_color(ink)
                 .child(ltr(kpi.figure)),
         )
@@ -511,8 +526,32 @@ pub fn cards(data: &Data, layout: &HomeLayout, enable: Option<Stateful<Div>>) ->
             .is_none()
             .then(|| kit::empty_state(Icon::Home, t("כל הכרטיסים והפעולות כבויים"), enable));
     }
-    let row = kit::row().flex_wrap().items_stretch().gap(px(th::S_12));
-    Some(row.children(shown.into_iter().map(kpi_card)))
+    let columns = columns(shown.len());
+    let mut shown = shown.into_iter().peekable();
+    let mut rows = Vec::new();
+    while shown.peek().is_some() {
+        let mut row: Vec<Div> = shown.by_ref().take(columns).map(kpi_card).collect();
+        // Empty places keep a short last row in the columns of the ones above it.
+        row.resize_with(columns, || cell(div()));
+        let line = kit::row().flex_wrap().items_stretch().gap(px(th::S_12));
+        rows.push(line.children(row));
+    }
+    Some(div().flex().flex_col().gap(px(th::S_12)).children(rows))
+}
+
+/// How many of `count` cards share a row, so that no card is left alone across the page.
+fn columns(count: usize) -> usize {
+    match count {
+        0..=4 => count,
+        5 | 6 => 3,
+        _ => 4,
+    }
+}
+
+/// One column of the card rows. No minimum of zero: a very long figure moves its card to a second
+/// line instead of being cut.
+fn cell(card: Div) -> Div {
+    card.flex_grow(1.).flex_basis(px(180.))
 }
 
 fn recent_rows(recent: &[Recent]) -> Vec<Vec<AnyElement>> {
@@ -538,7 +577,7 @@ fn recent_section(
     all: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     first: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
-    let link = kit::button("home-all-documents", t("לכל המסמכים"), Variant::Subtle).on_click(all);
+    let link = kit::link("home-all-documents", t("לכל המסמכים")).on_click(all);
     let head = kit::row()
         .items_center()
         .justify_between()
@@ -567,7 +606,7 @@ fn recent_section(
     div()
         .flex()
         .flex_col()
-        .gap(px(th::S_4))
+        .gap(px(th::S_12))
         .child(head)
         .child(list)
 }
@@ -673,6 +712,13 @@ mod tests {
             shown,
             ["cheques_due", "open_collect", "vat_due", "income_month"]
         );
+    }
+
+    #[test]
+    fn no_card_is_left_alone_on_a_row() {
+        for count in 1..=HomeSection::Card.catalog().len() {
+            assert_ne!(count % columns(count), 1, "{count}");
+        }
     }
 
     #[test]

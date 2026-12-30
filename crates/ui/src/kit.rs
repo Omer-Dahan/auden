@@ -1046,6 +1046,18 @@ pub fn button(id: impl Into<ElementId>, label: SharedString, variant: Variant) -
         .active(move |s| button_press(variant, s))
 }
 
+/// A `Subtle` button that reads as a link before the pointer reaches it: a thin underline at rest,
+/// the thicker, washed one of `hover_link` under the pointer.
+pub fn link(id: impl Into<ElementId>, label: SharedString) -> Stateful<Div> {
+    // Square corners: rounded ones would bend the ends of the line.
+    button(id, label, Variant::Subtle)
+        .rounded(px(0.))
+        .shadow(vec![BoxShadow {
+            offset: point(px(0.), px(-1.)),
+            ..halo(th::signal(), 0., true)
+        }])
+}
+
 fn button_hover<S: Styled>(variant: Variant, s: S) -> S {
     match variant {
         Variant::Primary => s.bg(th::signal_hover()).shadow(th::glow(true)),
