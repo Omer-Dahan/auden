@@ -15,6 +15,8 @@
 # On expenses new|new-filled|new-saved opens the invoice form, fills it, and saves it.
 # On reports trial-balance|pnl|vat|aging picks the report; with an -export suffix its CSV file is
 # written to AUDEN_EXPORT_DIR.
+# On card-match, with AUDEN_DEMO=1, empty|difference|balanced|matched|report shows that state
+# of a card.
 # On sales month|customer|item picks the view, with the same -export suffix.
 # On settings changed|saved types a new VAT rate (and saves it), invalid saves refused values and
 # month opens the fiscal month list.

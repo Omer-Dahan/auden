@@ -27,6 +27,8 @@ use crate::theme as th;
 
 mod actions;
 
+pub(crate) use actions::user;
+
 /// The most rows the list draws.
 const SHOWN: usize = 200;
 

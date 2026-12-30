@@ -14,6 +14,8 @@
 //! On expenses `new|new-filled|new-saved` opens the invoice form, fills it, and saves it.
 //! On reports `trial-balance|pnl|vat|aging` picks the report and an `-export` suffix writes its
 //! CSV file to `AUDEN_EXPORT_DIR`.
+//! On card-match, with `AUDEN_DEMO=1`, `empty|difference|balanced|matched|report` shows that
+//! state of a card.
 //! On sales `month|customer|item` picks the view, with the same `-export` suffix.
 //! On settings `changed|saved` types a new VAT rate (and saves it), `invalid` saves refused
 //! values and `month` opens the fiscal month list; `home-changed|home-saved` edits the home screen
@@ -27,6 +29,7 @@
 
 mod brand;
 mod businesses;
+mod card_match;
 mod customers;
 mod dashboard;
 mod demo;

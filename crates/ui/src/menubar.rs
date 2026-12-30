@@ -5,6 +5,7 @@
 //! Keyboard, on a category: Left / Right move between categories, Down / Up move in the list,
 //! Enter / Space open and pick, Esc closes.
 
+use crate::card_match::Tab;
 use crate::kit::{self, Icon, t};
 use crate::theme::{self as th, is_rtl};
 use gpui::{
@@ -26,6 +27,8 @@ pub enum Target {
     Receipts,
     Expenses,
     SupplierPayment,
+    /// The card matching page on this view.
+    CardMatch(Tab),
     /// The reports page on this report.
     Report(&'static str),
     /// The sales page on this view.
@@ -214,6 +217,12 @@ fn target(category: &str, command: &str) -> Option<Target> {
             Target::Expenses
         }
         ("הנהלת חשבונות", "קליטת תשלום לספק") => Target::SupplierPayment,
+        ("הנהלת חשבונות", "דוח התאמות כרטיסים") => {
+            Target::CardMatch(Tab::Report)
+        }
+        ("הנהלת חשבונות", "ביטול התאמות בכרטיסים") => {
+            Target::CardMatch(Tab::Matched)
+        }
         ("הנהלת חשבונות", "רשימת עסקים") => Target::Launcher,
         ("מסמכים", "חשבונית מס") => Target::NewDocument(0),
         ("מסמכים", "חשבונית מס קבלה") => Target::NewDocument(1),
@@ -584,6 +593,8 @@ mod tests {
             Target::Receipts,
             Target::Expenses,
             Target::SupplierPayment,
+            Target::CardMatch(Tab::Report),
+            Target::CardMatch(Tab::Matched),
             Target::Report("trial-balance"),
             Target::Report("vat"),
             Target::Report("aging"),

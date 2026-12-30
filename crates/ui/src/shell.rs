@@ -2,6 +2,7 @@
 //! category bar across the top and the page under it.
 
 use crate::brand;
+use crate::card_match::CardMatching;
 use crate::customers::Customers;
 use crate::dashboard;
 use crate::documents::Documents;
@@ -34,6 +35,7 @@ enum Page {
     Receipts,
     Expenses,
     SupplierPayment,
+    CardMatch,
     Reports,
     Sales,
     Settings,
@@ -41,7 +43,7 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 11] = [
+    const ALL: [Page; 12] = [
         Page::Home,
         Page::Customers,
         Page::Journal,
@@ -49,6 +51,7 @@ impl Page {
         Page::Receipts,
         Page::Expenses,
         Page::SupplierPayment,
+        Page::CardMatch,
         Page::Sales,
         Page::Reports,
         Page::Settings,
@@ -64,6 +67,7 @@ impl Page {
             Page::Receipts => "קבלות",
             Page::Expenses => "חשבוניות הוצאה",
             Page::SupplierPayment => "תשלום לספק",
+            Page::CardMatch => "התאמת כרטיסים",
             Page::Reports => "דוחות",
             Page::Sales => "דוחות מכירות",
             Page::Settings => "הגדרות",
@@ -81,6 +85,7 @@ impl Page {
             Page::Receipts => "תקבולים מלקוחות וסגירת מסמכים".to_owned(),
             Page::Expenses => "חשבוניות שהתקבלו מספקים".to_owned(),
             Page::SupplierPayment => "רישום תשלום לספק".to_owned(),
+            Page::CardMatch => "סגירת חובה מול זכות באותו חשבון".to_owned(),
             Page::Reports => "מאזן בוחן, רווח והפסד, מע\"מ וגיול חובות".to_owned(),
             Page::Sales => "מכירות לפי חודש, לקוח ופריט".to_owned(),
             Page::Settings => "מע\"מ, שנת מס, פרטים להדפסה ומסך הבית".to_owned(),
@@ -92,7 +97,11 @@ impl Page {
     fn category(self) -> Option<usize> {
         match self {
             Page::Home => None,
-            Page::Customers | Page::Journal | Page::Expenses | Page::SupplierPayment => Some(0),
+            Page::Customers
+            | Page::Journal
+            | Page::Expenses
+            | Page::SupplierPayment
+            | Page::CardMatch => Some(0),
             Page::Documents | Page::Sales => Some(1),
             Page::Receipts => Some(2),
             Page::Reports => Some(3),
@@ -118,6 +127,7 @@ impl Page {
             Page::Receipts => "receipts",
             Page::Expenses => "expenses",
             Page::SupplierPayment => "supplier-payment",
+            Page::CardMatch => "card-match",
             Page::Reports => "reports",
             Page::Sales => "sales",
             Page::Settings => "settings",
@@ -141,6 +151,7 @@ pub struct Shell {
     receipts: Entity<Receipts>,
     expenses: Entity<Expenses>,
     payments: Entity<SupplierPayments>,
+    matching: Entity<CardMatching>,
     reports: Entity<Reports>,
     sales: Entity<SalesReports>,
     settings: Entity<Settings>,
@@ -183,6 +194,8 @@ impl Shell {
         let payments =
             cx.new(|cx| SupplierPayments::new(source.db.clone(), source.book.clone(), cx));
         cx.observe(&payments, |_, _, cx| cx.notify()).detach();
+        let matching = cx.new(|cx| CardMatching::new(source.db.clone(), source.book.clone(), cx));
+        cx.observe(&matching, |_, _, cx| cx.notify()).detach();
         let reports = cx.new(|cx| Reports::new(source.db.clone(), source.book.clone(), cx));
         cx.observe(&reports, |_, _, cx| cx.notify()).detach();
         let sales = cx.new(|cx| SalesReports::new(source.db.clone(), source.book.clone(), cx));
@@ -217,6 +230,8 @@ impl Shell {
                 this.expenses
                     .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
                 this.payments
+                    .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
+                this.matching
                     .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
                 this.reports
                     .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
@@ -297,6 +312,9 @@ impl Shell {
         if !in_launcher && page == Page::Expenses {
             expenses.update(cx, |view, cx| view.script(dialog, cx));
         }
+        if !in_launcher && page == Page::CardMatch {
+            matching.update(cx, |view, cx| view.script(dialog, cx));
+        }
         if !in_launcher && page == Page::Reports {
             reports.update(cx, |view, cx| view.script(dialog, cx));
         }
@@ -323,6 +341,7 @@ impl Shell {
             receipts,
             expenses,
             payments,
+            matching,
             reports,
             sales,
             settings,
@@ -348,6 +367,7 @@ impl Shell {
             Page::Receipts => self.receipts.update(cx, |view, cx| view.visit(cx)),
             Page::Expenses => self.expenses.update(cx, |view, cx| view.visit(cx)),
             Page::SupplierPayment => self.payments.update(cx, |view, cx| view.visit(cx)),
+            Page::CardMatch => self.matching.update(cx, |view, cx| view.visit(cx)),
             Page::Reports => self.reports.update(cx, |view, cx| view.visit(cx)),
             Page::Sales => self.sales.update(cx, |view, cx| view.visit(cx)),
             Page::Settings => self.settings.update(cx, |view, cx| view.visit(cx)),
@@ -379,6 +399,10 @@ impl Shell {
             Target::Receipts => self.show(Page::Receipts, cx),
             Target::Expenses => self.show(Page::Expenses, cx),
             Target::SupplierPayment => self.show(Page::SupplierPayment, cx),
+            Target::CardMatch(tab) => {
+                self.show(Page::CardMatch, cx);
+                self.matching.update(cx, |view, cx| view.show_tab(tab, cx));
+            }
             Target::Report(slug) => {
                 self.show(Page::Reports, cx);
                 self.reports.update(cx, |view, cx| view.script(slug, cx));
@@ -630,6 +654,14 @@ impl Render for Shell {
                     .payments
                     .update(cx, |view, cx| (view.actions(cx), view.body(cx)));
                 actions = buttons;
+                body
+            }
+            Page::CardMatch => {
+                let body = self.matching.update(cx, |view, cx| {
+                    footer = view.footer(cx);
+                    view.body(cx)
+                });
+                actions = None;
                 body
             }
             Page::Reports => {

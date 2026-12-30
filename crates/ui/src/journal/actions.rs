@@ -116,7 +116,7 @@ pub(super) fn buttons(detail: &EntryDetail, cx: &mut Context<Journal>) -> Option
 }
 
 /// The user the audit log names.
-fn user() -> String {
+pub(crate) fn user() -> String {
     std::env::var("USER")
         .or_else(|_| std::env::var("USERNAME"))
         .unwrap_or_default()
