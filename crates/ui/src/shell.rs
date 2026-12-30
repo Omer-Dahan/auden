@@ -256,6 +256,11 @@ impl Shell {
         if !in_launcher && page == Page::Journal && dialog == "detail" {
             journal.update(cx, |view, cx| view.show_first(cx));
         }
+        let demo = std::env::var("AUDEN_DEMO").is_ok_and(|v| v == "1");
+        if !in_launcher && demo && page == Page::Journal && dialog.starts_with("closed") {
+            let detail = dialog == "closed-detail";
+            journal.update(cx, |view, cx| view.show_closed(detail, cx));
+        }
         if !in_launcher && page == Page::Journal && matches!(dialog, "reverse" | "bulk") {
             journal.update(cx, |view, cx| view.script_action(dialog, window, cx));
         }

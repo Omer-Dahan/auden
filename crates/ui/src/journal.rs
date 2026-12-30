@@ -93,6 +93,8 @@ struct Loaded {
     names: HashMap<u32, String>,
     /// The book has no entry at all, whatever the filters say.
     empty: bool,
+    /// The locked months, `YYYY-MM`.
+    closed: BTreeSet<String>,
 }
 
 impl Loaded {
@@ -243,6 +245,7 @@ impl Journal {
             found: Vec::new(),
             names: HashMap::new(),
             empty: true,
+            closed: BTreeSet::new(),
         };
         let Some(book) = self.open()? else {
             return Ok(loaded);
@@ -251,6 +254,7 @@ impl Journal {
             loaded.names.insert(account.code, account.name.clone());
             loaded.accounts.push((account.code, account.name));
         }
+        loaded.closed = book.closed_months()?;
         // A range that ends before it starts matches nothing.
         let (from, to) = (wanted.filter.from, wanted.filter.to);
         if !matches!((from, to), (Some(from), Some(to)) if from > to) {
@@ -347,6 +351,22 @@ impl Journal {
         if let Some(id) = id {
             self.show(id, cx);
         }
+    }
+
+    /// `AUDEN_DIALOG=closed|closed-detail`: the current month locked, for screenshots. It writes
+    /// to the book, so `main` asks for it on sample data only.
+    pub fn show_closed(&mut self, detail: bool, cx: &mut Context<Self>) {
+        let today = chrono::Local::now().date_naive();
+        if let Ok(Some(book)) = self.open()
+            && let Err(error) = book.close_month(today)
+        {
+            self.refused = Some(error.to_string());
+        }
+        self.reload(cx);
+        if detail {
+            self.show_first(cx);
+        }
+        cx.notify();
     }
 
     /// `AUDEN_DIALOG=picker|picker-search`: the account picker open, for screenshots.
@@ -532,7 +552,13 @@ impl Journal {
                 (entry.status == EntryStatus::Draft)
                     .then(|| kit::status(t(status_label(entry.status)), Tone::Warn)),
             )
-            .children(source_mark(found.source.kind));
+            .children(source_mark(found.source.kind))
+            .children(
+                loaded
+                    .closed
+                    .contains(&entry.date.format("%Y-%m").to_string())
+                    .then(closed_mark),
+            );
         let view = kit::button(("journal-view", id as u64), t("צפייה"), Variant::Subtle)
             .on_click(cx.listener(move |this, _, _, cx| this.show(id, cx)));
         vec![
@@ -574,6 +600,11 @@ fn source_mark(kind: SourceKind) -> Option<Div> {
     let icon = kit::icon(Icon::Document, 14., th::subtle());
     let row = kit::row().items_center().gap(px(th::S_4));
     Some(row.child(icon).child(kit::small(t(from))))
+}
+
+/// The mark of an entry dated in a locked month.
+fn closed_mark() -> Div {
+    kit::row().child(kit::status(t("חודש סגור"), Tone::Neutral))
 }
 
 fn reference(entry: &JournalEntry) -> String {
@@ -620,7 +651,7 @@ fn detail(loaded: &Loaded, shown: &Shown, refused: Option<&str>, cx: &mut Contex
     ];
     // A lock of the source is already told by the source row.
     for lock in &shown.detail.locks {
-        if matches!(lock, EntryLock::BankMatched(_) | EntryLock::ClosedYear) {
+        if !matches!(lock, EntryLock::Source(_) | EntryLock::Reversed(_)) {
             header.push(value("נעילה", t(&lock.message())));
         }
     }

@@ -150,7 +150,7 @@ fn a_source_in_a_closed_year_is_reversed_in_an_open_date() {
 
     assert!(matches!(
         book.reverse(id, date(2026, 12), BY),
-        Err(StoreError::ClosedYear)
+        Err(StoreError::ClosedPeriod)
     ));
     assert_eq!(balances(&book), before);
     book.reverse(id, date(2027, 1), BY).unwrap();

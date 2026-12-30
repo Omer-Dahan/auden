@@ -21,6 +21,7 @@
 //! On import `table|folder` reads the demo's sample file or export folder;
 //! `mapping|validation|result` go on with the table of cards, `journal-validation|journal-result`
 //! with the sample journal.
+//! On journal, with `AUDEN_DEMO=1`, `closed|closed-detail` lock the current month.
 //! `AUDEN_DEMO_EMPTY=1` with `AUDEN_DEMO=1` leaves the sample book empty.
 //! `AUDEN_PAGE=kit` is the components gallery, for visual review only.
 

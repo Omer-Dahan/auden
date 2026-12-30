@@ -20,7 +20,9 @@ const INVALID_VALUE: &str = "ערך לא תקין";
 
 /// Commands a person runs, not an agent: they decide what enters the books, or reopen what was
 /// closed.
-const EXCLUDED: [&str; 5] = [
+const EXCLUDED: [&str; 7] = [
+    "period_close",
+    "period_reopen",
     "journal_release",
     "journal_reverse",
     "journal_correct",

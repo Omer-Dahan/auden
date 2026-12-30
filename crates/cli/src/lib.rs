@@ -20,6 +20,7 @@ mod import;
 mod item;
 mod journal;
 mod opening;
+mod period;
 mod project;
 mod purchase;
 mod receipt;
@@ -141,6 +142,13 @@ enum Command {
         override_usage = "auden --book <מספר עסק> opening <פקודה>"
     )]
     Opening(opening::OpeningCommand),
+    /// נעילת חודשים ופתיחתם מחדש
+    #[command(
+        subcommand,
+        help_template = HELP_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> period <פקודה>"
+    )]
+    Period(period::PeriodCommand),
     /// דוחות: כרטסת, מאזן בוחן, רווח והפסד, מאזן, יתרות ומע"מ
     #[command(
         subcommand,
@@ -336,6 +344,10 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
         },
         Command::Opening(command) => match cli.book.as_deref() {
             Some(number) => opening::run(command, &cli.db, number),
+            None => return report_usage(clap::Error::new(ErrorKind::MissingRequiredArgument)),
+        },
+        Command::Period(command) => match cli.book.as_deref() {
+            Some(number) => period::run(command, &cli.db, number),
             None => return report_usage(clap::Error::new(ErrorKind::MissingRequiredArgument)),
         },
         Command::Report(command) => match cli.book.as_deref() {

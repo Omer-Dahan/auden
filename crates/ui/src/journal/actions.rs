@@ -60,7 +60,10 @@ pub(super) fn offered(detail: &EntryDetail) -> &'static [Action] {
     if detail.source.name.is_some() {
         return &[];
     }
-    let closed = detail.locks.contains(&EntryLock::ClosedYear);
+    let closed = detail
+        .locks
+        .iter()
+        .any(|l| matches!(l, EntryLock::ClosedYear | EntryLock::ClosedMonth(_)));
     let matched = detail
         .locks
         .iter()
@@ -714,6 +717,8 @@ mod tests {
         open.locks = vec![EntryLock::BankMatched("2026-12-27".to_owned())];
         assert_eq!(offered(&open), [Reverse, Describe, Copy]);
         open.locks = vec![EntryLock::ClosedYear];
+        assert_eq!(offered(&open), [Reverse, Copy]);
+        open.locks = vec![EntryLock::ClosedMonth("2026-12".to_owned())];
         assert_eq!(offered(&open), [Reverse, Copy]);
 
         let by = Signature {

@@ -88,6 +88,8 @@ pub enum EntryLock {
     BankMatched(String),
     /// The date is in a closed tax year.
     ClosedYear,
+    /// The date is in a closed month, `YYYY-MM`.
+    ClosedMonth(String),
 }
 
 impl EntryLock {
@@ -103,7 +105,8 @@ impl From<EntryLock> for StoreError {
             EntryLock::Source(name) => EditError::GeneratedEntry(name).into(),
             EntryLock::Reversed(number) => EditError::ReversedInvoice(number).into(),
             EntryLock::BankMatched(date) => EditError::BankMatched(date).into(),
-            EntryLock::ClosedYear => Self::ClosedYear,
+            EntryLock::ClosedYear => Self::ClosedPeriod,
+            EntryLock::ClosedMonth(month) => Self::ClosedMonth(month),
         }
     }
 }
@@ -351,8 +354,17 @@ impl BookDb {
             [entry.date.to_string()],
             |row| row.get(0),
         )?;
-        if closed {
-            locks.push(EntryLock::ClosedYear);
+        let month: Option<String> = tx
+            .query_row(
+                "SELECT month FROM closed_month WHERE month = substr(?1, 1, 7)",
+                [entry.date.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match month {
+            Some(month) => locks.push(EntryLock::ClosedMonth(month)),
+            None if closed => locks.push(EntryLock::ClosedYear),
+            None => {}
         }
         let reversal = tx
             .query_row(

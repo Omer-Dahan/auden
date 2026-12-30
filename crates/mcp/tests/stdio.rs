@@ -109,6 +109,8 @@ fn lists_one_typed_tool_per_leaf_command() {
     let mut expected = Vec::new();
     leaves(&auden_cli::command(), "", &mut expected);
     let excluded = [
+        "period_close",
+        "period_reopen",
         "journal_release",
         "journal_reverse",
         "journal_correct",

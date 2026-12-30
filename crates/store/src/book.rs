@@ -1,9 +1,12 @@
 //! The books of a single business, kept in a database file of their own.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use auden_core::business::{BusinessNumber, BusinessType, VatStatus};
-use rusqlite::Connection;
+use auden_core::opening::OpeningError;
+use chrono::{Local, NaiveDate};
+use rusqlite::{Connection, params};
 
 use crate::identity::Actor;
 use crate::{
@@ -122,7 +125,24 @@ pub(crate) const MIGRATIONS: Migrations = &[
         46,
         include_str!("../migrations/book/0046_journal_reversal.sql"),
     ),
+    (47, include_str!("../migrations/book/0047_month_lock.sql")),
 ];
+
+/// A reopening of a closed month.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonthAuditRow {
+    /// Local time with offset, RFC 3339.
+    pub at: String,
+    pub user: String,
+    /// `YYYY-MM`.
+    pub month: String,
+    pub reason: String,
+}
+
+/// The key of the calendar month a day is in, `YYYY-MM`.
+fn month_key(day: NaiveDate) -> String {
+    day.format("%Y-%m").to_string()
+}
 
 /// An open, fully migrated book of one business.
 #[derive(Debug)]
@@ -150,6 +170,70 @@ impl BookDb {
 
     pub fn schema_version(&self) -> Result<u32, StoreError> {
         read_version(&self.conn)
+    }
+
+    /// Locks the calendar month of `day`: nothing dated inside it is written, changed or
+    /// removed until it is reopened.
+    pub fn close_month(&self, day: NaiveDate) -> Result<(), StoreError> {
+        let month = month_key(day);
+        let tx = self.write()?;
+        let closed = tx.execute(
+            "INSERT INTO closed_month (month) VALUES (?1) ON CONFLICT (month) DO NOTHING",
+            [&month],
+        )?;
+        if closed == 0 {
+            return Err(StoreError::MonthAlreadyClosed(month));
+        }
+        self.audit(&tx, "month-close", &month)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Opens a closed month for writing again and records who did it and why.
+    pub fn reopen_month(&self, day: NaiveDate, user: &str, reason: &str) -> Result<(), StoreError> {
+        let (user, reason) = (user.trim(), reason.trim());
+        if user.is_empty() {
+            return Err(OpeningError::EmptyUser.into());
+        }
+        if reason.is_empty() {
+            return Err(StoreError::EmptyMonthReason);
+        }
+        let month = month_key(day);
+        let tx = self.write()?;
+        if tx.execute("DELETE FROM closed_month WHERE month = ?1", [&month])? == 0 {
+            return Err(StoreError::MonthNotClosed(month));
+        }
+        tx.execute(
+            "INSERT INTO month_audit (at, user, month, reason, os_user, channel) \
+             VALUES (?1, ?2, ?3, ?4, \
+             (SELECT os_user FROM temp.acting), (SELECT channel FROM temp.acting))",
+            params![Local::now().to_rfc3339(), user, month, reason],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The closed months, as `YYYY-MM`.
+    pub fn closed_months(&self) -> Result<BTreeSet<String>, StoreError> {
+        let mut statement = self.conn.prepare("SELECT month FROM closed_month")?;
+        let rows = statement.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Oldest first.
+    pub fn month_audit_log(&self) -> Result<Vec<MonthAuditRow>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT at, user, month, reason FROM month_audit ORDER BY id")?;
+        let rows = statement.query_map([], |row| {
+            Ok(MonthAuditRow {
+                at: row.get(0)?,
+                user: row.get(1)?,
+                month: row.get(2)?,
+                reason: row.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 }
 

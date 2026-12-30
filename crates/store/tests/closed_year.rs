@@ -69,7 +69,7 @@ fn post(book: &BookDb, reference: &str, on: NaiveDate) -> Result<(), StoreError>
 }
 
 fn refused<T>(result: Result<T, StoreError>) -> bool {
-    matches!(result, Err(StoreError::ClosedYear))
+    matches!(result, Err(StoreError::ClosedPeriod))
 }
 
 #[test]
@@ -89,7 +89,7 @@ fn a_closed_year_refuses_writes_until_it_is_reopened() {
         "DELETE FROM journal_entry WHERE reference = '1'",
     ] {
         let error = StoreError::from(book.connection().execute(sql, []).unwrap_err());
-        assert!(matches!(error, StoreError::ClosedYear), "{sql}: {error}");
+        assert!(matches!(error, StoreError::ClosedPeriod), "{sql}: {error}");
     }
     assert!(refused(book.set_opening(2026, CASH, Side::Debit, 1)));
 

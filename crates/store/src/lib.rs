@@ -80,7 +80,7 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior};
 pub use backup::{Backup, create_backup, restore_backup};
 pub use bank::{BankAccountCard, ImportReport, RejectedLine, StatementRow};
 pub use bank_recon::{BankMatch, MatchAuditRow};
-pub use book::BookDb;
+pub use book::{BookDb, MonthAuditRow};
 pub use cash_register::{CashAuditRow, CashEdit};
 pub use cheque::{ChequeAuditRow, ChequeSelector, OpenInvoice, RecordedPayment, SupplierPayment};
 pub use credit_note::{CreditNote, CreditScope};
@@ -155,8 +155,19 @@ pub enum StoreError {
     Io(#[from] std::io::Error),
     #[error("שגיאת מסד נתונים: {0}")]
     Sqlite(rusqlite::Error),
-    #[error("{CLOSED_YEAR}")]
-    ClosedYear,
+    #[error(
+        "אי אפשר לרשום, לתקן, לבטל או למחוק בתאריך שבתקופה סגורה. \
+         פותחים מחדש עם period reopen (חודש) או opening reopen (שנת מס)"
+    )]
+    ClosedPeriod,
+    #[error("החודש {0} סגור. פותחים אותו מחדש עם period reopen")]
+    ClosedMonth(String),
+    #[error("החודש {0} כבר סגור")]
+    MonthAlreadyClosed(String),
+    #[error("החודש {0} אינו סגור")]
+    MonthNotClosed(String),
+    #[error("חובה לציין סיבה לפתיחת החודש")]
+    EmptyMonthReason,
     #[error("לא ניתן להפעיל מצב WAL, מצב היומן הנוכחי: {0}")]
     WalUnavailable(String),
     #[error("קובץ הנתונים נוצר בגרסה חדשה יותר (סכמה {found}, נתמכת עד {supported})")]
@@ -321,7 +332,8 @@ pub enum StoreError {
     ReservedReference(String),
 }
 
-/// The message raised by the triggers of `0039_closed_year_lock.sql`.
+/// The message raised by the triggers of `0039_closed_year_lock.sql`. They guard closed months
+/// too, so it is only matched, never shown.
 const CLOSED_YEAR: &str = "אי אפשר לרשום, לתקן, לבטל או למחוק בתאריך שבשנת מס סגורה. \
                            יש לפתוח את השנה מחדש עם opening reopen";
 
@@ -329,7 +341,7 @@ impl From<rusqlite::Error> for StoreError {
     fn from(error: rusqlite::Error) -> Self {
         match &error {
             rusqlite::Error::SqliteFailure(_, Some(message)) if message == CLOSED_YEAR => {
-                Self::ClosedYear
+                Self::ClosedPeriod
             }
             _ => Self::Sqlite(error),
         }
