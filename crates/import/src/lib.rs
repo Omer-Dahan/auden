@@ -2,6 +2,7 @@
 
 pub mod columns;
 mod encoding;
+pub mod heshbon;
 pub mod sa12;
 pub mod table;
 pub mod uniform;
