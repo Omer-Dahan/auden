@@ -405,8 +405,7 @@ fn title_strip() -> Div {
         .child(img(brand::mark()).size(px(16.)))
         .child(kit::small("Auden"));
     let caption = |id: &'static str, icon: kit::Icon, area: WindowControlArea| {
-        div()
-            .id(id)
+        kit::ring_border(div().id(id))
             .w(px(44.))
             .h_full()
             .flex()
@@ -414,7 +413,8 @@ fn title_strip() -> Div {
             .justify_center()
             .occlude()
             .window_control_area(area)
-            .hover(|s| s.bg(th::wash_strong()))
+            .hover(kit::hover_card)
+            .active(kit::press_box)
             .child(kit::icon(icon, 12., th::muted()))
     };
     let strip = kit::row()

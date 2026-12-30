@@ -115,9 +115,77 @@ thread_local! {
 // The looks of hover, press and selection are functions of the element, so a live control passes
 // them to `.hover` / `.active` and the gallery applies the very same ones with the state forced.
 
-/// A card-like row under the pointer.
-pub fn hover_row<S: Styled>(s: S) -> S {
+// Hover changes a shape, not only its fill: boxes gain an edge and lift, rows and menu items a
+// side marker, links an underline. Held down, a box sinks a pixel and the rest deepen one step.
+// Disabled controls get none of these. GPUI applies hover over the focus ring, so an edge set on
+// hover is the accent: a focused control under the pointer keeps an accent outline.
+
+/// A card, an icon button or an outlined control under the pointer.
+pub fn hover_card<S: Styled>(s: S) -> S {
     s.bg(th::surface_hover())
+        .border_color(th::signal())
+        .shadow(th::raise())
+}
+
+/// A box held down (cards, icon buttons, filled and outlined buttons).
+pub fn press_box<S: Styled>(s: S) -> S {
+    s.relative().top(px(1.)).shadow(th::pressed())
+}
+
+/// A bar along one edge, drawn inside the box, so nothing moves.
+fn bar<S: Styled>(s: S, x: f32, y: f32, color: Hsla) -> S {
+    s.shadow(vec![BoxShadow {
+        offset: point(px(x), px(y)),
+        ..halo(color, 0., true)
+    }])
+}
+
+/// The accent bar on the start side of a row or a menu item.
+fn marker<S: Styled>(s: S) -> S {
+    let x = if is_rtl() { -3. } else { 3. };
+    bar(s, x, 0., th::signal())
+}
+
+/// A link's underline. It is the box's, not the text's: GPUI misplaces a text underline under
+/// right-to-left runs.
+fn underline<S: Styled>(s: S, color: Hsla) -> S {
+    bar(s.bg(th::wash()), 0., -2., color)
+}
+
+/// A table or list row under the pointer.
+pub fn hover_row<S: Styled>(s: S) -> S {
+    marker(s.bg(th::surface_hover()))
+}
+
+pub fn press_row<S: Styled>(s: S) -> S {
+    marker(s.bg(th::step(th::surface_hover(), 0.05)))
+}
+
+/// A menu item or an offered name under the pointer.
+pub fn hover_item<S: Styled>(s: S) -> S {
+    marker(s.bg(th::menu_hover()))
+}
+
+pub fn press_item<S: Styled>(s: S) -> S {
+    marker(s.bg(th::step(th::menu_hover(), 0.05)))
+}
+
+/// A tab under the pointer. The element needs a border.
+pub fn hover_tab<S: Styled>(s: S) -> S {
+    s.bg(th::wash()).border_color(th::line_strong())
+}
+
+pub fn press_tab<S: Styled>(s: S) -> S {
+    s.bg(th::wash_strong())
+}
+
+/// A text link (a button without a frame) under the pointer.
+pub fn hover_link<S: Styled>(s: S) -> S {
+    underline(s, th::signal())
+}
+
+pub fn press_link<S: Styled>(s: S) -> S {
+    s.bg(th::wash_strong())
 }
 
 /// The picked row of a table.
@@ -125,14 +193,24 @@ pub fn selected_row<S: Styled>(s: S) -> S {
     s.bg(th::wash_strong())
 }
 
-/// A tab under the pointer.
-pub fn hover_tab<S: Styled>(s: S) -> S {
-    s.bg(th::wash())
+/// The box of a button that is only an icon, without any state: what a disabled one stays as.
+pub fn icon_box(id: impl Into<ElementId>, i: Icon, size: f32, color: Hsla) -> Stateful<Div> {
+    tabbable(ring_border(div().id(id)))
+        .size(px(32.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(px(th::R_CTL))
+        .child(icon(i, size, color))
 }
 
-/// A menu item or the "…" button under the pointer.
-pub fn hover_item<S: Styled>(s: S) -> S {
-    s.bg(th::wash_strong())
+/// A live icon button.
+pub fn icon_button(id: impl Into<ElementId>, i: Icon, size: f32, color: Hsla) -> Stateful<Div> {
+    icon_box(id, i, size, color)
+        .cursor_pointer()
+        .hover(hover_card)
+        .active(press_box)
 }
 
 // ---------------------------------------------------------------- icons
@@ -565,7 +643,8 @@ impl Setting {
             .child(icon(Icon::Chevron, 16., th::muted()));
         tabbable(self.card(value).id(id))
             .cursor_pointer()
-            .hover(hover_row)
+            .hover(hover_card)
+            .active(press_box)
             .on_click(move |_, _, cx| open(cx))
     }
 }
@@ -646,19 +725,17 @@ pub fn button(id: impl Into<ElementId>, label: SharedString, variant: Variant) -
 fn button_hover<S: Styled>(variant: Variant, s: S) -> S {
     match variant {
         Variant::Primary => s.bg(th::signal_hover()).shadow(th::glow(true)),
-        Variant::Danger => s.bg(th::step(th::danger(), 0.05)),
-        Variant::Standard | Variant::DangerQuiet => {
-            s.bg(th::surface_hover()).border_color(th::signal())
-        }
-        Variant::Subtle | Variant::SubtleDanger => s.bg(th::wash()),
+        Variant::Danger => s.bg(th::step(th::danger(), 0.05)).shadow(th::raise()),
+        Variant::Standard | Variant::DangerQuiet => hover_card(s),
+        Variant::Subtle => hover_link(s),
+        Variant::SubtleDanger => underline(s, th::danger()),
     }
 }
 
 fn button_press<S: Styled>(variant: Variant, s: S) -> S {
     match variant {
-        Variant::Subtle | Variant::SubtleDanger => s.bg(th::wash_strong()),
-        // Held down, a boxed button sinks by a pixel.
-        _ => s.relative().top(px(1.)).shadow(th::pressed()),
+        Variant::Subtle | Variant::SubtleDanger => press_link(s),
+        _ => press_box(s),
     }
 }
 
@@ -730,6 +807,8 @@ pub fn toggle(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
         .mx(px(-4.))
         .rounded(px(th::R_CTL))
         .cursor_pointer()
+        .hover(hover_card)
+        .active(press_box)
         .child(para(if on { t("פועל") } else { t("כבוי") }).text_color(th::ink()))
         .child(track)
 }
@@ -768,6 +847,7 @@ pub fn tab(id: impl Into<ElementId>, label: SharedString, active: bool) -> State
         .text_color(if active { th::ink() } else { th::muted() })
         .when(active, |d| d.font_weight(FontWeight::BOLD))
         .hover(hover_tab)
+        .active(press_tab)
         .child(div().pt(px(5.)).child(label))
         .child(
             div()
@@ -976,8 +1056,14 @@ pub fn menu_rows(
             .rounded(px(th::R_CTL))
             .cursor_pointer()
             .when(i == hot, hover_item)
-            .when(i == hot && keyed, ring)
-            .hover(hover_item)
+            // The keyboard's ring stays when the pointer rests on the same item.
+            .map(|d| {
+                if i == hot && keyed {
+                    ring(d)
+                } else {
+                    d.hover(hover_item).active(press_item)
+                }
+            })
             .on_click(move |_, w, cx| pick(i, w, cx))
             .when(any_checked, |d| {
                 d.child(div().size(px(16.)).flex_none().when(item.checked, |d| {
@@ -1038,15 +1124,7 @@ pub fn more(
     items: Vec<MenuItem>,
     on_pick: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> Div {
-    let trigger = tabbable(ring_border(div().id(id.clone())))
-        .size(px(32.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(th::R_CTL))
-        .cursor_pointer()
-        .hover(hover_item)
-        .child(icon(Icon::More, 18., th::ink()));
+    let trigger = icon_button(id.clone(), Icon::More, 18., th::ink());
     menu(id, trigger, items, on_pick)
 }
 
@@ -1193,7 +1271,7 @@ pub fn empty(text: SharedString) -> Div {
 // ---------------------------------------------------------------- table
 
 /// Table in its own card. `widths[i]` = flex weight of column i. Columns mirror in RTL; an empty
-/// last header is the actions column and hugs the end side. The row under the pointer is tinted.
+/// last header is the actions column and hugs the end side. The row under the pointer is marked.
 pub fn table(headers: Vec<SharedString>, widths: &[f32], rows: Vec<Vec<AnyElement>>) -> Div {
     table_in(headers, widths, rows, &[])
 }
@@ -1202,6 +1280,7 @@ pub fn table(headers: Vec<SharedString>, widths: &[f32], rows: Vec<Vec<AnyElemen
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum RowState {
     Hover,
+    Pressed,
     Selected,
 }
 
@@ -1247,15 +1326,19 @@ pub fn table_in(
                 .enumerate()
                 .map(|(i, h)| cell(i).child(small(h))),
         );
+    let last = rows.len().saturating_sub(1);
     let body = rows.into_iter().enumerate().map(|(n, cells)| {
         line()
             .min_h(px(th::ROW_H))
             .py(px(6.))
             .items_center()
             .when(n > 0, |d| d.border_t_1().border_color(th::line()))
+            // The marker follows the card's corners.
+            .when(n == last, |d| d.rounded_b(px(th::R_POP)))
             .hover(hover_row)
             .map(|d| match forced.iter().find(|(row, _)| *row == n) {
                 Some((_, RowState::Hover)) => hover_row(d),
+                Some((_, RowState::Pressed)) => press_row(d),
                 Some((_, RowState::Selected)) => selected_row(d),
                 None => d,
             })

@@ -562,7 +562,8 @@ pub(crate) fn offer(id: impl Into<gpui::ElementId>, label: SharedString) -> Stat
         .items_center()
         .rounded(px(th::R_CTL))
         .cursor_pointer()
-        .hover(|s| s.bg(th::surface_hover()))
+        .hover(kit::hover_item)
+        .active(kit::press_item)
         .child(label)
 }
 

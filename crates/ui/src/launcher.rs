@@ -224,7 +224,8 @@ fn card(
         .border_color(th::line())
         .shadow(th::lift())
         .cursor_pointer()
-        .hover(|s| s.bg(th::surface_hover()).border_color(th::signal()))
+        .hover(kit::hover_card)
+        .active(kit::press_box)
         .on_click(cx.listener(move |_, _, _, cx| cx.emit(Event::Selected(number.clone()))))
         .child(
             kit::col()

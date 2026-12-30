@@ -102,20 +102,13 @@ fn arrow(
     } else {
         th::subtle()
     };
-    let button = kit::tabbable(kit::ring_border(div().id(id)))
-        .size(px(28.))
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .rounded(px(th::R_CTL))
-        .child(kit::icon(icon, 16., color));
     match to {
-        Some(layout) => button
-            .cursor_pointer()
-            .hover(|s| s.bg(th::wash_strong()))
+        Some(layout) => kit::icon_button(id, icon, 16., color)
+            .size(px(28.))
             .on_click(cx.listener(move |this, _, _, cx| this.set_home(layout.clone(), cx))),
-        None => button.tab_stop(false),
+        None => kit::icon_box(id, icon, 16., color)
+            .size(px(28.))
+            .tab_stop(false),
     }
 }
 

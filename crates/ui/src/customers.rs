@@ -442,13 +442,14 @@ impl Customers {
                     // Only the card's own corners, so the separators stay straight.
                     .when(n == 0, |d| d.rounded_t(px(th::R_POP)))
                     .when(n == last, |d| d.rounded_b(px(th::R_POP)))
-                    .hover(|s| s.bg(th::surface_hover()))
+                    .hover(kit::hover_row)
                     .child(
                         kit::tabbable(kit::ring_border(div().id(("card", id as u64))))
                             .flex_1()
                             .min_w(px(0.))
                             .rounded(px(th::R_CTL))
                             .cursor_pointer()
+                            .active(kit::press_row)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.shown = Some(id);
                                 this.refused = None;

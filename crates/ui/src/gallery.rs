@@ -2,7 +2,7 @@
 //! leads here. States are forced through the helpers the live controls use, so what is drawn here
 //! is what the app draws; the words are made-up samples.
 
-use gpui::{AnyElement, Context, Div, Entity, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, Entity, SharedString, Stateful, Window, div, prelude::*, px};
 
 use crate::field::{Field, Held};
 use crate::kit::{self, Icon, RowState, State, Tone, Variant, t};
@@ -138,6 +138,71 @@ impl Gallery {
         )
     }
 
+    /// Every other interactive shape at rest, under the pointer and held down.
+    fn shapes(&self) -> Div {
+        type Look = fn(Stateful<Div>) -> Stateful<Div>;
+        let cell = || div().w(px(220.)).flex().justify_center();
+        let name = |text: &str| div().w(px(120.)).child(kit::small(t(text)));
+        let line = || kit::row().items_center().gap(px(th::S_12));
+        let sample = |id: (&'static str, usize)| {
+            kit::ring_border(kit::row().id(id))
+                .w(px(200.))
+                .px(px(th::S_12))
+                .py(px(th::S_8))
+                .rounded(px(th::R_CTL))
+                .child(kit::para(t("עריכה")).text_color(th::ink()))
+        };
+        let shape = |label: &str, looks: [Look; 2], make: &dyn Fn(usize) -> Stateful<Div>| {
+            let [hover, press] = looks;
+            line()
+                .child(name(label))
+                .child(cell().child(make(0)))
+                .child(cell().child(hover(make(1))))
+                // The pointer is still over a shape that is held down.
+                .child(cell().child(press(hover(make(2)))))
+        };
+        let head = line()
+            .child(name(""))
+            .children(["רגיל", "ריחוף", "לחוץ"].map(|s| cell().child(kit::small(t(s)))));
+        kit::card()
+            .child(head)
+            .child(shape(
+                "כרטיס",
+                [kit::hover_card, kit::press_box],
+                &|n| {
+                    kit::setting(t("מע\"מ"))
+                        .link(("kit-s-card", n), None, |_| {})
+                        .w(px(200.))
+                },
+            ))
+            .child(shape(
+                "כפתור סמל",
+                [kit::hover_card, kit::press_box],
+                &|n| kit::icon_button(("kit-s-icon", n), Icon::More, 18., th::ink()),
+            ))
+            .child(shape("מתג", [kit::hover_card, kit::press_box], &|n| {
+                kit::toggle(("kit-s-toggle", n), true)
+            }))
+            .child(shape(
+                "קישור",
+                [kit::hover_link, kit::press_link],
+                &|n| kit::button(("kit-s-link", n), t("לכל המסמכים"), Variant::Subtle),
+            ))
+            .child(shape(
+                "פריט בתפריט",
+                [kit::hover_item, kit::press_item],
+                &|n| sample(("kit-s-item", n)),
+            ))
+            .child(shape("שורה", [kit::hover_row, kit::press_row], &|n| {
+                sample(("kit-s-row", n))
+            }))
+            .child(shape(
+                "לשונית",
+                [kit::hover_tab, kit::press_tab],
+                &|n| kit::tab(("kit-s-tab", n), t("לפי חודש"), false),
+            ))
+    }
+
     fn tables(&self) -> Div {
         let headers = || ["לקוח", "מצב", "סכום"].map(t).to_vec();
         let row = |name: &str, state: &str, tone: Tone, sum: &str| -> Vec<AnyElement> {
@@ -151,8 +216,13 @@ impl Gallery {
             row("שורה רגילה", "שולם", Tone::Ok, "1,180.00"),
             row("שורה בריחוף", "פתוח", Tone::Accent, "24,500.50"),
             row("שורה נבחרת", "באיחור", Tone::Bad, "312.40"),
+            row("שורה לחוצה", "שולם", Tone::Ok, "96.00"),
         ];
-        let forced = [(1, RowState::Hover), (2, RowState::Selected)];
+        let forced = [
+            (1, RowState::Hover),
+            (2, RowState::Selected),
+            (3, RowState::Pressed),
+        ];
         kit::groups()
             .gap(px(th::S_12))
             .child(kit::table_in(headers(), &[3., 2., 1.], rows, &forced))
@@ -217,7 +287,7 @@ impl Gallery {
                 kit::setting(t("שיעור מע\"מ")).end(number),
             ]))
             .child(link("kit-link", "שורת קישור"))
-            .child(kit::hover_row(link("kit-link-hover", "שורת קישור בריחוף")))
+            .child(kit::hover_card(link("kit-link-hover", "שורת קישור בריחוף")))
             .child(kit::ring(link("kit-link-focus", "שורת קישור במיקוד")))
             .child(kit::note(t("הערה אחת מתחת לקבוצה")))
     }
@@ -296,6 +366,7 @@ impl Render for Gallery {
             .child(section("כפתורים", self.buttons()))
             .child(section("שדות טקסט", self.fields()))
             .child(section("רשימה נפתחת", self.dropdowns()))
+            .child(section("ריחוף ולחיצה", self.shapes()))
             .child(section("טבלה", self.tables()))
             .child(section("לשוניות", self.tabs()))
             .child(section("הודעות ותגים", self.states()))

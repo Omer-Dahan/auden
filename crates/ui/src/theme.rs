@@ -193,6 +193,13 @@ pub fn lift() -> Vec<BoxShadow> {
         drop_shadow(shade(0.06, 0.25), 4., 14.),
     ]
 }
+/// The deeper lift of a box under the pointer.
+pub fn raise() -> Vec<BoxShadow> {
+    vec![
+        drop_shadow(shade(0.12, 0.40), 2., 4.),
+        drop_shadow(shade(0.12, 0.40), 7., 18.),
+    ]
+}
 /// A floating drop-down.
 pub fn float() -> Vec<BoxShadow> {
     vec![drop_shadow(shade(0.18, 0.55), 12., 32.)]

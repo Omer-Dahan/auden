@@ -379,8 +379,13 @@ impl Menubar {
             .when(active, |d| {
                 d.bg(th::surface()).shadow(th::lift()).child(underline)
             })
-            .when(!active, |d| d.hover(|s| s.bg(th::wash())))
-            .active(|s| s.bg(th::wash_strong()))
+            .map(|d| {
+                if active {
+                    d.hover(kit::hover_card).active(kit::press_box)
+                } else {
+                    d.hover(kit::hover_tab).active(kit::press_tab)
+                }
+            })
             .on_click(
                 cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                     window.focus(&this.handles[c], cx);
@@ -443,9 +448,14 @@ impl Menubar {
             let row = match target(name, command) {
                 Some(to) => base
                     .cursor_pointer()
-                    .when(hot == Some(i), |d| d.bg(th::menu_hover()))
-                    .when(hot == Some(i) && self.keyed, kit::ring)
-                    .hover(|s| s.bg(th::menu_hover()))
+                    .when(hot == Some(i), kit::hover_item)
+                    .map(|d| {
+                        if hot == Some(i) && self.keyed {
+                            kit::ring(d)
+                        } else {
+                            d.hover(kit::hover_item).active(kit::press_item)
+                        }
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| this.pick(to, cx)))
                     .child(label),
                 None => base
@@ -503,8 +513,8 @@ impl Menubar {
             .cursor_pointer()
             .text_size(px(th::FS_16))
             .font_weight(FontWeight::BOLD)
-            .hover(|s| s.bg(th::wash()))
-            .active(|s| s.bg(th::wash_strong()))
+            .hover(kit::hover_link)
+            .active(kit::press_link)
             .on_click(cx.listener(|this, _, _, cx| this.pick(Target::Home, cx)))
             .child(div().max_w(px(180.)).truncate().child(t(business)));
         let divider = div()
