@@ -35,6 +35,7 @@ mod dashboard;
 mod demo;
 mod doc_new;
 mod documents;
+mod donation_settings;
 mod expenses;
 mod field;
 mod gallery;

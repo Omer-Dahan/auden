@@ -1,7 +1,7 @@
 //! Receipts (קבלות): the list with what is still open for payment, a new receipt with its payment
 //! lines, and closing a receipt against the customer's open documents.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use auden_core::aging::OpenEntry;
@@ -10,7 +10,10 @@ use auden_core::document::DocumentError;
 use auden_core::money::parse_agorot;
 use auden_core::print::Mark;
 use auden_core::receipt::{Cheque, Payment, PaymentMethod, ReceiptContent, ReceiptError};
-use auden_store::{Allocation, BookDb, BusinessDb, OpenDocument, PrintSource, Receipt, StoreError};
+use auden_store::{
+    Allocation, BookDb, BusinessDb, CodeList, DonationContent, DonorIdentity, Institution,
+    InstitutionKind, OpenDocument, PrintSource, Receipt, RegisterCode, StoreError,
+};
 use chrono::NaiveDate;
 use gpui::{AnyElement, Context, Div, Entity, Stateful, div, prelude::*, px};
 
@@ -25,6 +28,15 @@ const METHODS: [&str; 4] = ["מזומן", "צ'ק", "העברה בנקאית", "�
 const CHEQUE: usize = 1;
 /// How many customers are offered under the search box.
 const OFFERED: usize = 5;
+/// How a donor may be identified; the first leaves it to the customer's card.
+const IDENTITIES: [(&str, Option<DonorIdentity>); 6] = [
+    ("לפי כרטיס הלקוח", None),
+    ("יחיד", Some(DonorIdentity::Person)),
+    ("תאגיד", Some(DonorIdentity::Company)),
+    ("תושב חוץ", Some(DonorIdentity::Foreign)),
+    ("ללא מספר מזהה", Some(DonorIdentity::NoId)),
+    ("עילום שם", Some(DonorIdentity::Anonymous)),
+];
 
 /// One payment line as typed.
 #[derive(Clone, Default)]
@@ -146,6 +158,13 @@ struct Loaded {
     names: HashMap<i64, String>,
     /// Withholding rate of every card.
     rates: HashMap<i64, WithholdingRate>,
+    /// Receipt types a donation can be issued with.
+    donation_types: Vec<RegisterCode>,
+    institution: Institution,
+    /// Numbers of the receipts that are donations.
+    donations: HashSet<u32>,
+    /// Numbers of the donation receipts that have no report number yet.
+    waiting: HashSet<u32>,
 }
 
 impl Loaded {
@@ -165,7 +184,25 @@ fn read(book: &BookDb) -> Result<Loaded, StoreError> {
     let mut receipts = book.list_receipts(from, to)?;
     receipts.sort_by_key(|r| std::cmp::Reverse((r.content.date, r.number)));
     let cards = book.list_customers()?;
+    let mut donations = HashSet::new();
+    for receipt in &receipts {
+        if book.donation_record(receipt.number)?.is_some() {
+            donations.insert(receipt.number);
+        }
+    }
     Ok(Loaded {
+        donation_types: book
+            .register_codes(CodeList::ReceiptType)?
+            .into_iter()
+            .filter(|c| c.section46 || c.donation)
+            .collect(),
+        institution: book.institution()?,
+        donations,
+        waiting: book
+            .awaiting_report()?
+            .iter()
+            .map(|p| p.receipt_number)
+            .collect(),
         receipts,
         open: book.open_entries(None, None)?,
         names: cards
@@ -209,9 +246,19 @@ impl PayFields {
     }
 }
 
+/// What a donation receipt asks for on top of the money.
+struct DonationForm {
+    /// The code of the receipt type.
+    kind: u32,
+    /// An index into `IDENTITIES`.
+    identity: usize,
+    purpose: Entity<Field>,
+}
+
 /// A receipt being written, or a stored one that still has money to close documents with.
 struct Form {
     existing: Option<Receipt>,
+    donation: Option<DonationForm>,
     date: Entity<Field>,
     search: Entity<Field>,
     customer: Option<i64>,
@@ -231,6 +278,12 @@ impl Form {
     fn available(&self, cx: &gpui::App) -> i64 {
         match &self.existing {
             Some(receipt) => receipt.unallocated,
+            // No withholding and no documents to close.
+            None if self.donation.is_some() => self
+                .payments
+                .iter()
+                .filter_map(|p| p.text(cx).parse().ok())
+                .fold(0_i64, |sum, p| sum.saturating_add(p.amount)),
             None => {
                 let net = self
                     .payments
@@ -251,6 +304,7 @@ impl Form {
         let (documents, typed): (Vec<_>, Vec<_>) = self
             .open
             .iter()
+            .filter(|_| self.donation.is_none())
             .map(|(d, field)| (d.clone(), field.read(cx).text().to_owned()))
             .unzip();
         Closing::check(&documents, &typed, self.available(cx))
@@ -342,6 +396,7 @@ impl Receipts {
         let new = existing.is_none();
         self.form = Some(Form {
             existing,
+            donation: None,
             date,
             search: new_field(false, cx),
             customer: None,
@@ -406,6 +461,25 @@ impl Receipts {
         cx.notify();
     }
 
+    /// Turns the new receipt into a donation receipt, or back.
+    fn set_donation(&mut self, on: bool, cx: &mut Context<Self>) {
+        let types = self.loaded.as_ref().map(|l| &l.donation_types[..]);
+        let first = types.ok().and_then(|types| {
+            let approved = types.iter().find(|c| c.section46);
+            approved.or(types.first()).map(|c| c.code)
+        });
+        let donation = first.filter(|_| on).map(|kind| DonationForm {
+            kind,
+            identity: 0,
+            purpose: new_field(false, cx),
+        });
+        if let Some(form) = &mut self.form {
+            form.donation = donation;
+            form.failed = None;
+        }
+        cx.notify();
+    }
+
     /// Types into a document's amount all of it that the receipt still covers.
     fn fill_balance(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(form) = &self.form else { return };
@@ -438,6 +512,30 @@ impl Receipts {
         let closing = form.closing(cx);
         cx.notify();
         if !closing.is_valid() {
+            return;
+        }
+        if let Some(donation) = &form.donation {
+            let Some(receipt) = form.content(cx) else {
+                return;
+            };
+            let content = DonationContent {
+                receipt,
+                receipt_type: donation.kind,
+                identity: IDENTITIES[donation.identity].1,
+                purpose: donation.purpose.read(cx).text().to_owned(),
+            };
+            match open_book(&self.db, book).and_then(|b| b.add_donation(&content)) {
+                Ok(receipts) => {
+                    let numbers: Vec<String> =
+                        receipts.iter().map(|r| ltr(r.number.to_string())).collect();
+                    self.visit(cx);
+                    self.saved = Some(match &numbers[..] {
+                        [number] => format!("קבלה {number} נשמרה"),
+                        _ => format!("נשמרו קבלות {}", numbers.join(", ")),
+                    });
+                }
+                Err(e) => form.failed = Some(e.to_string()),
+            }
             return;
         }
         let stored = match &form.existing {
@@ -498,6 +596,51 @@ impl Receipts {
             .find(|(d, _)| d.kind == auden_core::document::DocumentKind::TaxInvoice);
         if let Some((_, field)) = invoice {
             field.update(cx, |f, cx| f.set("6000", cx));
+        }
+    }
+
+    /// `AUDEN_DIALOG=donation|donation-saved|donation-expired`, on the demo book only: a public
+    /// institution and a donation from the card that has an ID number.
+    pub fn fill_donation_sample(&mut self, step: &str, cx: &mut Context<Self>) {
+        let today = chrono::Local::now().date_naive();
+        let until = match step {
+            "donation-expired" => today - chrono::Days::new(10),
+            _ => today + chrono::Days::new(200),
+        };
+        let Some(book) = &self.book else { return };
+        let prepared = open_book(&self.db, book).and_then(|book| {
+            let income = book
+                .list_accounts()?
+                .into_iter()
+                .find(|a| a.kind == auden_core::account::AccountType::Income);
+            book.save_institution(&Institution {
+                kind: Some(InstitutionKind::Association),
+                tax_file: "935000017".to_owned(),
+                section46_from: None,
+                section46_until: Some(until),
+                donation_income_account: income.map(|a| a.code),
+            })?;
+            crate::donation_settings::ensure_receipt_types(&book)?;
+            let donor = book
+                .list_customers()?
+                .into_iter()
+                .find(|c| c.customer.tax_id.is_some() && c.customer.kind != CardKind::Supplier);
+            Ok(donor.map(|c| c.id))
+        });
+        let Ok(donor) = prepared else { return };
+        self.reload();
+        self.start_new(cx);
+        self.choose(donor, cx);
+        self.set_donation(true, cx);
+        let Some(form) = &mut self.form else { return };
+        if let Some(line) = form.payments.first() {
+            line.amount.update(cx, |f, cx| f.set("360", cx));
+        }
+        if let Some(donation) = &form.donation {
+            donation.purpose.update(cx, |f, cx| f.set("קרן המלגות", cx));
+        }
+        if step != "donation" {
+            self.save(cx);
         }
     }
 
@@ -573,7 +716,7 @@ impl Receipts {
             headers.push("".into());
             kit::table(
                 headers,
-                &[0.6, 1.1, 1.6, 1.1, 1.1, 1.1, 1.8],
+                &[1.4, 1.1, 1.5, 1., 1., 1., 1.6],
                 &[1, 3, 4, 5],
                 rows,
             )
@@ -613,14 +756,18 @@ impl Receipts {
     fn row(&self, receipt: &Receipt, customer: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let number = receipt.number;
         let cancelled = receipt.cancelled_on.is_some();
-        let allocated = if cancelled {
+        let loaded = self.loaded.as_ref().ok();
+        let donation = loaded.is_some_and(|l| l.donations.contains(&number));
+        let waiting = loaded.is_some_and(|l| l.waiting.contains(&number));
+        let allocated = if cancelled || donation {
             0
         } else {
             receipt.total - receipt.unallocated
         };
         let title = kit::col()
             .child(ltr(number.to_string()))
-            .children(cancelled.then(|| kit::status(t("מבוטלת"), Tone::Neutral)));
+            .children(cancelled.then(|| kit::status(t("מבוטלת"), Tone::Neutral)))
+            .children(waiting.then(|| kit::status(t("ממתינה לדיווח"), Tone::Warn)));
         // One visible action, the harmless one; the rest are behind "…".
         let actions = self.book.clone().map(|book| {
             let source = PrintSource::Receipt(number);
@@ -681,10 +828,11 @@ impl Receipts {
             None => {
                 groups = groups
                     .child(self.header(form, loaded, cx))
+                    .children(self.donation_card(form, loaded, cx))
                     .child(self.payments_card(form, cx));
             }
         }
-        if form.customer.is_some() {
+        if form.customer.is_some() && form.donation.is_none() {
             groups = groups.child(self.closing_card(form, &closing, cx));
         }
         let available = form.available(cx);
@@ -698,13 +846,15 @@ impl Receipts {
             .over
             .as_deref()
             .map(|e| kit::banner(Tone::Bad, t(e), None));
-        groups
-            .child(kit::stack(vec![
-                kit::setting(t(total_label)).end(kit::strong(ltr(ils(available)))),
-                value("סוגר מסמכים", closing.sum),
-                value("נשאר ללא הקצאה", available.saturating_sub(closing.sum)),
-            ]))
-            .children(over)
+        let mut totals = vec![kit::setting(t(total_label)).end(kit::strong(ltr(ils(available))))];
+        if form.donation.is_none() {
+            totals.push(value("סוגר מסמכים", closing.sum));
+            totals.push(value(
+                "נשאר ללא הקצאה",
+                available.saturating_sub(closing.sum),
+            ));
+        }
+        groups.child(kit::stack(totals)).children(over)
     }
 
     fn header(&self, form: &Form, loaded: &Loaded, cx: &mut Context<Self>) -> Div {
@@ -761,6 +911,79 @@ impl Receipts {
             );
         }
         kit::stack(rows)
+    }
+
+    /// The donation switch and, when it is on, what the donation receipt states. A book with
+    /// no donation receipt type has no such card.
+    fn donation_card(&self, form: &Form, loaded: &Loaded, cx: &mut Context<Self>) -> Option<Div> {
+        if loaded.donation_types.is_empty() {
+            return None;
+        }
+        let on = form.donation.is_some();
+        let switch = kit::toggle("receipt-donation", on)
+            .on_click(cx.listener(move |this, _, _, cx| this.set_donation(!on, cx)));
+        let mut rows = vec![
+            kit::setting(t("קבלת תרומה"))
+                .sub(t("בסדרת מספור נפרדת, בלי סגירת מסמכים"))
+                .end(switch),
+        ];
+        if let Some(donation) = &form.donation {
+            let types = &loaded.donation_types;
+            let selected = types.iter().position(|c| c.code == donation.kind);
+            let codes: Vec<u32> = types.iter().map(|c| c.code).collect();
+            let view = cx.entity();
+            let kind = kit::combo(
+                "receipt-donation-type",
+                kit::choices(types.iter().map(|c| t(&c.name))),
+                selected.unwrap_or(0),
+                move |i, _, cx| {
+                    view.update(cx, |this, cx| {
+                        if let Some(form) = &mut this.form
+                            && let Some(donation) = &mut form.donation
+                        {
+                            donation.kind = codes[i];
+                            form.failed = None;
+                        }
+                        cx.notify();
+                    })
+                },
+            );
+            // Where the approval stands on the receipt's date, for a section 46 type.
+            let status = selected
+                .filter(|&i| types[i].section46)
+                .and_then(|_| parse_day(form.date.read(cx).text()).ok()?)
+                .map(|date| loaded.institution.approval_on(date));
+            let words = status.map(|s| t(&s.describe()));
+            let refused = status.filter(|s| !s.is_valid()).and(words.clone());
+            rows.push(
+                kit::setting(t("סוג התרומה"))
+                    .sub(words)
+                    .err(refused)
+                    .end(kind),
+            );
+            let view = cx.entity();
+            let identity = kit::combo(
+                "receipt-donor-identity",
+                kit::choices(IDENTITIES.map(|(label, _)| t(label))),
+                donation.identity,
+                move |i, _, cx| {
+                    view.update(cx, |this, cx| {
+                        if let Some(donation) = this.form.as_mut().and_then(|f| f.donation.as_mut())
+                        {
+                            donation.identity = i;
+                        }
+                        cx.notify();
+                    })
+                },
+            );
+            rows.push(kit::setting(t("זיהוי התורם")).end(identity));
+            rows.push(
+                kit::setting(t("מטרת התרומה"))
+                    .sub(t("לא חובה"))
+                    .end(div().w(px(260.)).child(donation.purpose.clone())),
+            );
+        }
+        Some(kit::stack(rows))
     }
 
     fn payments_card(&self, form: &Form, cx: &mut Context<Self>) -> Div {

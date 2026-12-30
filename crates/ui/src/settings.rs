@@ -3,12 +3,15 @@
 
 use std::path::{Path, PathBuf};
 
+use auden_core::account::AccountType;
 use auden_core::document::{DocumentContent, DocumentError};
-use auden_store::{BookDb, BookSettings, BusinessDb, HomeLayout, StoreError};
+use auden_store::{BookDb, BusinessDb, HomeLayout, InstitutionKind, StoreError};
 use gpui::{AnyElement, Context, Div, Entity, KeyDownEvent, SharedString, div, prelude::*, px};
 
 use crate::dashboard;
-use crate::field::Field;
+use crate::documents::day;
+use crate::donation_settings;
+use crate::field::{AccountPicker, Field, Picked};
 use crate::home_settings;
 use crate::kit::{self, Tone, Variant, t};
 
@@ -39,6 +42,7 @@ struct Draft {
     phone: String,
     email: String,
     home: HomeLayout,
+    donation: donation_settings::Draft,
 }
 
 /// Basis points as a percentage, without trailing zeros.
@@ -112,6 +116,7 @@ fn read(db: &Path, number: &str) -> Result<(Draft, bool), StoreError> {
         phone: profile.header.phone,
         email: profile.header.email,
         home: book.home_layout()?,
+        donation: donation_settings::Draft::new(&book.institution()?),
     };
     Ok((draft, book.vat_rate()? != stored))
 }
@@ -119,17 +124,22 @@ fn read(db: &Path, number: &str) -> Result<(Draft, bool), StoreError> {
 /// Writes the page's values over the book's, leaving what the page does not show.
 fn write(db: &Path, number: &str, draft: &Draft, vat_rate: u32) -> Result<(), StoreError> {
     let book = open(db, number)?;
-    let settings = BookSettings {
-        vat_rate,
-        ..book.settings()?
-    };
-    let mut profile = book.profile()?;
+    let mut setup = book.setup()?;
+    setup.settings.vat_rate = vat_rate;
+    // A refused date never reaches here: `check` runs first.
+    if let Ok(institution) = draft.donation.check() {
+        setup.institution = institution;
+    }
+    let profile = &mut setup.profile;
     profile.fiscal_start_month = draft.month;
     profile.header.name = draft.name.clone();
     profile.header.address = draft.address.clone();
     profile.header.phone = draft.phone.clone();
     profile.header.email = draft.email.clone();
-    book.save_settings_and_profile(&settings, &profile)?;
+    book.save_setup(&setup)?;
+    if setup.institution.kind.is_some() {
+        donation_settings::ensure_receipt_types(&book)?;
+    }
     book.save_home_layout(&draft.home)
 }
 
@@ -148,6 +158,12 @@ pub struct Settings {
     address: Entity<Field>,
     phone: Entity<Field>,
     email: Entity<Field>,
+    institution: Option<InstitutionKind>,
+    pub tax_file: Entity<Field>,
+    pub from: Entity<Field>,
+    pub until: Entity<Field>,
+    pub account: Entity<AccountPicker>,
+    donation_account: Option<u32>,
     tried: bool,
     failed: Option<String>,
 }
@@ -157,6 +173,18 @@ impl Settings {
         let mut field = |latin| {
             let field = cx.new(|cx| Field::new(latin, cx));
             // Typing lights Save and changes what the rows say.
+            cx.observe(&field, |_, _, cx| cx.notify()).detach();
+            field
+        };
+        let (tax_file, from, until) = (field(false), field(true), field(true));
+        let account = cx.new(|cx| AccountPicker::new("לא נבחר", cx));
+        cx.subscribe(&account, |this: &mut Settings, _, picked: &Picked, cx| {
+            this.donation_account = picked.0;
+            cx.notify();
+        })
+        .detach();
+        let mut field = |latin| {
+            let field = cx.new(|cx| Field::new(latin, cx));
             cx.observe(&field, |_, _, cx| cx.notify()).detach();
             field
         };
@@ -173,6 +201,12 @@ impl Settings {
             address: field(false),
             phone: field(true),
             email: field(true),
+            institution: None,
+            tax_file,
+            from,
+            until,
+            account,
+            donation_account: None,
             tried: false,
             failed: None,
         };
@@ -202,9 +236,25 @@ impl Settings {
             (&self.address, &shown.address),
             (&self.phone, &shown.phone),
             (&self.email, &shown.email),
+            (&self.tax_file, &shown.donation.tax_file),
+            (&self.from, &shown.donation.from),
+            (&self.until, &shown.donation.until),
         ] {
             field.update(cx, |f, cx| f.set(value, cx));
         }
+        self.institution = shown.donation.kind;
+        self.donation_account = shown.donation.account;
+        let accounts = self
+            .book
+            .as_ref()
+            .and_then(|number| open(&self.db, number).ok()?.list_accounts().ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|a| a.kind == AccountType::Income || Some(a.code) == shown.donation.account)
+            .map(|a| (a.code, a.name))
+            .collect();
+        self.account
+            .update(cx, |p, cx| p.show(accounts, shown.donation.account, cx));
         self.stored = stored;
         self.exempt = exempt;
         self.tried = false;
@@ -227,7 +277,36 @@ impl Settings {
             phone: text(&self.phone),
             email: text(&self.email),
             home: self.home.clone(),
+            donation: self.donation_draft(cx),
         }
+    }
+
+    pub fn donation_draft(&self, cx: &gpui::App) -> donation_settings::Draft {
+        let text = |f: &Entity<Field>| f.read(cx).text().to_owned();
+        donation_settings::Draft {
+            kind: self.institution,
+            tax_file: text(&self.tax_file),
+            from: text(&self.from),
+            until: text(&self.until),
+            account: self.donation_account,
+        }
+    }
+
+    pub fn set_institution_kind(&mut self, kind: Option<InstitutionKind>, cx: &mut Context<Self>) {
+        self.institution = kind;
+        cx.notify();
+    }
+
+    /// A text box that saves on Enter.
+    pub fn boxed(&self, field: &Entity<Field>, cx: &mut Context<Self>) -> Div {
+        div()
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "enter" {
+                    this.save(cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(field.clone())
     }
 
     /// The home screen as edited; Save stores it.
@@ -248,7 +327,7 @@ impl Settings {
         let draft = self.draft(cx);
         self.tried = true;
         self.failed = None;
-        if let Ok(rate) = draft.check() {
+        if let (Ok(rate), Ok(_)) = (draft.check(), draft.donation.check()) {
             match write(&self.db, number, &draft, rate) {
                 // Read back, so the page shows what was stored (trimmed, normalised).
                 Ok(()) => return self.visit(cx),
@@ -273,6 +352,25 @@ impl Settings {
             "invalid" => {
                 self.vat.update(cx, |f, cx| f.set("120", cx));
                 self.name.update(cx, |f, cx| f.set("", cx));
+                self.save(cx);
+            }
+            // Only the shell's demo book gets this far with these.
+            "donation" => {
+                self.institution = Some(InstitutionKind::Association);
+                let today = chrono::Local::now().date_naive();
+                let until = day(today + chrono::Days::new(45));
+                for (field, text) in [
+                    (&self.tax_file, "935000017"),
+                    (&self.from, "01/01/2025"),
+                    (&self.until, until.as_str()),
+                ] {
+                    field.update(cx, |f, cx| f.set(text, cx));
+                }
+                let income = self.book.as_ref().and_then(|number| {
+                    let accounts = open(&self.db, number).ok()?.list_accounts().ok()?;
+                    accounts.into_iter().find(|a| a.kind == AccountType::Income)
+                });
+                self.donation_account = income.map(|a| a.code);
                 self.save(cx);
             }
             "month" => kit::open_menu(MONTH_MENU.into()),
@@ -313,23 +411,14 @@ impl Settings {
             errors.name = None;
         }
 
-        let boxed = |field: &Entity<Field>| {
-            div()
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                    if event.keystroke.key == "enter" {
-                        this.save(cx);
-                        cx.stop_propagation();
-                    }
-                }))
-                .child(field.clone())
-        };
+        let donations = donation_settings::section(self, cx);
         let row = |title: &str, hint: &str, error: Option<String>| {
             kit::setting(t(title))
                 .sub((!hint.is_empty()).then(|| t(hint)))
                 .err(error.map(|e| t(&e)))
         };
         let text_row =
-            |title, hint, error, field| row(title, hint, error).end(boxed(field).w(px(260.)));
+            |title, hint, error, control: Div| row(title, hint, error).end(control.w(px(260.)));
 
         let vat_hint = if self.exempt {
             "העסק פטור ממע\"מ, לכן במסמכים לא מחושב מע\"מ"
@@ -351,14 +440,19 @@ impl Settings {
         let percent_sign: SharedString = "%".into();
         let books = kit::group(t("מע\"מ ושנת מס")).child(kit::stack(vec![
             row("שיעור מע\"מ", vat_hint, errors.vat)
-                .end(kit::number(boxed(&self.vat), percent_sign)),
+                .end(kit::number(self.boxed(&self.vat, cx), percent_sign)),
             row("תחילת שנת המס", "החודש הראשון בשנת המס של העסק", None).end(month),
         ]));
         let print = kit::group(t("פרטים להדפסה")).child(kit::stack(vec![
-            text_row("שם להדפסה", "מופיע בראש כל מסמך", errors.name, &self.name),
-            text_row("כתובת", "", None, &self.address),
-            text_row("טלפון", "", None, &self.phone),
-            text_row("דוא\"ל", "", None, &self.email),
+            text_row(
+                "שם להדפסה",
+                "מופיע בראש כל מסמך",
+                errors.name,
+                self.boxed(&self.name, cx),
+            ),
+            text_row("כתובת", "", None, self.boxed(&self.address, cx)),
+            text_row("טלפון", "", None, self.boxed(&self.phone, cx)),
+            text_row("דוא\"ל", "", None, self.boxed(&self.email, cx)),
         ]));
         let failed = self
             .failed
@@ -369,6 +463,7 @@ impl Settings {
             .children(failed)
             .child(books)
             .child(print)
+            .child(donations)
             .child(home)
     }
 }

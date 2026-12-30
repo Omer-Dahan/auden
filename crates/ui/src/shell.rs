@@ -306,6 +306,7 @@ impl Shell {
                         view.save(cx);
                     }
                 }
+                step if demo && step.starts_with("donation") => view.fill_donation_sample(step, cx),
                 _ => {}
             });
         }
@@ -321,7 +322,7 @@ impl Shell {
         if !in_launcher && page == Page::Sales {
             sales.update(cx, |view, cx| view.script(dialog, cx));
         }
-        if !in_launcher && page == Page::Settings {
+        if !in_launcher && page == Page::Settings && (demo || dialog != "donation") {
             settings.update(cx, |view, cx| view.script(dialog, cx));
         }
         if !in_launcher && page == Page::Import {

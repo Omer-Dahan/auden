@@ -9,7 +9,8 @@
 # detail the first customer card or, on documents, the newest tax invoice.
 # On the launcher menu|edit|delete opens the first card's menu, edit dialog or deletion question.
 # On documents new|new-filled|new-issued opens the invoice form, fills it, and saves it.
-# On receipts new|new-filled|new-saved does the same with the receipt form.
+# On receipts new|new-filled|new-saved does the same with the receipt form, and with AUDEN_DEMO=1
+# donation|donation-saved|donation-expired fills a donation, saves it, or is refused.
 # On journal new|new-filled|new-saved opens the entry form, fills it, and posts it; reverse opens
 # the storno dialog of a final entry, and bulk marks the drafts.
 # On expenses new|new-filled|new-saved opens the invoice form, fills it, and saves it.
@@ -19,7 +20,7 @@
 # of a card.
 # On sales month|customer|item picks the view, with the same -export suffix.
 # On settings changed|saved types a new VAT rate (and saves it), invalid saves refused values and
-# month opens the fiscal month list.
+# month opens the fiscal month list; with AUDEN_DEMO=1 donation saves a public institution.
 # On import table|folder reads the demo's sample file or export folder; mapping|validation|result
 # go on with the table of cards, journal-validation|journal-result with the sample journal.
 # The theme also comes from AUDEN_THEME; the direction from AUDEN_DIR=rtl|ltr.
