@@ -137,7 +137,10 @@ impl BookDb {
                 |row| row.get(0),
             )
             .optional()?;
-        self.add_typed_receipt(&content, &[], receipt_type)
+        match receipt_type {
+            Some(code) if self.is_donation_type(code)? => self.copy_donation(number, content, code),
+            _ => self.add_typed_receipt(&content, &[], receipt_type),
+        }
     }
 
     /// A new deposit of the same receipt lines, into the same bank account unless another is

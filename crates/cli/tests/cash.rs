@@ -109,6 +109,24 @@ fn add_receipt(path: &Path, donor: &str, amount: &str, extra: &[&str]) {
     run(path, &[&args[..], extra].concat());
 }
 
+fn set_donation_income_account(path: &Path) {
+    let number: BusinessNumber = NUMBER.parse().unwrap();
+    let book = BusinessDb::open(path).unwrap().open_book(&number).unwrap();
+    book.add_account(&Account {
+        code: 102,
+        name: "תרומות".to_owned(),
+        side: AccountType::Income.normal_side(),
+        kind: AccountType::Income,
+        sort_code: None,
+        vat_code: None,
+        report_section: String::new(),
+    })
+    .unwrap();
+    let mut institution = book.institution().unwrap();
+    institution.donation_income_account = Some(102);
+    book.save_institution(&institution).unwrap();
+}
+
 const PERIOD: [&str; 4] = ["--from", "2026-03-01", "--to", "2026-03-31"];
 
 #[test]
@@ -225,10 +243,14 @@ fn the_donations_summary_counts_only_section_46_receipts() {
         &path,
         &["receipt", "settings", "section46-until", "2027-12-31"],
     );
+    set_donation_income_account(&path);
     add_receipt(&path, &donor, "40", &["--type", "1"]);
     add_receipt(&path, &donor, "60", &["--type", "2"]);
     add_receipt(&path, &donor, "5", &[]);
-    run(&path, &["receipt", "copy", "1", "--date", "2026-03-09"]);
+    run(
+        &path,
+        &["receipt", "copy", "5000001", "--date", "2026-03-09"],
+    );
     let text = run(&path, &[&["receipt", "donations"][..], &PERIOD].concat());
     assert!(text.contains("2027-12-31"), "{text}");
     assert!(text.contains("תורמים: 1, סה\"כ תרומות 80.00"), "{text}");

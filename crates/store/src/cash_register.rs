@@ -10,7 +10,7 @@ use auden_core::receipt::{Cheque, PaymentMethod, ReceiptError};
 use chrono::NaiveDate;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use crate::receipt::{conversion, read_withheld, receipt_entry};
+use crate::receipt::{DonationError, conversion, read_withheld, receipt_entry, tax_year};
 use crate::{BankAccount, BookDb, StoreError};
 
 /// What to correct. A field left as `None` stays as it is.
@@ -235,6 +235,26 @@ fn edit_receipt(
         )?;
         if late {
             return Err(RegisterError::AfterDeposit.into());
+        }
+    }
+
+    if dated
+        && let Some(date) = edit.date
+        && let Some(donation) = book.donation_record(receipt)?
+    {
+        let content = book.receipt(receipt)?.content;
+        let moved = content
+            .payments
+            .iter()
+            .any(|p| tax_year(content.date, p.method) != tax_year(date, p.method));
+        if moved {
+            return Err(DonationError::OtherTaxYear(receipt).into());
+        }
+        if donation.approved {
+            let status = book.institution()?.approval_on(date);
+            if !status.is_valid() {
+                return Err(DonationError::NoApproval(status.describe()).into());
+            }
         }
     }
 

@@ -9,10 +9,10 @@ use auden_core::customer::CardKind;
 use auden_core::document::DocumentError;
 use auden_core::expense::ExpenseError;
 use auden_core::journal::{EntryStatus, JournalEntry, JournalError, JournalLine, parse_date};
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use rusqlite::{Connection, Row, params};
 
-use crate::receipt::conversion;
+use crate::receipt::{DonationError, conversion, is_donation};
 use crate::{BookDb, StoreError, document, journal, withholding};
 
 /// Which cheque a correction is about. The fields left as `None` match any cheque.
@@ -305,6 +305,15 @@ impl BookDb {
         let (key, mut cheque) = find(&tx, selector)?;
         if cheque.due == due {
             return Err(ChequeError::SameDueDate(due).into());
+        }
+        if let Key::Received { receipt, .. } = key
+            && is_donation(&tx, receipt)?
+        {
+            let received = self.receipt(receipt)?.content.date;
+            // The year of a cheque is the later of its due year and the year it was received.
+            if due.year().max(received.year()) != cheque.due.year().max(received.year()) {
+                return Err(DonationError::OtherTaxYear(receipt).into());
+            }
         }
         match key {
             Key::Received { receipt, line } => tx.execute(

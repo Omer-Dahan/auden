@@ -5,7 +5,10 @@ use std::path::Path;
 use auden_core::journal::parse_date;
 use auden_core::money::{format_agorot, parse_agorot};
 use auden_core::receipt::{Cheque, Payment, PaymentMethod, ReceiptContent};
-use auden_store::{Allocation, BookDb, BusinessDb, CodeList, RegisterCode, StoreError};
+use auden_store::{
+    Allocation, BookDb, BusinessDb, CodeList, DonationContent, DonationError, RegisterCode,
+    StoreError,
+};
 use clap::{Args, Subcommand, ValueEnum};
 
 use crate::doc::{date_or_today, user};
@@ -254,6 +257,31 @@ fn parse_closing(text: &str) -> Result<Allocation, CliError> {
     })
 }
 
+fn add_donation(
+    book: &BookDb,
+    content: ReceiptContent,
+    receipt_type: u32,
+    closings: &[Allocation],
+) -> Result<(), CliError> {
+    if !closings.is_empty() {
+        return Err(StoreError::from(DonationError::Closing).into());
+    }
+    let receipts = book.add_donation(&DonationContent {
+        receipt: content,
+        receipt_type,
+        identity: None,
+        purpose: String::new(),
+    })?;
+    for receipt in receipts {
+        println!(
+            "הופקה קבלת תרומה מספר {}, סה\"כ {}",
+            receipt.number,
+            format_agorot(receipt.total),
+        );
+    }
+    Ok(())
+}
+
 pub fn run(command: ReceiptCommand, db_path: &Path, business: &str) -> Result<(), CliError> {
     let number = business.parse().map_err(StoreError::from)?;
     let book = BusinessDb::open(db_path)?.open_book(&number)?;
@@ -274,6 +302,11 @@ pub fn run(command: ReceiptCommand, db_path: &Path, business: &str) -> Result<()
                 .iter()
                 .map(|text| parse_closing(text))
                 .collect::<Result<Vec<_>, _>>()?;
+            if let Some(code) = args.receipt_type
+                && book.is_donation_type(code)?
+            {
+                return add_donation(&book, content, code, &closings);
+            }
             let receipt = book.add_typed_receipt(&content, &closings, args.receipt_type)?;
             println!(
                 "הופקה קבלה מספר {}, סה\"כ {}, יתרת זכות {}",

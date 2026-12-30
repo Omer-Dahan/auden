@@ -9,6 +9,7 @@ use chrono::NaiveDate;
 use rusqlite::{OptionalExtension, params};
 
 use crate::document::Pricing;
+use crate::receipt::{DonationError, is_donation};
 use crate::{AdminError, BookDb, Document, StoreError};
 
 impl BookDb {
@@ -22,6 +23,9 @@ impl BookDb {
     ) -> Result<Document, StoreError> {
         let tx = self.write()?;
         let payment = self.receipt(receipt)?;
+        if is_donation(&tx, receipt)? {
+            return Err(DonationError::NotACustomerPayment(receipt).into());
+        }
         if payment.cancelled_on.is_some() {
             return Err(AdminError::ReceiptCancelled(receipt).into());
         }

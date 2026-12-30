@@ -131,6 +131,10 @@ pub(crate) const MIGRATIONS: Migrations = &[
         49,
         include_str!("../migrations/book/0049_donation_settings.sql"),
     ),
+    (
+        50,
+        include_str!("../migrations/book/0050_donation_receipts.sql"),
+    ),
 ];
 
 /// A reopening of a closed month.

@@ -113,7 +113,10 @@ pub use management::NumberSeries;
 pub use opening::YearAuditRow;
 pub use print::{PrintFiles, PrintSource};
 pub use purchase::{ImportDeclaration, Purchase, PurchaseKind, SelfInvoice};
-pub use receipt::{Allocation, OpenDocument, PaymentAccounts, Receipt};
+pub use receipt::{
+    Allocation, DonationContent, DonationError, DonationRecord, DonorIdentity,
+    FIRST_DONATION_NUMBER, OpenDocument, PaymentAccounts, Receipt,
+};
 pub use register::{CodeList, Donor, RegisterCode};
 pub use retainer::{RetainerCard, RetainerCharge};
 pub use sales::SalesBy;
@@ -294,6 +297,8 @@ pub enum StoreError {
     Credit(#[from] CreditError),
     #[error(transparent)]
     Admin(#[from] AdminError),
+    #[error(transparent)]
+    Donation(#[from] DonationError),
     #[error(transparent)]
     Edit(#[from] EditError),
     #[error(transparent)]

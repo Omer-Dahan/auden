@@ -4,7 +4,7 @@ use chrono::NaiveDate;
 
 use auden_core::document::DocumentKind;
 
-use crate::{BookDb, StoreError};
+use crate::{BookDb, FIRST_DONATION_NUMBER, StoreError};
 
 /// The numbers one document type used, in a year and altogether.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,10 +38,11 @@ impl BookDb {
     pub fn number_series(&self, year: i32) -> Result<Vec<NumberSeries>, StoreError> {
         let mut statement = self.connection().prepare(
             "SELECT kind, number, date FROM document WHERE number IS NOT NULL \
-             UNION ALL SELECT '', number, date FROM receipt ORDER BY 1, 2",
+             UNION ALL SELECT CASE WHEN number < ?1 THEN '' ELSE 'donation' END, number, date \
+             FROM receipt ORDER BY 1, 2",
         )?;
         let rows = statement
-            .query_map([], |row| {
+            .query_map([FIRST_DONATION_NUMBER], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, u32>(1)?,
@@ -61,10 +62,10 @@ impl BookDb {
                 continue;
             }
             let kind = &group[0].0;
-            let label = if kind.is_empty() {
-                "קבלה"
-            } else {
-                kind.parse::<DocumentKind>()?.label()
+            let label = match kind.as_str() {
+                "" => "קבלה",
+                "donation" => "קבלת תרומה",
+                _ => kind.parse::<DocumentKind>()?.label(),
             };
             series.push(NumberSeries {
                 label,

@@ -7,18 +7,135 @@ use auden_core::document::{DocumentError, DocumentKind};
 use auden_core::journal::{EntryStatus, JournalEntry, JournalError, parse_date};
 use auden_core::money::format_agorot;
 use auden_core::receipt::{Cheque, Payment, PaymentMethod, ReceiptContent, ReceiptError, posting};
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::document::{self, Document};
-use crate::{AdminError, BookDb, Posted, StoreError, customer, journal, register, withholding};
+use crate::{
+    AdminError, BookDb, CodeList, Posted, StoreError, customer, journal, register, withholding,
+};
 
 /// The receipt counter shares the table of the document counters.
 const COUNTER: &str = "receipt";
 
 /// The journal reference of a receipt, which with its number identifies the entry.
 pub(crate) const REFERENCE: &str = "קבלה";
+
+/// Donation receipts are a series of their own. It starts high, so that a receipt number alone
+/// still identifies a receipt.
+pub const FIRST_DONATION_NUMBER: u32 = 5_000_001;
+
+const DONATION_COUNTER: &str = "donation";
+
+const ANONYMOUS_DONOR: &str = "תרומה בעילום שם";
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum DonationError {
+    #[error("אין אישור סעיף 46 בתוקף בתאריך הקבלה ({0}). אפשר להפיק תרומה ללא סעיף 46")]
+    NoApproval(String),
+    #[error("סוג קבלה {0} אינו סוג של תרומות")]
+    NotADonationType(u32),
+    #[error("סוג קבלה של תרומות מופק רק כקבלת תרומה")]
+    OwnPath,
+    #[error("קבלת תרומה לא סוגרת מסמכים")]
+    Closing,
+    #[error("בכרטיס התורם אין מספר זהות או תאגיד")]
+    MissingDonorId,
+    #[error("קבלה {0} היא קבלת תרומה, אי אפשר להפיק ממנה חשבונית או לסגור בה מסמכים")]
+    NotACustomerPayment(u32),
+    #[error("השינוי מעביר את תרומה {0} לשנת מס אחרת. יש לבטל את הקבלה ולהפיק חדשה")]
+    OtherTaxYear(u32),
+    #[error("מספר {0} שמור לסדרת התרומות, אי אפשר לקלוט אותו כקבלה רגילה")]
+    ReservedNumber(u32),
+    #[error("ההעתקה מפצלת את התרומה לכמה קבלות, יש להפיק אותן כתרומה חדשה")]
+    SplitCopy,
+}
+
+/// How the donor is identified on the receipt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DonorIdentity {
+    Person,
+    Company,
+    Foreign,
+    NoId,
+    Anonymous,
+}
+
+impl DonorIdentity {
+    const ALL: [Self; 5] = [
+        Self::Person,
+        Self::Company,
+        Self::Foreign,
+        Self::NoId,
+        Self::Anonymous,
+    ];
+
+    /// Stable code used in storage.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Person => "person",
+            Self::Company => "company",
+            Self::Foreign => "foreign",
+            Self::NoId => "none",
+            Self::Anonymous => "anonymous",
+        }
+    }
+}
+
+/// A donation as it was received, which may take several receipts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DonationContent {
+    pub receipt: ReceiptContent,
+    /// A receipt type marked as a donation, with a section 46 approval or without.
+    pub receipt_type: u32,
+    /// `None` is a person when the card has an ID number, and a donor without one otherwise.
+    pub identity: Option<DonorIdentity>,
+    pub purpose: String,
+}
+
+/// What a donation receipt froze when it was issued.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DonationRecord {
+    pub donor_name: String,
+    pub identity: DonorIdentity,
+    pub id_number: Option<String>,
+    pub approved: bool,
+    pub purpose: String,
+    pub restored: bool,
+}
+
+/// The tax year a payment of a donation belongs to: that of the day it was received, or the
+/// later year a cheque falls due in.
+pub(crate) fn tax_year(date: NaiveDate, method: PaymentMethod) -> i32 {
+    match method {
+        PaymentMethod::Cheque(cheque) => cheque.due.year().max(date.year()),
+        _ => date.year(),
+    }
+}
+
+/// The payments of each receipt of a donation: one per payment method and tax year, in the
+/// order they first appear.
+fn split_donation(content: &ReceiptContent) -> Vec<ReceiptContent> {
+    let mut groups: Vec<((&str, i32), ReceiptContent)> = Vec::new();
+    for &payment in &content.payments {
+        let key = (
+            payment.method.code(),
+            tax_year(content.date, payment.method),
+        );
+        match groups.iter_mut().find(|(other, _)| *other == key) {
+            Some((_, group)) => group.payments.push(payment),
+            None => groups.push((
+                key,
+                ReceiptContent {
+                    payments: vec![payment],
+                    ..content.clone()
+                },
+            )),
+        }
+    }
+    groups.into_iter().map(|(_, group)| group).collect()
+}
 
 /// The accounts that the payment methods of receipts are debited to.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -98,11 +215,15 @@ impl BookDb {
         if receipt.cancelled_on.is_some() {
             return Err(AdminError::ReceiptCancelled(number).into());
         }
-        let own = customer::read_account(self.connection(), receipt.content.customer)?;
-        let receivable = own
-            .or(self.settings()?.receivable_account)
-            .ok_or(DocumentError::MissingSetting("חשבון לקוחות"))?;
-        let entry = receipt_entry(self.connection(), number, &receipt.content, receivable)?;
+        let donated = self.donation_record(number)?.is_some_and(|d| !d.restored);
+        let credit = if donated {
+            self.donation_income_account()?
+        } else {
+            customer::read_account(self.connection(), receipt.content.customer)?
+                .or(self.settings()?.receivable_account)
+                .ok_or(DocumentError::MissingSetting("חשבון לקוחות"))?
+        };
+        let entry = receipt_entry(self.connection(), number, &receipt.content, credit)?;
         self.post_generated(&entry)
     }
 
@@ -127,9 +248,181 @@ impl BookDb {
         receipt_type: Option<u32>,
     ) -> Result<Receipt, StoreError> {
         let tx = self.write()?;
+        if let Some(code) = receipt_type
+            && self.is_donation_type(code)?
+        {
+            return Err(DonationError::OwnPath.into());
+        }
         let receipt = self.insert_receipt(&tx, content, allocations, receipt_type, None)?;
         tx.commit()?;
         Ok(receipt)
+    }
+
+    /// Whether receipts of this type are issued by [`Self::add_donation`].
+    pub fn is_donation_type(&self, code: u32) -> Result<bool, StoreError> {
+        Ok(self
+            .register_codes(CodeList::ReceiptType)?
+            .iter()
+            .any(|row| row.code == code && (row.section46 || row.donation)))
+    }
+
+    /// Issues the receipts of a donation, one per payment method and tax year, all of them or
+    /// none. They are numbered in the donation series, take no withholding, close no document
+    /// and are posted to the donation income account. A section 46 type needs an approval that
+    /// is valid on the receipt date.
+    pub fn add_donation(&self, donation: &DonationContent) -> Result<Vec<Receipt>, StoreError> {
+        let tx = self.write()?;
+        let content = &donation.receipt;
+        content.total()?;
+        let code = donation.receipt_type;
+        let kind = self
+            .register_codes(CodeList::ReceiptType)?
+            .into_iter()
+            .find(|row| row.code == code)
+            .ok_or(StoreError::CodeNotFound(
+                CodeList::ReceiptType.label(),
+                code,
+            ))?;
+        if !(kind.section46 || kind.donation) {
+            return Err(DonationError::NotADonationType(code).into());
+        }
+        if kind.section46 {
+            let status = self.institution()?.approval_on(content.date);
+            if !status.is_valid() {
+                return Err(DonationError::NoApproval(status.describe()).into());
+            }
+        }
+        let card = self.find_customer(content.customer)?;
+        if card.customer.kind == CardKind::Supplier {
+            return Err(DocumentError::NotACustomer(card.id).into());
+        }
+        let tax_id = card.customer.tax_id.map(|id| id.as_str().to_owned());
+        let identity = donation.identity.unwrap_or(if tax_id.is_some() {
+            DonorIdentity::Person
+        } else {
+            DonorIdentity::NoId
+        });
+        let id_number = match identity {
+            DonorIdentity::Person | DonorIdentity::Company => {
+                Some(tax_id.ok_or(DonationError::MissingDonorId)?)
+            }
+            DonorIdentity::Foreign => tax_id,
+            DonorIdentity::NoId | DonorIdentity::Anonymous => None,
+        };
+        let record = DonationRecord {
+            donor_name: if identity == DonorIdentity::Anonymous {
+                ANONYMOUS_DONOR.to_owned()
+            } else {
+                card.customer.name
+            },
+            identity,
+            id_number,
+            approved: kind.section46,
+            purpose: donation.purpose.trim().to_owned(),
+            restored: false,
+        };
+        let income = self.donation_income_account()?;
+        let receipts = split_donation(content)
+            .iter()
+            .map(|part| self.insert_donation(&tx, part, code, &record, income))
+            .collect::<Result<Vec<_>, _>>()?;
+        tx.commit()?;
+        Ok(receipts)
+    }
+
+    /// The donation details of a receipt, if it is a donation receipt.
+    pub fn donation_record(&self, number: u32) -> Result<Option<DonationRecord>, StoreError> {
+        let record = self
+            .connection()
+            .query_row(
+                "SELECT donor_name, id_kind, id_number, approved, purpose, restored \
+                 FROM receipt_donation WHERE receipt_number = ?1",
+                [number],
+                |row| {
+                    let kind: String = row.get(1)?;
+                    Ok(DonationRecord {
+                        donor_name: row.get(0)?,
+                        // The column's CHECK allows no other value.
+                        identity: DonorIdentity::ALL
+                            .into_iter()
+                            .find(|known| known.code() == kind)
+                            .unwrap_or(DonorIdentity::NoId),
+                        id_number: row.get(2)?,
+                        approved: row.get(3)?,
+                        purpose: row.get(4)?,
+                        restored: row.get(5)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(record)
+    }
+
+    /// A copy of a donation receipt, issued as a new donation of the same type.
+    pub(crate) fn copy_donation(
+        &self,
+        number: u32,
+        content: ReceiptContent,
+        receipt_type: u32,
+    ) -> Result<Receipt, StoreError> {
+        let original = self.donation_record(number)?;
+        if split_donation(&content).len() > 1 {
+            return Err(DonationError::SplitCopy.into());
+        }
+        let mut receipts = self.add_donation(&DonationContent {
+            receipt: content,
+            receipt_type,
+            identity: original.as_ref().map(|record| record.identity),
+            purpose: original.map(|record| record.purpose).unwrap_or_default(),
+        })?;
+        Ok(receipts.remove(0))
+    }
+
+    fn donation_income_account(&self) -> Result<u32, StoreError> {
+        let account = self
+            .institution()?
+            .donation_income_account
+            .ok_or(DocumentError::MissingSetting("חשבון הכנסות מתרומות"))?;
+        Ok(account)
+    }
+
+    fn insert_donation(
+        &self,
+        tx: &Connection,
+        content: &ReceiptContent,
+        receipt_type: u32,
+        record: &DonationRecord,
+        income: u32,
+    ) -> Result<Receipt, StoreError> {
+        let total = content.total()?;
+        let number: u32 = tx.query_row(
+            "INSERT INTO document_counter (kind, last) VALUES (?1, ?2) \
+             ON CONFLICT (kind) DO UPDATE SET last = last + 1 RETURNING last",
+            params![DONATION_COUNTER, FIRST_DONATION_NUMBER],
+            |row| row.get(0),
+        )?;
+        insert_header(tx, number, content, total)?;
+        register::set_receipt_type(tx, number, receipt_type)?;
+        tx.execute(
+            "INSERT INTO receipt_donation (receipt_number, donor_name, id_kind, id_number, \
+             approved, purpose, issued_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                number,
+                record.donor_name,
+                record.identity.code(),
+                record.id_number,
+                record.approved,
+                record.purpose,
+                chrono::Local::now().to_rfc3339(),
+            ],
+        )?;
+        let entry = receipt_entry(tx, number, content, income)?;
+        entry.validate()?;
+        document::require_free(tx, &entry)?;
+        journal::insert(tx, &entry)?;
+        let subject = format!("{number} {} {}", content.date, format_agorot(total));
+        self.audit(tx, "receipt-add", &subject)?;
+        read_receipt(tx, number)
     }
 
     /// Stores a receipt inside a transaction of the caller. `number` is given to a receipt
@@ -156,6 +449,9 @@ impl BookDb {
             .gross_of(net, expected)
             .ok_or(ReceiptError::FullWithholding)?;
         let number: u32 = match number {
+            Some(number) if number >= FIRST_DONATION_NUMBER => {
+                return Err(DonationError::ReservedNumber(number).into());
+            }
             Some(number) => {
                 tx.execute(
                     "INSERT INTO document_counter (kind, last) VALUES (?1, ?2) \
@@ -171,18 +467,7 @@ impl BookDb {
                 |row| row.get(0),
             )?,
         };
-        tx.execute(
-            "INSERT INTO receipt (number, date, customer, notes, total) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                number,
-                content.date.to_string(),
-                content.customer,
-                content.notes.trim(),
-                total,
-            ],
-        )?;
-        insert_payments(tx, number, &content.payments)?;
+        insert_header(tx, number, content, total)?;
         if total > net {
             tx.execute(
                 "INSERT INTO receipt_withholding (receipt_number, amount) VALUES (?1, ?2)",
@@ -368,6 +653,7 @@ impl BookDb {
              FROM receipt_closing rc JOIN document d ON d.id = rc.document_id \
              WHERE rc.receipt_number = r.number AND (?2 IS NULL OR d.date <= ?2)), 0) AS amount \
              FROM receipt r WHERE (?2 IS NULL OR r.date <= ?2) \
+             AND r.number NOT IN (SELECT receipt_number FROM receipt_donation) \
              AND NOT EXISTS (SELECT 1 FROM receipt_cancellation x \
              WHERE x.receipt_number = r.number AND (?2 IS NULL OR x.date <= ?2)) \
              UNION ALL \
@@ -422,6 +708,9 @@ impl BookDb {
         receipt: u32,
         allocation: &Allocation,
     ) -> Result<(), StoreError> {
+        if is_donation(conn, receipt)? {
+            return Err(DonationError::NotACustomerPayment(receipt).into());
+        }
         let document = self.closable_target(allocation)?;
         let &Allocation {
             kind,
@@ -544,6 +833,34 @@ pub(crate) fn read_withheld(conn: &Connection, number: u32) -> Result<i64, Store
     Ok(withheld)
 }
 
+pub(crate) fn is_donation(conn: &Connection, number: u32) -> Result<bool, StoreError> {
+    let donation = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM receipt_donation WHERE receipt_number = ?1)",
+        [number],
+        |row| row.get(0),
+    )?;
+    Ok(donation)
+}
+
+fn insert_header(
+    conn: &Connection,
+    number: u32,
+    content: &ReceiptContent,
+    total: i64,
+) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT INTO receipt (number, date, customer, notes, total) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            number,
+            content.date.to_string(),
+            content.customer,
+            content.notes.trim(),
+            total,
+        ],
+    )?;
+    insert_payments(conn, number, &content.payments)
+}
+
 fn insert_payments(conn: &Connection, number: u32, payments: &[Payment]) -> Result<(), StoreError> {
     for (line_no, payment) in (1_i64..).zip(payments) {
         let cheque = match payment.method {
@@ -585,6 +902,10 @@ fn read_receipt(conn: &Connection, number: u32) -> Result<Receipt, StoreError> {
         .optional()?
         .ok_or(StoreError::ReceiptNotFound(number))?;
     receipt.withheld = read_withheld(conn, number)?;
+    // A donation is nobody's credit and closes nothing.
+    if is_donation(conn, number)? {
+        receipt.unallocated = 0;
+    }
     let mut statement = conn.prepare_cached(
         "SELECT method, amount, bank, branch, cheque_number, due_date FROM receipt_line \
          WHERE receipt_number = ?1 ORDER BY line_no",
