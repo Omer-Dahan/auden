@@ -129,12 +129,22 @@ pub struct FoundEntry {
     pub source: EntrySource,
 }
 
+/// The part an entry plays in a reversal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reversal {
+    /// A storno cancelled it.
+    Reversed,
+    /// It is the storno of another entry.
+    Storno,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntryDetail {
     pub id: i64,
     pub entry: JournalEntry,
     pub source: EntrySource,
     pub locks: Vec<EntryLock>,
+    pub reversal: Option<Reversal>,
 }
 
 impl BookDb {
@@ -344,7 +354,22 @@ impl BookDb {
         if closed {
             locks.push(EntryLock::ClosedYear);
         }
+        let reversal = tx
+            .query_row(
+                "SELECT entry_id = ?1 FROM journal_reversal WHERE entry_id = ?1 OR storno_id = ?1",
+                [id],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()?
+            .map(|original| {
+                if original {
+                    Reversal::Reversed
+                } else {
+                    Reversal::Storno
+                }
+            });
         Ok(EntryDetail {
+            reversal,
             id,
             entry,
             source,

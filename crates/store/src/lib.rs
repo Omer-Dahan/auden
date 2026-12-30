@@ -103,7 +103,7 @@ pub use import_report::{
 pub use import_template::ImportTemplate;
 pub use journal::{
     Corrected, EntryDetail, EntryLock, EntrySource, FoundEntry, JournalFilter, PostOutcome, Posted,
-    SourceKind,
+    Reversal, SourceKind,
 };
 pub use maintenance::{ForeignImport, Imported};
 pub use management::NumberSeries;

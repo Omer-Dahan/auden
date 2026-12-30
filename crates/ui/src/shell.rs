@@ -256,6 +256,9 @@ impl Shell {
         if !in_launcher && page == Page::Journal && dialog == "detail" {
             journal.update(cx, |view, cx| view.show_first(cx));
         }
+        if !in_launcher && page == Page::Journal && matches!(dialog, "reverse" | "bulk") {
+            journal.update(cx, |view, cx| view.script_action(dialog, window, cx));
+        }
         if !in_launcher && page == Page::Journal && dialog.starts_with("new") {
             journal.update(cx, |view, cx| view.script(dialog, window, cx));
         }
@@ -701,6 +704,7 @@ impl Render for Shell {
             .children(veil);
         let dialog = match self.page {
             Page::Customers => self.customers.update(cx, |view, cx| view.dialog(cx)),
+            Page::Journal => self.journal.update(cx, |view, cx| view.dialog(cx)),
             _ => None,
         };
         self.root(cx)

@@ -1,7 +1,7 @@
 //! The journal of the open book (פקודות יומן): filter the entries, look at one with its debit
 //! and credit sides, follow it to the document it came from, and type a new one.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use auden_core::account::{Account, Side};
@@ -11,18 +11,21 @@ use auden_core::journal::{EntryStatus, JournalEntry, JournalLine};
 use auden_core::money::{MAX_AMOUNT, format_agorot, parse_agorot};
 use auden_core::vat::VatAccounts;
 use auden_store::{
-    BookDb, BusinessDb, EntryDetail, EntryLock, FoundEntry, JournalFilter, SourceKind, StoreError,
+    BookDb, BusinessDb, EntryDetail, EntryEdit, EntryLock, FoundEntry, JournalFilter, Reversal,
+    SourceKind, StoreError,
 };
 use chrono::{Datelike, NaiveDate};
 use gpui::{
-    AnyElement, Context, Div, Entity, EventEmitter, Focusable, KeyDownEvent, Window, div,
-    prelude::*, px,
+    AnyElement, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, Window,
+    div, prelude::*, px,
 };
 
 use crate::documents::{day, ils, parse_day};
 use crate::field::{AccountPicker, Field, Picked};
 use crate::kit::{self, Icon, Tone, Variant, ltr, t};
 use crate::theme as th;
+
+mod actions;
 
 /// The most rows the list draws.
 const SHOWN: usize = 200;
@@ -137,6 +140,17 @@ pub struct Journal {
     shown: Option<Result<Shown, String>>,
     /// The entry being typed. It stays while the user looks at other pages.
     form: Option<Form>,
+    /// Drafts marked for posting together.
+    selected: BTreeSet<i64>,
+    /// The dialog of an action that needs a reason.
+    asking: Option<actions::Asking>,
+    /// Drafts waiting for the answer to "post them?".
+    posting: Option<Vec<i64>>,
+    /// Why the last posting was refused.
+    refused: Option<String>,
+    dialog_focus: FocusHandle,
+    ok: FocusHandle,
+    cancel: FocusHandle,
 }
 
 impl EventEmitter<Event> for Journal {}
@@ -177,6 +191,13 @@ impl Journal {
             status: 0,
             shown: None,
             form: None,
+            selected: BTreeSet::new(),
+            asking: None,
+            posting: None,
+            refused: None,
+            dialog_focus: cx.focus_handle(),
+            ok: cx.focus_handle(),
+            cancel: cx.focus_handle(),
         };
         this.this_month(cx);
         this.reload(cx);
@@ -242,6 +263,15 @@ impl Journal {
     fn reload(&mut self, cx: &mut Context<Self>) {
         let wanted = self.wanted(cx);
         self.loaded = self.read(wanted).map_err(|e| e.to_string());
+        // Only what is still listed as a draft stays marked.
+        let listed: BTreeSet<i64> = self
+            .loaded
+            .iter()
+            .flat_map(|l| l.found.iter().take(SHOWN))
+            .filter(|f| actions::markable(f))
+            .map(|f| f.id)
+            .collect();
+        self.selected.retain(|id| listed.contains(id));
         let accounts = self.loaded.as_ref().map(|l| l.accounts.clone());
         let (accounts, account) = (accounts.unwrap_or_default(), self.account);
         self.picker
@@ -258,6 +288,9 @@ impl Journal {
     /// Back to the list, read again.
     pub fn visit(&mut self, cx: &mut Context<Self>) {
         self.shown = None;
+        self.asking = None;
+        self.posting = None;
+        self.refused = None;
         self.reload(cx);
         cx.notify();
     }
@@ -265,6 +298,7 @@ impl Journal {
     pub fn open_book(&mut self, book: Option<String>, cx: &mut Context<Self>) {
         self.book = book;
         self.form = None;
+        self.selected.clear();
         self.clear(cx);
         self.this_month(cx);
         self.visit(cx);
@@ -366,7 +400,7 @@ impl Journal {
             return self.form_body(form, cx);
         }
         match &self.shown {
-            Some(Ok(shown)) => detail(loaded, shown, cx),
+            Some(Ok(shown)) => detail(loaded, shown, self.refused.as_deref(), cx),
             Some(Err(error)) => failed(error),
             None if loaded.empty => {
                 let first = kit::button("journal-first", t("פקודה חדשה"), Variant::Primary)
@@ -453,7 +487,7 @@ impl Journal {
                 .map(t)
                 .to_vec();
             headers.push("".into());
-            kit::table(headers, &[1.1, 1.2, 1.7, 1.4, 1.4, 1.2, 0.8], &[0, 5], rows)
+            kit::table(headers, &[1.1, 1.2, 1.7, 1.4, 1.4, 1.2, 1.], &[0, 5], rows)
         };
         let count = loaded.found.len();
         let more = (count > SHOWN).then(|| {
@@ -463,7 +497,12 @@ impl Journal {
                 ltr(count.to_string())
             )))
         });
-        kit::groups().child(filters).child(found).children(more)
+        kit::groups()
+            .child(filters)
+            .children(self.refusal())
+            .children(self.bulk_bar(loaded, cx))
+            .child(found)
+            .children(more)
     }
 
     fn row(&self, loaded: &Loaded, found: &FoundEntry, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -487,10 +526,13 @@ impl Journal {
                     .child(kit::small(t(side.label())))
             }
         };
-        let description = kit::col().child(t(&entry.description)).children(
-            (entry.status == EntryStatus::Draft)
-                .then(|| kit::status(t(status_label(entry.status)), Tone::Warn)),
-        );
+        let description = kit::col()
+            .child(t(&entry.description))
+            .children(
+                (entry.status == EntryStatus::Draft)
+                    .then(|| kit::status(t(status_label(entry.status)), Tone::Warn)),
+            )
+            .children(source_mark(found.source.kind));
         let view = kit::button(("journal-view", id as u64), t("צפייה"), Variant::Subtle)
             .on_click(cx.listener(move |this, _, _, cx| this.show(id, cx)));
         vec![
@@ -504,7 +546,12 @@ impl Journal {
                 .child(t(&loaded.side(entry, Side::Credit)))
                 .into_any_element(),
             amount.into_any_element(),
-            view.into_any_element(),
+            kit::row()
+                .items_center()
+                .gap(px(th::S_8))
+                .children(self.mark_box(found, cx))
+                .child(view)
+                .into_any_element(),
         ]
     }
 }
@@ -516,19 +563,36 @@ fn status_label(status: EntryStatus) -> &'static str {
     }
 }
 
+/// The mark of an entry that a source record wrote.
+fn source_mark(kind: SourceKind) -> Option<Div> {
+    let from = match kind {
+        SourceKind::Manual => return None,
+        SourceKind::Document => "ממסמך",
+        SourceKind::Receipt => "מקבלה",
+        SourceKind::Bank => "מהבנק",
+    };
+    let icon = kit::icon(Icon::Document, 14., th::subtle());
+    let row = kit::row().items_center().gap(px(th::S_4));
+    Some(row.child(icon).child(kit::small(t(from))))
+}
+
 fn reference(entry: &JournalEntry) -> String {
     format!("{} ({})", entry.reference, ltr(entry.number.to_string()))
 }
 
 /// One entry: what it is and where it came from, then debit beside credit.
-fn detail(loaded: &Loaded, shown: &Shown, cx: &mut Context<Journal>) -> Div {
+fn detail(loaded: &Loaded, shown: &Shown, refused: Option<&str>, cx: &mut Context<Journal>) -> Div {
     let entry = &shown.detail.entry;
     let value = |label: &str, value: gpui::SharedString| {
         kit::setting(t(label)).end(kit::para(value).text_color(th::ink()))
     };
     let source = &shown.detail.source;
-    let mut origin = kit::setting(t("מקור"));
-    origin = origin.sub(t(source.name.as_deref().unwrap_or("פקודה שנרשמה ידנית")));
+    let origin = match &source.name {
+        Some(name) => kit::setting(t("מקור"))
+            .icon(Icon::Document)
+            .sub(t(&actions::owned_note(source.kind, name))),
+        None => kit::setting(t("מקור")).sub(t("פקודה שנרשמה ידנית")),
+    };
     let origin = match shown.link {
         Some(event) => {
             let label = match event {
@@ -560,6 +624,13 @@ fn detail(loaded: &Loaded, shown: &Shown, cx: &mut Context<Journal>) -> Div {
             header.push(value("נעילה", t(&lock.message())));
         }
     }
+    if let Some(reversal) = shown.detail.reversal {
+        let text = match reversal {
+            Reversal::Reversed => "בוטלה בסטורנו",
+            Reversal::Storno => "פקודת סטורנו",
+        };
+        header.push(value("ביטול", t(text)));
+    }
 
     let column = |side: Side| {
         let mut rows = Vec::new();
@@ -586,15 +657,22 @@ fn detail(loaded: &Loaded, shown: &Shown, cx: &mut Context<Journal>) -> Div {
         .child(column(Side::Debit))
         .child(column(Side::Credit));
 
-    kit::groups().child(kit::stack(header)).child(sides)
+    let refused = refused.map(actions::refusal_banner);
+    kit::groups()
+        .children(refused)
+        .child(kit::stack(header))
+        .child(sides)
+        .children(actions::buttons(&shown.detail, cx))
 }
 
 // ---------------------------------------------------------------- entry form
 
 /// One row as typed.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 struct LineText {
     account: Option<u32>,
+    /// Not typed in the form, carried over from the entry being changed.
+    project: Option<u32>,
     debit: String,
     credit: String,
 }
@@ -744,7 +822,7 @@ impl Draft {
                         account,
                         side,
                         amount,
-                        project: None,
+                        project: text.project,
                     }),
                 }
             }
@@ -872,6 +950,7 @@ fn copied(draft: &Draft, previous: Option<&JournalEntry>, cell: Cell) -> Option<
             };
             LineText {
                 account: Some(line.account),
+                project: None,
                 debit: amount(Side::Debit),
                 credit: amount(Side::Credit),
             }
@@ -891,6 +970,7 @@ struct LineFields {
     /// Keeps element ids stable when a row above is removed.
     id: u64,
     account: Option<u32>,
+    project: Option<u32>,
     picker: Entity<AccountPicker>,
     debit: Entity<Field>,
     credit: Entity<Field>,
@@ -909,6 +989,8 @@ struct Form {
     failed: Option<String>,
     /// Cancel was pressed once on a form with something in it.
     leaving: bool,
+    /// Set when the form changes a stored entry and does not record a new one.
+    change: Option<actions::Change>,
 }
 
 impl Form {
@@ -924,6 +1006,7 @@ impl Form {
                 .iter()
                 .map(|l| LineText {
                     account: l.account,
+                    project: l.project,
                     debit: text(&l.debit),
                     credit: text(&l.credit),
                 })
@@ -934,6 +1017,9 @@ impl Form {
     /// Something was typed that leaving would lose.
     fn dirty(&self, cx: &gpui::App) -> bool {
         let draft = self.draft(cx);
+        if let Some(change) = &self.change {
+            return change.touched(&draft, cx);
+        }
         let header = [&draft.reference, &draft.number, &draft.description];
         header.iter().any(|t| !t.is_empty()) || draft.lines.iter().any(|l| !l.blank())
     }
@@ -997,6 +1083,7 @@ impl Journal {
             saved: None,
             failed: None,
             leaving: false,
+            change: None,
         });
         self.add_line(cx);
         self.add_line(cx);
@@ -1025,6 +1112,7 @@ impl Journal {
             form.lines.push(LineFields {
                 id,
                 account: None,
+                project: None,
                 picker,
                 debit,
                 credit,
@@ -1196,6 +1284,9 @@ impl Journal {
 
     /// Cancel, save as draft and post. The last two wait for a complete and balanced entry.
     fn form_actions(&self, form: &Form, cx: &mut Context<Self>) -> Div {
+        if form.change.is_some() {
+            return self.change_actions(form, cx);
+        }
         let ready = form
             .draft(cx)
             .check(&form.facts.taken, EntryStatus::Open)
@@ -1240,10 +1331,15 @@ impl Journal {
         let draft = form.draft(cx);
         let (debit, credit) = sums(&draft.lines);
         let (message, balanced) = balance_message(&draft.lines);
-        let missing = draft
+        let mut missing = draft
             .check(&form.facts.taken, EntryStatus::Open)
             .err()
             .map(|p| p.missing)
+            .unwrap_or_default();
+        if let Some(change) = &form.change {
+            missing.extend(change.missing(cx));
+        }
+        let missing = Some(missing)
             .filter(|m| !m.is_empty())
             .map(|m| kit::small(t(&format!("עוד חסר: {}", m.join(", ")))));
         let total = |label: &str, amount| {
@@ -1311,10 +1407,26 @@ impl Journal {
             let free = next_free(&form.facts.taken, &draft.reference);
             kit::small(t(&format!("יירשם {}", ltr(free.to_string()))))
         });
+        let fixed = |label: &str, text: String| {
+            kit::labelled(
+                label,
+                div().child(kit::para(t(&text)).text_color(th::ink())),
+            )
+        };
+        let (reference_box, number_box) = match &form.change {
+            Some(change) => (
+                fixed("אסמכתא", change.original.reference.clone()),
+                fixed("מספר", ltr(change.original.number.to_string())),
+            ),
+            None => (
+                input("אסמכתא", 140., &form.reference, Cell::Reference, cx),
+                number.children(free),
+            ),
+        };
         let header = kit::filter_bar()
             .child(input("תאריך", 130., &form.date, Cell::Date, cx).children(error(&problems.date)))
-            .child(input("אסמכתא", 140., &form.reference, Cell::Reference, cx))
-            .child(number.children(free))
+            .child(reference_box)
+            .child(number_box)
             .child(input(
                 "תיאור",
                 300.,
@@ -1382,7 +1494,9 @@ impl Journal {
             kit::banner(Tone::Warn, t("כדאי לבדוק, אפשר לשמור"), Some(t(&body)))
         });
 
+        let change = form.change.as_ref().map(|change| change.panel());
         kit::groups()
+            .children(change)
             .children(saved)
             .children(failed)
             .children(leaving)
@@ -1469,6 +1583,7 @@ mod tests {
     fn row(account: u32, debit: &str, credit: &str) -> LineText {
         LineText {
             account: Some(account),
+            project: None,
             debit: debit.to_owned(),
             credit: credit.to_owned(),
         }

@@ -10,7 +10,8 @@
 # On the launcher menu|edit|delete opens the first card's menu, edit dialog or deletion question.
 # On documents new|new-filled|new-issued opens the invoice form, fills it, and saves it.
 # On receipts new|new-filled|new-saved does the same with the receipt form.
-# On journal new|new-filled|new-saved opens the entry form, fills it, and posts it.
+# On journal new|new-filled|new-saved opens the entry form, fills it, and posts it; reverse opens
+# the storno dialog of a final entry, and bulk marks the drafts.
 # On expenses new|new-filled|new-saved opens the invoice form, fills it, and saves it.
 # On reports trial-balance|pnl|vat|aging picks the report; with an -export suffix its CSV file is
 # written to AUDEN_EXPORT_DIR.
