@@ -49,6 +49,7 @@ mod setting_list;
 mod settings;
 mod shared;
 mod sort_code;
+mod tax_allocation;
 mod user;
 mod withholding;
 

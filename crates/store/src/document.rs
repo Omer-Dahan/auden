@@ -788,6 +788,10 @@ impl BookDb {
                 id
             ],
         )?;
+        // A number given from outside is a pad's or an imported one, which is never checked.
+        if pad_number.is_none() {
+            self.create_tax_allocation(conn, id, &content, totals)?;
+        }
         let subject = format!(
             "{} {number} {} {}",
             content.kind.code(),

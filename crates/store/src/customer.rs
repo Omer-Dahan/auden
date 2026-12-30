@@ -66,10 +66,7 @@ impl BookDb {
     }
 
     pub fn find_customer(&self, id: i64) -> Result<CustomerCard, StoreError> {
-        self.connection()
-            .query_row(&format!("{SELECT} WHERE id = ?1"), [id], from_row)
-            .optional()?
-            .ok_or(StoreError::CustomerNotFound(id))
+        read_card(self.connection(), id)
     }
 
     /// Gives a customer a ledger account of their own, or with `None` returns them to the
@@ -117,6 +114,12 @@ impl BookDb {
     }
 }
 
+pub(crate) fn read_card(conn: &Connection, id: i64) -> Result<CustomerCard, StoreError> {
+    conn.query_row(&format!("{SELECT} WHERE id = ?1"), [id], from_row)
+        .optional()?
+        .ok_or(StoreError::CustomerNotFound(id))
+}
+
 pub(crate) fn read_account(conn: &Connection, id: i64) -> Result<Option<u32>, StoreError> {
     let account = conn
         .query_row(
@@ -157,6 +160,10 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<CustomerCard> {
     })
 }
 
-fn conversion(column: usize, kind: Type, err: CustomerError) -> rusqlite::Error {
+pub(crate) fn conversion(
+    column: usize,
+    kind: Type,
+    err: impl std::error::Error + Send + Sync + 'static,
+) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(column, kind, Box::new(err))
 }

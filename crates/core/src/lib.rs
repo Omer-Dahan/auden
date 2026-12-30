@@ -30,6 +30,7 @@ pub mod retainer;
 pub mod sales;
 pub mod search;
 pub mod statements;
+pub mod tax_allocation;
 pub mod text_file;
 pub mod user;
 pub mod vat;
