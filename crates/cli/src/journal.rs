@@ -45,6 +45,20 @@ pub enum JournalCommand {
                           --reason <סיבה> [אפשרויות]"
     )]
     Edit(EditArgs),
+    /// ביטול פקודה סופית בפקודת סטורנו
+    #[command(
+        help_template = "{about}\n\nשימוש: {usage}\n\n{positionals}\n\n{options}",
+        override_usage = "auden --book <מספר עסק> journal reverse <מזהה> --date <תאריך> \
+                          --user <שם> --reason <סיבה>"
+    )]
+    Reverse(ReverseArgs),
+    /// תיקון פקודה סופית: סטורנו ופקודה חדשה
+    #[command(
+        help_template = "{about}\n\nשימוש: {usage}\n\n{positionals}\n\n{options}",
+        override_usage = "auden --book <מספר עסק> journal correct <מזהה> --date <תאריך> \
+                          --user <שם> --reason <סיבה> [אפשרויות]"
+    )]
+    Correct(CorrectArgs),
     /// מחיקת טיוטה
     #[command(
         help_template = "{about}\n\nשימוש: {usage}\n\n{positionals}\n\n{options}",
@@ -123,6 +137,40 @@ pub struct EditArgs {
     /// סיבת העדכון
     #[arg(long, value_name = "סיבה")]
     reason: String,
+}
+
+#[derive(Args)]
+pub struct ReverseArgs {
+    /// מזהה הפקודה, כפי שמופיע ב-journal list
+    #[arg(value_name = "מזהה")]
+    id: i64,
+    /// תאריך הסטורנו (YYYY-MM-DD)
+    #[arg(long, value_name = "תאריך")]
+    date: String,
+    /// שם המשתמש המעדכן
+    #[arg(long, value_name = "שם")]
+    user: String,
+    /// סיבת הביטול
+    #[arg(long, value_name = "סיבה")]
+    reason: String,
+}
+
+#[derive(Args)]
+pub struct CorrectArgs {
+    #[command(flatten)]
+    storno: ReverseArgs,
+    /// תאריך הפקודה החדשה (ברירת מחדל: תאריך המקור)
+    #[arg(long, value_name = "תאריך")]
+    new_date: Option<String>,
+    /// תיאור חדש
+    #[arg(long, value_name = "תיאור")]
+    description: Option<String>,
+    /// שורת חובה. שורות חדשות מחליפות את כל שורות הפקודה
+    #[arg(long, value_name = "חשבון:סכום")]
+    debit: Vec<String>,
+    /// שורת זכות
+    #[arg(long, value_name = "חשבון:סכום")]
+    credit: Vec<String>,
 }
 
 #[derive(Args)]
@@ -258,6 +306,36 @@ fn edit(book: &BookDb, args: EditArgs) -> Result<(), CliError> {
     Ok(())
 }
 
+fn reverse(book: &BookDb, args: ReverseArgs) -> Result<(), CliError> {
+    let by = Signature {
+        user: &args.user,
+        reason: &args.reason,
+    };
+    let storno = book.reverse(args.id, parse_date(&args.date)?, by)?;
+    println!("נקלטה פקודת סטורנו, מספר {storno}");
+    Ok(())
+}
+
+fn correct(book: &BookDb, args: CorrectArgs) -> Result<(), CliError> {
+    let lines = parse_lines(&args.debit, &args.credit)?;
+    let changes = EntryEdit {
+        date: args.new_date.as_deref().map(parse_date).transpose()?,
+        description: args.description,
+        lines: (!lines.is_empty()).then_some(lines),
+    };
+    let storno = args.storno;
+    let by = Signature {
+        user: &storno.user,
+        reason: &storno.reason,
+    };
+    let done = book.correct(storno.id, parse_date(&storno.date)?, &changes, by)?;
+    println!(
+        "נקלטו פקודת סטורנו, מספר {}, ופקודה מתוקנת, מספר {}",
+        done.storno, done.correction
+    );
+    Ok(())
+}
+
 fn list(book: &BookDb, args: ListArgs) -> Result<(), CliError> {
     let source = |code: String| {
         SourceKind::ALL
@@ -354,6 +432,8 @@ pub fn run(command: JournalCommand, db_path: &Path, business: &str) -> Result<()
             println!("{message}, מספר {}", posted.id);
         }
         JournalCommand::Edit(args) => edit(&book, args)?,
+        JournalCommand::Reverse(args) => reverse(&book, args)?,
+        JournalCommand::Correct(args) => correct(&book, args)?,
         JournalCommand::List(args) => list(&book, args)?,
         JournalCommand::Show { id } => show(&book, id)?,
         JournalCommand::Delete { id, reason } => {

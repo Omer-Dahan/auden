@@ -413,17 +413,20 @@ fn a_bank_linked_entry_keeps_its_date_and_lines() {
 
     let err = book.edit_entry("העברה", 1, &moved(12), BY).unwrap_err();
     assert!(
-        matches!(err, StoreError::Edit(EditError::BankMatched(_))),
+        matches!(err, StoreError::Edit(EditError::FinalEntry(refused)) if refused == id),
         "{err}"
     );
-    assert!(err.to_string().contains("בדף הבנק מתאריך 2026-03-11"));
     let detail = book.entry_detail(id).unwrap();
     assert_eq!(detail.source.kind, SourceKind::Manual);
     assert_eq!(
         detail.locks,
         [EntryLock::BankMatched("2026-03-11".to_owned())]
     );
-    assert_eq!(detail.locks[0].message(), err.to_string());
+    assert!(
+        detail.locks[0]
+            .message()
+            .contains("בדף הבנק מתאריך 2026-03-11")
+    );
     assert_eq!(book.edit_entry("העברה", 1, &rename(), BY).unwrap(), 1);
 }
 

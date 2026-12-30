@@ -18,15 +18,26 @@ const PINNED_DB: &str = "מסד הנתונים נקבע בהפעלת השרת, �
 const UNKNOWN_ARGUMENT: &str = "אפשרות לא מוכרת";
 const INVALID_VALUE: &str = "ערך לא תקין";
 
+/// Commands a person runs, not an agent: they decide what enters the books, or reopen what was
+/// closed.
+const EXCLUDED: [&str; 5] = [
+    "journal_release",
+    "journal_reverse",
+    "journal_correct",
+    "opening_close",
+    "opening_reopen",
+];
+
 pub struct Tool {
     path: Vec<String>,
     command: Command,
 }
 
-/// Every runnable command of the CLI, in the order of its help.
+/// Every runnable command of the CLI but the excluded ones, in the order of its help.
 pub fn all() -> Vec<Tool> {
     let mut tools = Vec::new();
     collect(&auden_cli::command(), &mut Vec::new(), &mut tools);
+    tools.retain(|tool| !EXCLUDED.contains(&tool.name().as_str()));
     tools
 }
 

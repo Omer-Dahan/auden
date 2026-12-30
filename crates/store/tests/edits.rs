@@ -163,12 +163,16 @@ fn row(
 }
 
 fn post_manual(book: &BookDb) -> i64 {
+    post_manual_as(book, EntryStatus::Open)
+}
+
+fn post_manual_as(book: &BookDb, status: EntryStatus) -> i64 {
     let entry = JournalEntry {
         date: date(2),
         reference: "ידני".to_owned(),
         number: 1,
         description: "שכירות".to_owned(),
-        status: EntryStatus::Open,
+        status,
         lines: vec![
             line(OFFICE, Side::Debit, 5_000),
             line(PAYABLE, Side::Credit, 5_000),
@@ -248,9 +252,9 @@ fn a_card_keeps_a_kind_that_fits_its_invoices() {
 }
 
 #[test]
-fn a_hand_posted_entry_is_edited_with_an_audit_trail() {
+fn a_hand_posted_draft_is_edited_with_an_audit_trail() {
     let (_dir, book, _) = new_book(VatStatus::Liable);
-    let id = post_manual(&book);
+    let id = post_manual_as(&book, EntryStatus::Draft);
     let edit = EntryEdit {
         date: Some(date(4)),
         description: None,

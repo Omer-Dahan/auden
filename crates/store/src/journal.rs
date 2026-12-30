@@ -8,7 +8,9 @@ use chrono::NaiveDate;
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 
-use crate::{BookDb, EditError, StoreError, cheque, edit, project, receipt};
+use crate::{
+    BookDb, EditError, EntryEdit, Signature, StoreError, cheque, doc_admin, edit, project, receipt,
+};
 
 pub(crate) const SELECT: &str =
     "SELECT id, date, reference, number, description, status FROM journal_entry";
@@ -26,6 +28,13 @@ pub enum PostOutcome {
 pub struct Posted {
     pub id: i64,
     pub outcome: PostOutcome,
+}
+
+/// The entries a correction wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Corrected {
+    pub storno: i64,
+    pub correction: i64,
 }
 
 /// Where an entry came from.
@@ -197,6 +206,53 @@ impl BookDb {
         self.audit(&tx, "journal-delete", &subject)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Cancels a final entry posted by hand with a storno dated `date`, under the same
+    /// reference. Returns the id of the storno.
+    pub fn reverse(&self, id: i64, date: NaiveDate, by: Signature<'_>) -> Result<i64, StoreError> {
+        edit::require_signed(by)?;
+        let tx = self.write()?;
+        let (entry, storno) = storno_in(&tx, id, date, by)?;
+        link(&tx, id, storno, None, by)?;
+        let subject = format!("{}, {}", subject(&entry), by.reason.trim());
+        self.audit(&tx, "journal-reverse", &subject)?;
+        tx.commit()?;
+        Ok(storno)
+    }
+
+    /// [`Self::reverse`] and, in the same transaction, a new final entry: the old one with the
+    /// parts of `edit` replaced. Without a new date it keeps the date of the old one.
+    pub fn correct(
+        &self,
+        id: i64,
+        storno_date: NaiveDate,
+        edit: &EntryEdit,
+        by: Signature<'_>,
+    ) -> Result<Corrected, StoreError> {
+        edit::require_signed(by)?;
+        let tx = self.write()?;
+        let (entry, storno) = storno_in(&tx, id, storno_date, by)?;
+        let mut new = JournalEntry {
+            date: edit.date.unwrap_or(entry.date),
+            description: edit
+                .description
+                .as_deref()
+                .map_or_else(|| entry.description.clone(), |text| text.trim().to_owned()),
+            lines: edit.lines.clone().unwrap_or_else(|| entry.lines.clone()),
+            ..entry.clone()
+        };
+        if new == entry {
+            return Err(EditError::NothingToCorrect.into());
+        }
+        new.number = next_number(&tx, &entry.reference)?;
+        new.validate()?;
+        let correction = insert(&tx, &new)?;
+        link(&tx, id, storno, Some(correction), by)?;
+        let subject = format!("{}, {}", subject(&entry), by.reason.trim());
+        self.audit(&tx, "journal-correct", &subject)?;
+        tx.commit()?;
+        Ok(Corrected { storno, correction })
     }
 
     /// Entries of both statuses dated within the period, both ends included, oldest first.
@@ -451,6 +507,104 @@ pub(crate) fn require_unowned(
         Some(lock) => Err(lock.into()),
         None => Ok(()),
     }
+}
+
+/// Refuses a new date or new lines in a final entry that no source record may change.
+pub(crate) fn require_editable(
+    conn: &Connection,
+    id: i64,
+    entry: &JournalEntry,
+) -> Result<(), StoreError> {
+    if entry.status == EntryStatus::Open && read_source(conn, id, entry)?.name.is_none() {
+        return Err(EditError::FinalEntry(id).into());
+    }
+    Ok(())
+}
+
+/// Writes the storno of a final entry posted by hand. Returns the entry and the storno's id.
+/// A bank match stays on the original.
+fn storno_in(
+    conn: &Connection,
+    id: i64,
+    date: NaiveDate,
+    by: Signature<'_>,
+) -> Result<(JournalEntry, i64), StoreError> {
+    let (_, mut entry) = conn
+        .query_row(&format!("{SELECT} WHERE id = ?1"), [id], header_from_row)
+        .optional()?
+        .ok_or(EditError::EntryIdNotFound(id))?;
+    entry.lines = read_lines(conn, id)?;
+    // An entry of a source, a pad invoice included, is cancelled at the source.
+    if let Some(name) = read_source(conn, id, &entry)?.name {
+        return Err(EditError::GeneratedEntry(name).into());
+    }
+    if entry.status == EntryStatus::Draft {
+        return Err(EditError::DraftStorno(id).into());
+    }
+    let storno: Option<i64> = conn
+        .query_row(
+            "SELECT storno_id FROM journal_reversal WHERE entry_id = ?1",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(storno) = storno {
+        return Err(EditError::AlreadyReversed(id, storno).into());
+    }
+    let is_storno: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM journal_reversal WHERE storno_id = ?1)",
+        [id],
+        |row| row.get(0),
+    )?;
+    if is_storno {
+        return Err(EditError::StornoOfStorno(id).into());
+    }
+    let storno = JournalEntry {
+        date,
+        number: next_number(conn, &entry.reference)?,
+        description: format!(
+            "סטורנו {} {}: {}",
+            entry.reference,
+            entry.number,
+            by.reason.trim()
+        ),
+        lines: doc_admin::reversed(entry.lines.clone()),
+        ..entry.clone()
+    };
+    storno.validate()?;
+    let storno = insert(conn, &storno)?;
+    Ok((entry, storno))
+}
+
+fn next_number(conn: &Connection, reference: &str) -> Result<u32, StoreError> {
+    let number = conn.query_row(
+        "SELECT MAX(number) + 1 FROM journal_entry WHERE reference = ?1",
+        [reference],
+        |row| row.get(0),
+    )?;
+    Ok(number)
+}
+
+/// Links a storno, and its correction, to the original, and logs who did it and why.
+fn link(
+    conn: &Connection,
+    id: i64,
+    storno: i64,
+    correction: Option<i64>,
+    by: Signature<'_>,
+) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT INTO journal_reversal (entry_id, storno_id, correction_id) VALUES (?1, ?2, ?3)",
+        params![id, storno, correction],
+    )?;
+    let change = |field, new: i64| edit::Change {
+        field,
+        old: String::new(),
+        new: new.to_string(),
+    };
+    let mut changes = vec![change("storno", storno)];
+    changes.extend(correction.map(|correction| change("correction", correction)));
+    edit::audit(conn, "journal", id, by, &changes)
 }
 
 /// Refuses an entry with a line matched to the bank statement.

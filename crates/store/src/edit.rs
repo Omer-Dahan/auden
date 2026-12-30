@@ -21,7 +21,7 @@ pub enum EditError {
     EmptyReason,
     #[error("לא נמצאה פקודה עם אסמכתא {0} ומספר {1}")]
     EntryNotFound(String, u32),
-    #[error("הפקודה שייכת למקור: {0}. יש לעדכן את המקור עצמו ולא את הפקודה")]
+    #[error("הפקודה נוצרה מ{0}. מתקנים במסמך")]
     GeneratedEntry(String),
     #[error("חשבונית מפנקס מספר {0} בוטלה או זוכתה, אי אפשר לשנות את פקודתה")]
     ReversedInvoice(u32),
@@ -33,6 +33,18 @@ pub enum EditError {
     EntryIdNotFound(i64),
     #[error("פקודה מספר {0} אינה טיוטה, פקודה סופית לא נמחקת ולא נקלטת שוב")]
     NotDraft(i64),
+    #[error(
+        "פקודה מספר {0} סופית, בה אפשר לתקן רק את התיאור. לתיקון תאריך או שורות: journal correct"
+    )]
+    FinalEntry(i64),
+    #[error("פקודה מספר {0} היא טיוטה, טיוטה עורכים או מוחקים ולא מבטלים בסטורנו")]
+    DraftStorno(i64),
+    #[error("פקודה מספר {0} כבר בוטלה בסטורנו, בפקודה מספר {1}")]
+    AlreadyReversed(i64, i64),
+    #[error("פקודה מספר {0} היא פקודת סטורנו, אי אפשר לבטל אותה בסטורנו נוסף")]
+    StornoOfStorno(i64),
+    #[error("לא צוין שינוי, לביטול בלבד: journal reverse")]
+    NothingToCorrect,
     #[error("לכרטיס {0} יש מסמכי מכירה, קבלות או ריטיינרים, אי אפשר להפוך אותו לספק בלבד")]
     HasSales(i64),
     #[error("לכרטיס {0} יש חשבוניות ספק, אי אפשר להפוך אותו ללקוח בלבד")]
@@ -88,10 +100,10 @@ pub struct EditAuditRow {
     pub new: String,
 }
 
-struct Change {
-    field: &'static str,
-    old: String,
-    new: String,
+pub(crate) struct Change {
+    pub(crate) field: &'static str,
+    pub(crate) old: String,
+    pub(crate) new: String,
 }
 
 fn change(changes: &mut Vec<Change>, field: &'static str, old: String, new: String) {
@@ -149,8 +161,8 @@ impl BookDb {
         Ok(count)
     }
 
-    /// Edits an entry that no source record owns: one posted by hand, or that of a pad invoice.
-    /// The result must still balance. Returns the number of changed fields.
+    /// Edits a draft, or the entry of a pad invoice. In a final entry posted by hand only the
+    /// description changes, the rest goes through [`Self::correct`]. The result must still balance. Returns the number of changed fields.
     pub fn edit_entry(
         &self,
         reference: &str,
@@ -191,6 +203,7 @@ impl BookDb {
             return Ok(0);
         }
         if new.date != entry.date || new.lines != entry.lines {
+            journal::require_editable(&tx, id, &entry)?;
             journal::require_unmatched(&tx, id)?;
         }
         write_entry(&tx, id, &entry, &new)?;
@@ -306,7 +319,7 @@ impl BookDb {
     }
 }
 
-fn require_signed(by: Signature<'_>) -> Result<(), EditError> {
+pub(crate) fn require_signed(by: Signature<'_>) -> Result<(), EditError> {
     if by.user.trim().is_empty() {
         return Err(EditError::EmptyUser);
     }
@@ -467,7 +480,7 @@ fn invoice_changes(
     changes
 }
 
-fn audit(
+pub(crate) fn audit(
     conn: &Connection,
     entity: &str,
     id: i64,

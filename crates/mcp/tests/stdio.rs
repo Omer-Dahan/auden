@@ -108,6 +108,17 @@ fn lists_one_typed_tool_per_leaf_command() {
     let tools = list["result"]["tools"].as_array().unwrap();
     let mut expected = Vec::new();
     leaves(&auden_cli::command(), "", &mut expected);
+    let excluded = [
+        "journal_release",
+        "journal_reverse",
+        "journal_correct",
+        "opening_close",
+        "opening_reopen",
+    ];
+    for name in excluded {
+        assert!(expected.iter().any(|leaf| leaf == name), "{name}");
+    }
+    expected.retain(|name| !excluded.contains(&name.as_str()));
     let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(names, expected);
     for name in [
@@ -215,8 +226,10 @@ fn calls_tools_on_a_temporary_book() {
     let (text, failed) = server.call("customer_list", json!({ "nope": 1 }));
     assert!(failed && text.contains("אפשרות לא מוכרת"), "{text}");
 
-    let reply = server.request("tools/call", json!({ "name": "no_such" }));
-    assert_eq!(reply["error"]["code"], -32602);
+    for name in ["no_such", "journal_reverse"] {
+        let reply = server.request("tools/call", json!({ "name": name }));
+        assert_eq!(reply["error"]["code"], -32602, "{name}");
+    }
     server.send("not json");
     assert_eq!(server.reply()["error"]["code"], -32700);
 }

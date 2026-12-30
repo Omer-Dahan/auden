@@ -442,7 +442,7 @@ fn unused_surplus(conn: &Connection, document: i64) -> Result<i64, StoreError> {
     Ok(surplus)
 }
 
-fn reversed(lines: Vec<JournalLine>) -> Vec<JournalLine> {
+pub(crate) fn reversed(lines: Vec<JournalLine>) -> Vec<JournalLine> {
     lines
         .into_iter()
         .map(|line| JournalLine {
