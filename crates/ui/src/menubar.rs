@@ -46,6 +46,7 @@ pub enum Target {
     /// The deposits page on this tab.
     Deposits(deposits::Tab),
     Import,
+    Backup,
 }
 
 impl EventEmitter<Target> for Menubar {}
@@ -266,6 +267,10 @@ fn target(category: &str, command: &str) -> Option<Target> {
         ("דוחות", "מאזן בוחן") => Target::Report("trial-balance"),
         ("דוחות", "כרטסת הנהלת חשבונות") => Target::Ledger,
         ("הגדרות", "פרטי עסק") => Target::Settings,
+        // A backup file is also what moves a business to another computer.
+        ("תחזוקה", "גיבוי נתונים" | "יצוא נתונים למחשב אחר") => {
+            Target::Backup
+        }
         ("תחזוקה", "יבוא נתונים מתוכנה זרה") => Target::Import,
         _ => return None,
     })
@@ -725,6 +730,7 @@ mod tests {
             Target::Deposits(deposits::Tab::Report),
             Target::Sales("month"),
             Target::Settings,
+            Target::Backup,
         ] {
             assert!(targets.contains(&wanted), "{wanted:?}");
         }

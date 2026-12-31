@@ -24,6 +24,9 @@
 //! On bank, with `AUDEN_DEMO=1`, `empty|statement|match|entry|undo|reconciled|report` enters the demo company
 //! and shows an account with no
 //! statement, with open rows, fully matched, or the reconciliation report.
+//! On backup, with `AUDEN_DEMO=1`, `empty|list|damaged|failed` shows the page with no backups,
+//! a few, an unreadable one or a failed run, and `closing|close-ask|close-failed` the question of
+//! a closing window. On home `backup-old` shows the strip of an old backup.
 //! On sales `month|customer|item` picks the view, with the same `-export` suffix.
 //! On settings `changed|saved` types a new VAT rate (and saves it), `invalid` saves refused
 //! values and `month` opens the fiscal month list; `home-changed|home-saved` edits the home screen
@@ -39,6 +42,7 @@
 //! `AUDEN_DIALOG=help` opens the shortcuts sheet, on any page.
 //! `AUDEN_PAGE=kit` is the components gallery, for visual review only.
 
+mod backup;
 mod bank;
 mod brand;
 mod businesses;

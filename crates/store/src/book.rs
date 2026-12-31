@@ -280,10 +280,10 @@ impl BusinessDb {
             Ok(())
         });
         if let Some(file) = &backed_up {
-            upgrade::log(&self.conn, Some(number.as_str()), Ok(file));
+            upgrade::log(&self.conn, Some(number.as_str()), "upgrade", Ok(file));
         }
         if let Err(error @ StoreError::UpgradeBackup { .. }) = &opened {
-            upgrade::log(&self.conn, Some(number.as_str()), Err(error));
+            upgrade::log(&self.conn, Some(number.as_str()), "upgrade", Err(error));
         }
         let conn = opened?;
         settings::copy_header(&conn, &business)?;

@@ -13,6 +13,8 @@ const STAMP: &str = "%Y-%m-%d_%H%M%S";
 const STAMP_LEN: usize = "2026-12-31_091500".len();
 /// The owner named by the backups of the registry, where a book backup has a business number.
 const REGISTRY: &str = "registry";
+/// How many of the newest automatic backups are kept unless the user chose otherwise.
+pub(crate) const KEEP: u32 = 10;
 /// Not the extension of a business backup, so that the registry's copies are not listed as ones.
 const REGISTRY_EXTENSION: &str = "registry-backup";
 
@@ -23,7 +25,7 @@ pub(crate) fn backups_dir(registry: &Path) -> PathBuf {
 
 /// Why a backup was taken, which decides how long it is kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Reason {
+pub(crate) enum Reason {
     Manual,
     Automatic,
     /// Before an upgrade or a restore.
@@ -75,7 +77,7 @@ fn back_up(
             build(partial)?;
             backup::check_integrity(&backup::open_source(partial)?, partial)
         })?;
-        remove_expired(dir, owner, extension, now);
+        remove_expired(dir, owner, extension, now, KEEP);
         Ok(target)
     };
     written().map_err(|cause| StoreError::UpgradeBackup {
@@ -87,18 +89,23 @@ fn back_up(
 
 /// Adds a line to the run log in the registry. The log only reports, so failing to write it does
 /// not stop the work it reports on.
-pub(crate) fn log(registry: &Connection, number: Option<&str>, run: Result<&Path, &StoreError>) {
+pub(crate) fn log(
+    registry: &Connection,
+    number: Option<&str>,
+    reason: &str,
+    run: Result<&Path, &StoreError>,
+) {
     let file = run.ok().map(|path| path.display().to_string());
     let error = run.err().map(ToString::to_string);
     let _ = registry.execute(
         "INSERT INTO backup_log (at, number, reason, file, error) \
-         VALUES (?1, ?2, 'upgrade', ?3, ?4)",
-        params![Local::now().to_rfc3339(), number, file, error],
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![Local::now().to_rfc3339(), number, reason, file, error],
     );
 }
 
 /// When and why the backup in `path` was taken, if it is named as one of `owner`'s.
-fn parse(path: &Path, owner: &str, extension: &str) -> Option<(NaiveDateTime, Reason)> {
+pub(crate) fn parse(path: &Path, owner: &str, extension: &str) -> Option<(NaiveDateTime, Reason)> {
     if path.extension()? != extension {
         return None;
     }
@@ -107,7 +114,9 @@ fn parse(path: &Path, owner: &str, extension: &str) -> Option<(NaiveDateTime, Re
     let taken = NaiveDateTime::parse_from_str(stamp, STAMP).ok()?;
     let reason = match rest.strip_prefix('_')?.strip_prefix(owner)? {
         "" => Reason::Manual,
-        "_auto" => Reason::Automatic,
+        // A second one within the same second.
+        other if other.starts_with('-') => Reason::Manual,
+        other if other.starts_with("_auto") => Reason::Automatic,
         other if other.starts_with("_upgrade") || other.starts_with("_restore") => Reason::Safety,
         _ => return None,
     };
@@ -115,7 +124,13 @@ fn parse(path: &Path, owner: &str, extension: &str) -> Option<(NaiveDateTime, Re
 }
 
 /// A file that cannot be listed or removed now is left for the next time.
-fn remove_expired(dir: &Path, owner: &str, extension: &str, now: NaiveDateTime) {
+pub(crate) fn remove_expired(
+    dir: &Path,
+    owner: &str,
+    extension: &str,
+    now: NaiveDateTime,
+    keep: u32,
+) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -127,7 +142,7 @@ fn remove_expired(dir: &Path, owner: &str, extension: &str, now: NaiveDateTime) 
             Some((path, parsed))
         })
         .unzip();
-    for index in expired(&taken, now) {
+    for index in expired(&taken, now, keep) {
         let _ = std::fs::remove_file(&paths[index]);
     }
 }
@@ -136,10 +151,10 @@ fn remove_expired(dir: &Path, owner: &str, extension: &str, now: NaiveDateTime) 
 ///
 /// | reason | kept |
 /// |---|---|
-/// | automatic | the last 10, the last of each of 30 days, the last of each of 12 months |
+/// | automatic | the last `keep`, the last of each of 30 days, the last of each of 12 months |
 /// | before an upgrade or a restore | 90 days, and always the last 3 |
 /// | manual | always |
-fn expired(backups: &[(NaiveDateTime, Reason)], now: NaiveDateTime) -> Vec<usize> {
+fn expired(backups: &[(NaiveDateTime, Reason)], now: NaiveDateTime, keep: u32) -> Vec<usize> {
     let mut newest_first: Vec<usize> = (0..backups.len()).collect();
     newest_first.sort_by_key(|&index| std::cmp::Reverse(backups[index].0));
     let month = |at: NaiveDateTime| at.year() * 12 + at.month0() as i32;
@@ -160,7 +175,9 @@ fn expired(backups: &[(NaiveDateTime, Reason)], now: NaiveDateTime) -> Vec<usize
                 automatic += 1;
                 let of_day = last_day.replace(taken.date()) != Some(taken.date());
                 let of_month = last_month.replace(month(taken)) != Some(month(taken));
-                automatic <= 10 || of_day && age < 30 || of_month && month(now) - month(taken) < 12
+                automatic <= keep
+                    || of_day && age < 30
+                    || of_month && month(now) - month(taken) < 12
             }
         };
         if !kept {
@@ -195,7 +212,7 @@ mod tests {
             if day % 50 == 0 {
                 kept.push((at(day, 13), Reason::Manual));
             }
-            let mut gone = expired(&kept, at(day, 18));
+            let mut gone = expired(&kept, at(day, 18), KEEP);
             gone.sort_unstable_by(|a, b| b.cmp(a));
             for index in gone {
                 kept.remove(index);
@@ -227,7 +244,7 @@ mod tests {
     #[test]
     fn the_last_three_safety_backups_outlive_90_days() {
         let backups: Vec<_> = (0..5).map(|day| (at(day, 9), Reason::Safety)).collect();
-        assert_eq!(expired(&backups, at(400, 9)), [1, 0]);
+        assert_eq!(expired(&backups, at(400, 9), KEEP), [1, 0]);
     }
 
     #[test]

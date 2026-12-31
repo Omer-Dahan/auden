@@ -3,7 +3,7 @@
 #   crates/ui/tools/screenshot.sh [out.png] [light|dark] [page]
 # The page is launcher (all businesses) or a page id of the open book's workspace (home,
 # customers, documents, receipts, deposits, donations, expenses, sales, reports, settings, import,
-# bank, ledger).
+# bank, ledger, backup).
 # kit is the gallery of components in their states; AUDEN_SIZE=1024x2400 shows all of it.
 # AUDEN_DEMO=1 fills it with sample data; AUDEN_DB and AUDEN_BOOK show real files.
 # AUDEN_SIZE=<w>x<h> sizes screen and window; AUDEN_DIALOG=add|invalid opens the add dialog,
@@ -29,6 +29,9 @@
 # statement, with open rows, fully matched, or the reconciliation report; match|entry|undo opens
 # that panel of a row.
 # On donations, with AUDEN_DEMO=1, sample issues a few donations; sample-export writes the CSV.
+# On backup, with AUDEN_DEMO=1, empty|list|damaged|failed shows the page with no backups, a few,
+# an unreadable one or a failed run, and closing|close-ask|close-failed the question of a closing
+# window. On home backup-old shows the strip of an old backup.
 # On sales month|customer|item picks the view, with the same -export suffix.
 # On settings changed|saved types a new VAT rate (and saves it), invalid saves refused values and
 # month opens the fiscal month list; with AUDEN_DEMO=1 donation saves a public institution.

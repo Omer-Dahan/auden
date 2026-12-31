@@ -1,6 +1,7 @@
 //! The window's frame: the launcher of all businesses, or one business's workspace with the
 //! category bar across the top and the page under it.
 
+use crate::backup::{self, Answer, Backups, Closing};
 use crate::bank::{self, Banking};
 use crate::brand;
 use crate::card_match::CardMatching;
@@ -24,6 +25,7 @@ use crate::sales_reports::SalesReports;
 use crate::settings::Settings;
 use crate::supplier_payments::SupplierPayments;
 use crate::theme as th;
+use auden_store::{BackupWarning, OnClose};
 use chrono::Datelike;
 use gpui::{
     AnyElement, Context, Div, Entity, FocusHandle, KeyDownEvent, Window, WindowControlArea, div,
@@ -48,10 +50,11 @@ enum Page {
     Sales,
     Settings,
     Import,
+    Backup,
 }
 
 impl Page {
-    const ALL: [Page; 16] = [
+    const ALL: [Page; 17] = [
         Page::Home,
         Page::Customers,
         Page::Journal,
@@ -68,6 +71,7 @@ impl Page {
         Page::Ledger,
         Page::Settings,
         Page::Import,
+        Page::Backup,
     ];
 
     fn name(self) -> &'static str {
@@ -88,6 +92,7 @@ impl Page {
             Page::Sales => "דוחות מכירות",
             Page::Settings => "הגדרות",
             Page::Import => "יבוא נתונים",
+            Page::Backup => "גיבוי",
         }
     }
 
@@ -110,6 +115,7 @@ impl Page {
             Page::Ledger => "תנועות החשבון ויתרה מצטברת".to_owned(),
             Page::Settings => "מע\"מ, שנת מס, פרטים להדפסה ומסך הבית".to_owned(),
             Page::Import => "העברת נתונים מתוכנה אחרת".to_owned(),
+            Page::Backup => "קובץ אחד לעסק, נבדק כשהוא נכתב".to_owned(),
         }
     }
 
@@ -127,7 +133,7 @@ impl Page {
             Page::Receipts | Page::Deposits | Page::Donations => Some(2),
             Page::Reports | Page::Ledger => Some(3),
             Page::Settings => Some(4),
-            Page::Import => Some(5),
+            Page::Import | Page::Backup => Some(5),
         }
     }
 
@@ -156,7 +162,8 @@ impl Page {
             | Page::Bank
             | Page::Reports
             | Page::Sales
-            | Page::Deposits => {
+            | Page::Deposits
+            | Page::Backup => {
                 return None;
             }
         })
@@ -181,6 +188,7 @@ impl Page {
             Page::Sales => "sales",
             Page::Settings => "settings",
             Page::Import => "import",
+            Page::Backup => "backup",
         }
     }
 }
@@ -223,6 +231,16 @@ pub struct Shell {
     sales: Entity<SalesReports>,
     settings: Entity<Settings>,
     import: Entity<Import>,
+    backups: Entity<Backups>,
+    /// What the home screen says about the backups of the entered business.
+    backup_warning: Option<BackupWarning>,
+    /// The demo is thrown away, so closing it backs nothing up.
+    close_backup: bool,
+    closing: Option<Closing>,
+    /// Counts the answers, so that a backup that finishes after one is ignored.
+    close_run: u32,
+    /// The focus handles of the closing question: back up, close, stay.
+    close_buttons: [FocusHandle; 3],
     menubar: Entity<Menubar>,
     /// The shortcuts sheet, while open: what had the focus before it.
     help: Option<Option<FocusHandle>>,
@@ -311,6 +329,15 @@ impl Shell {
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
         let import = cx.new(|cx| Import::new(source.db.clone(), source.book.clone(), cx));
         cx.observe(&import, |_, _, cx| cx.notify()).detach();
+        let backups = cx.new(|_| Backups::new(source.db.clone(), source.book.clone()));
+        cx.observe(&backups, |_, _, cx| cx.notify()).detach();
+        let shell = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            // A shell that is gone has nothing left to keep.
+            shell
+                .update(cx, |shell, cx| shell.should_close(window, cx))
+                .unwrap_or(true)
+        });
         cx.subscribe(&bank, |this, _, &bank::Event::Import(account), cx| {
             this.show(Page::Import, cx);
             this.import.update(cx, |view, cx| {
@@ -367,6 +394,9 @@ impl Shell {
                     .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
                 this.import
                     .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
+                this.backups
+                    .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
+                this.backup_warning = this.read_warning();
             }
             this.dashboard = load_dashboard(&this.source);
             cx.notify();
@@ -466,6 +496,9 @@ impl Shell {
         if !in_launcher && page == Page::Import {
             import.update(cx, |view, cx| view.script(dialog, cx));
         }
+        if !in_launcher && page == Page::Backup {
+            backups.update(cx, |view, cx| view.script(dialog, cx));
+        }
         let dashboard = load_dashboard(&source);
         let mut shell = Shell {
             help: None,
@@ -491,6 +524,12 @@ impl Shell {
             sales,
             settings,
             import,
+            backups,
+            backup_warning: None,
+            close_backup: !demo,
+            closing: None,
+            close_run: 0,
+            close_buttons: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             menubar,
             gallery,
             focus,
@@ -500,7 +539,144 @@ impl Shell {
         if dialog == "help" {
             shell.open_help(window, cx);
         }
+        if !shell.in_launcher {
+            shell.backup_warning = shell.read_warning();
+        }
+        if demo && !shell.in_launcher {
+            let last = chrono::Local::now().date_naive() - chrono::Days::new(9);
+            let failed = || Closing::Failed("אין הרשאה לכתוב בתיקיית הגיבויים".to_owned());
+            match dialog {
+                "backup-old" => shell.backup_warning = Some(BackupWarning::Old(Some(last))),
+                "closing" => shell.ask_close(Closing::Running, window, cx),
+                "close-ask" => shell.ask_close(Closing::Ask, window, cx),
+                "close-failed" => shell.ask_close(failed(), window, cx),
+                _ => {}
+            }
+        }
         shell
+    }
+
+    /// The open business, unless the launcher is shown.
+    fn entered(&self) -> Option<&str> {
+        self.source.book.as_deref().filter(|_| !self.in_launcher)
+    }
+
+    /// The demo has no backups and would always warn.
+    fn read_warning(&self) -> Option<BackupWarning> {
+        let number = self.source.book.as_deref().filter(|_| self.close_backup)?;
+        backup::warning(&self.source.db, number)
+    }
+
+    fn on_close_setting(&self, number: &str) -> OnClose {
+        let settings = backup::run(&self.source.db, number, |db, _| db.backup_settings());
+        settings.map(|s| s.on_close).unwrap_or_default()
+    }
+
+    /// Whether the window may close now. A changed book is backed up first, and the window is
+    /// then closed from here.
+    fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.closing.is_some() {
+            return false;
+        }
+        let Some(number) = self.entered().filter(|_| self.close_backup) else {
+            return true;
+        };
+        match self.on_close_setting(number) {
+            OnClose::Never => true,
+            OnClose::Always => {
+                self.close_with_backup(window, cx);
+                false
+            }
+            OnClose::Ask => {
+                let needed = backup::run(&self.source.db, number, |db, number| {
+                    db.backup_needed(number)
+                });
+                // A comparison that failed leaves the question to the backup itself.
+                if needed == Ok(false) {
+                    return true;
+                }
+                self.ask_close(Closing::Ask, window, cx);
+                false
+            }
+        }
+    }
+
+    fn ask_close(&mut self, closing: Closing, window: &mut Window, cx: &mut Context<Self>) {
+        kit::close_menu();
+        self.menubar.update(cx, |bar, cx| bar.close(cx));
+        self.help = None;
+        // The safe choice: back up where it is offered, else stay.
+        let [backup, _, stay] = &self.close_buttons;
+        let first = match closing {
+            Closing::Ask => backup,
+            _ => stay,
+        };
+        window.focus(first, cx);
+        self.closing = Some(closing);
+        cx.notify();
+    }
+
+    fn close_with_backup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(number) = self.entered().map(str::to_owned) else {
+            return window.remove_window();
+        };
+        self.close_run += 1;
+        let run = self.close_run;
+        self.ask_close(Closing::Running, window, cx);
+        let db = self.source.db.clone();
+        let job = cx.background_executor().spawn(async move {
+            backup::run(&db, &number, |db, number| db.backup_if_changed(number))
+        });
+        cx.spawn_in(window, async move |shell, cx| {
+            let outcome = job.await;
+            // The shell is gone only when the window closed.
+            let _ = shell.update_in(cx, |shell, window, cx| {
+                if shell.close_run != run {
+                    return;
+                }
+                match outcome {
+                    Ok(_) => window.remove_window(),
+                    Err(error) => shell.ask_close(Closing::Failed(error), window, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn answer_close(&mut self, answer: Answer, window: &mut Window, cx: &mut Context<Self>) {
+        match answer {
+            Answer::Backup => self.close_with_backup(window, cx),
+            Answer::Close => window.remove_window(),
+            Answer::Stay => {
+                self.close_run += 1;
+                self.closing = None;
+                window.focus(&self.page_focus, cx);
+                window.focus_next(cx);
+                cx.notify();
+            }
+        }
+    }
+
+    fn close_question(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let closing = self.closing.as_ref()?;
+        let shell = cx.entity();
+        let answer = move |answer, window: &mut Window, cx: &mut gpui::App| {
+            shell.update(cx, |this, cx| this.answer_close(answer, window, cx))
+        };
+        Some(backup::close_question(closing, &self.close_buttons, answer))
+    }
+
+    /// Back up the entered business as it is left. A failure is logged, and the home screen says
+    /// so on the next visit.
+    fn back_up_on_leaving(&self) {
+        let Some(number) = self.entered().filter(|_| self.close_backup) else {
+            return;
+        };
+        if self.on_close_setting(number) == OnClose::Always {
+            let _ = backup::run(&self.source.db, number, |db, number| {
+                db.backup_if_changed(number)
+            });
+        }
     }
 
     /// Follow a global shortcut.
@@ -611,6 +787,11 @@ impl Shell {
                 &[("Enter", "מתאריך לתאריך"), ("Ctrl+Enter", "ייצוא CSV")]
             }
             Page::Import => &[("Ctrl+Enter", "לשלב הבא"), ("Esc", "שלב אחורה")],
+            Page::Backup => &[
+                ("Ctrl+Enter", "גיבוי עכשיו"),
+                ("↓  ·  ↑  ·  Home  ·  End", "מעבר בין הגיבויים"),
+                ("Enter", "מיקום הקובץ של השורה"),
+            ],
             _ => &[],
         };
         let shell = cx.entity();
@@ -633,7 +814,11 @@ impl Shell {
         }
         self.page = page;
         match page {
-            Page::Home => self.dashboard = load_dashboard(&self.source),
+            Page::Home => {
+                self.dashboard = load_dashboard(&self.source);
+                self.backup_warning = self.read_warning();
+            }
+            Page::Backup => self.backups.update(cx, |view, cx| view.visit(cx)),
             Page::Customers => self.customers.update(cx, |view, cx| view.visit(cx)),
             Page::Journal => self.journal.update(cx, |view, cx| view.visit(cx)),
             Page::Documents => self.documents.update(cx, |view, cx| view.visit(cx)),
@@ -660,6 +845,7 @@ impl Shell {
             Target::Home => self.show(Page::Home, cx),
             Target::Launcher => {
                 kit::close_menu();
+                self.back_up_on_leaving();
                 self.in_launcher = true;
                 self.forward = false;
                 self.launcher.update(cx, |view, cx| view.visit(cx));
@@ -699,6 +885,7 @@ impl Shell {
             }
             Target::Settings => self.show(Page::Settings, cx),
             Target::Ledger => self.show(Page::Ledger, cx),
+            Target::Backup => self.show(Page::Backup, cx),
             Target::Import => {
                 self.import.update(cx, |view, cx| view.show_steps(cx));
                 self.show(Page::Import, cx);
@@ -933,7 +1120,24 @@ impl Render for Shell {
                     this.show(Page::Expenses, cx);
                     this.expenses.update(cx, |view, cx| view.show_missing(cx));
                 });
-                dashboard::body(&self.dashboard, waiting, missing, all, first, settings)
+                let backup = cx.listener(|this, _, window, cx| {
+                    this.arrive(Target::Backup, window, cx);
+                    this.backups.update(cx, |view, cx| view.backup(cx));
+                });
+                let strip = self.backup_warning.as_ref();
+                let strip = strip.map(|warning| backup::strip(warning, backup));
+                let body = dashboard::body(&self.dashboard, waiting, missing, all, first, settings);
+                match strip {
+                    Some(strip) => kit::groups().child(strip).child(body),
+                    None => body,
+                }
+            }
+            Page::Backup => {
+                let (buttons, body) = self
+                    .backups
+                    .update(cx, |view, cx| (view.actions(cx), view.body(cx)));
+                actions = buttons;
+                body
             }
             Page::Customers => {
                 let (buttons, body) = self.customers.update(cx, |view, cx| {
@@ -1161,6 +1365,7 @@ impl Render for Shell {
                 ),
                 Page::Bank => keyed(d, &self.bank, Banking::screen_key, Banking::escape),
                 Page::Deposits => keyed(d, &self.deposits, Deposits::screen_key, Deposits::escape),
+                Page::Backup => keyed(d, &self.backups, Backups::screen_key, |_, _, _, _| {}),
                 Page::Settings => keyed(d, &self.settings, Settings::screen_key, Settings::escape),
                 Page::Import => keyed(d, &self.import, Import::screen_key, Import::escape),
                 Page::Reports => keyed(d, &self.reports, Reports::screen_key, |_, _, _, _| {}),
@@ -1176,12 +1381,14 @@ impl Render for Shell {
             _ => None,
         };
         let help = self.help(cx);
+        let closing = self.close_question(cx);
         self.root(cx).child(
             Self::content()
                 .child(bar)
                 .child(card)
                 .children(dialog)
-                .children(help),
+                .children(help)
+                .children(closing),
         )
     }
 }
@@ -1929,5 +2136,108 @@ mod tests {
         cx.run_until_parked();
         keys(cx, "home enter");
         assert_eq!(state(cx).1, Some(true));
+    }
+
+    fn auto_backups(dir: &std::path::Path) -> usize {
+        let Ok(found) = std::fs::read_dir(dir.join("backups")) else {
+            return 0;
+        };
+        let names = found.map(|entry| entry.unwrap().file_name());
+        names
+            .filter(|name| name.to_string_lossy().contains("_auto"))
+            .count()
+    }
+
+    fn closed(cx: &mut VisualTestContext) -> bool {
+        cx.run_until_parked();
+        cx.cx.windows().is_empty()
+    }
+
+    #[gpui::test]
+    fn closing_a_changed_book_writes_a_backup(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, cx) = open(cx, dir.path(), "");
+        assert!(!cx.simulate_close());
+        assert!(closed(cx));
+        assert_eq!(auto_backups(dir.path()), 1);
+    }
+
+    #[gpui::test]
+    fn closing_an_unchanged_book_writes_none(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (shell, cx) = open(cx, dir.path(), "");
+        let source = shell.read_with(cx, |shell, _| {
+            (shell.source.db.clone(), shell.source.book.clone().unwrap())
+        });
+        backup::run(&source.0, &source.1, |db, number| db.backup_now(number)).unwrap();
+        cx.simulate_close();
+        assert!(closed(cx));
+        assert_eq!(auto_backups(dir.path()), 0);
+    }
+
+    #[gpui::test]
+    fn a_failed_backup_asks_before_closing(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (shell, cx) = open(cx, dir.path(), "");
+        std::fs::write(dir.path().join("backups"), "").unwrap();
+        assert!(!cx.simulate_close());
+        assert!(!closed(cx));
+        let asked =
+            |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.closing.clone());
+        assert!(matches!(asked(cx), Some(Closing::Failed(_))));
+        // The focus starts on staying.
+        press(cx, "enter");
+        assert_eq!(asked(cx), None);
+    }
+
+    #[gpui::test]
+    fn the_backup_page_works_from_the_menu_with_keys(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (shell, cx) = open(cx, dir.path(), "");
+        let menubar = shell.read_with(cx, |shell, _| shell.menubar.clone());
+        menubar.update(cx, |_, cx| cx.emit(Target::Backup));
+        cx.run_until_parked();
+        assert_eq!(page(&shell, cx), "backup");
+        press(cx, "ctrl-enter");
+        cx.run_until_parked();
+        let written = std::fs::read_dir(dir.path().join("backups")).unwrap();
+        assert_eq!(written.count(), 1);
+        // From the button to the list's one tab stop, then Enter shows where the file is.
+        let shown = |cx: &mut VisualTestContext| {
+            let backups = shell.read_with(cx, |shell, _| shell.backups.clone());
+            backups.read_with(cx, |view, _| view.shows_a_file())
+        };
+        press(cx, "tab");
+        press(cx, "enter");
+        assert!(shown(cx));
+    }
+
+    #[gpui::test]
+    fn the_home_screen_warns_after_a_week_without_a_backup(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (shell, cx) = open(cx, dir.path(), "");
+        let (db, number) = shell.read_with(cx, |shell, _| {
+            (shell.source.db.clone(), shell.source.book.clone().unwrap())
+        });
+        let written = backup::run(&db, &number, |db, number| db.backup_now(number)).unwrap();
+        let old = format!("2025-01-01_090000_{number}.auden-backup");
+        std::fs::rename(written.file, dir.path().join("backups").join(old)).unwrap();
+        let warned = |cx: &mut VisualTestContext| {
+            shell.update(cx, |shell, cx| {
+                shell.show(Page::Home, cx);
+                shell.backup_warning.clone()
+            })
+        };
+        // The same book as the old file holds: nothing to lose.
+        assert_eq!(warned(cx), None);
+        backup::run(&db, &number, |db, number| {
+            let book = db.open_book(number)?;
+            let mut setup = book.setup()?;
+            setup.profile.header.phone = "09-7654321".to_owned();
+            book.save_setup(&setup)
+        })
+        .unwrap();
+        let day = chrono::NaiveDate::from_ymd_opt(2025, 1, 1);
+        assert_eq!(warned(cx), Some(BackupWarning::Old(day)));
     }
 }

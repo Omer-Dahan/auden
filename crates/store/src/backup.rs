@@ -84,6 +84,16 @@ pub fn create_backup(
     number: &BusinessNumber,
     into: &Path,
 ) -> Result<PathBuf, StoreError> {
+    write_backup(registry, number, into, "")
+}
+
+/// [`create_backup`] with `suffix` after the business number, which says why it was taken.
+pub(crate) fn write_backup(
+    registry: &Path,
+    number: &BusinessNumber,
+    into: &Path,
+    suffix: &str,
+) -> Result<PathBuf, StoreError> {
     let registry = legacy::registry_path(registry);
     require_file(&registry)?;
     let db = BusinessDb {
@@ -103,8 +113,14 @@ pub fn create_backup(
         |row| row.get(0),
     )?;
     std::fs::create_dir_all(into)?;
-    // Two businesses may be backed up within the same second.
-    let target = into.join(format!("{stamp}_{number}.{EXTENSION}"));
+    // Two businesses may be backed up within the same second, and one business twice.
+    let stem = format!("{stamp}_{number}{suffix}");
+    let mut target = into.join(format!("{stem}.{EXTENSION}"));
+    let mut attempt = 1;
+    while target.exists() {
+        attempt += 1;
+        target = into.join(format!("{stem}-{attempt}.{EXTENSION}"));
+    }
     write_new(&target, |partial| {
         snapshot(&book, partial)?;
         add_business_line(partial, &business)

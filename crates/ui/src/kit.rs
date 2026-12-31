@@ -39,7 +39,7 @@ pub const DIALOG_SCALE: f32 = 0.97;
 pub const MENU_MS: u64 = 120;
 
 /// The widths of the two dialog cards.
-const CONFIRM_W: f32 = 440.;
+pub const CONFIRM_W: f32 = 440.;
 const FORM_W: f32 = 560.;
 
 fn arrive<E: IntoElement + Styled + 'static>(
@@ -79,7 +79,7 @@ pub fn enter_menu<E: IntoElement + Styled + 'static>(
 
 /// A dialog card of width `w` settling into place. GPUI cannot scale an element, so the box grows
 /// around contents of a fixed width, which therefore never rewrap.
-fn enter_dialog<E: IntoElement + Styled + 'static>(
+pub fn enter_dialog<E: IntoElement + Styled + 'static>(
     id: impl Into<ElementId>,
     card: E,
     w: f32,
@@ -90,7 +90,7 @@ fn enter_dialog<E: IntoElement + Styled + 'static>(
     })
 }
 
-fn enter_veil(id: impl Into<ElementId>) -> AnimationElement<Div> {
+pub fn enter_veil(id: impl Into<ElementId>) -> AnimationElement<Div> {
     let veil = div().absolute().inset_0().bg(th::veil());
     arrive(id, veil, VEIL_MS, |el, d| el.opacity(d))
 }

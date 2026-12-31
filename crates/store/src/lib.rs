@@ -3,6 +3,7 @@
 
 mod account;
 mod backup;
+mod backup_desk;
 mod bank;
 mod bank_recon;
 mod book;
@@ -86,6 +87,7 @@ pub use backup::{
     BackupContents, ListedBackup, Restored, create_backup, is_backup_file, list_backups,
     restore_backup, restore_business, verify_backup,
 };
+pub use backup_desk::{BackupKind, BackupSettings, BackupWarning, OnClose, StoredBackup, Written};
 pub use bank::{BankAccountCard, BankOpening, ImportReport, RejectedLine, StatementRow};
 pub use bank_recon::{BankEntry, BankMatch, BankProposal, MatchAuditRow};
 pub use book::{BookDb, MonthAuditRow};
@@ -152,6 +154,7 @@ const MIGRATIONS: Migrations = &[
     (1, include_str!("../migrations/0001_init.sql")),
     (2, include_str!("../migrations/0002_business_details.sql")),
     (3, include_str!("../migrations/0003_backup_log.sql")),
+    (4, include_str!("../migrations/0004_backup_settings.sql")),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -430,7 +433,7 @@ impl BusinessDb {
             Ok(())
         })?;
         if let Some(file) = backed_up {
-            upgrade::log(&conn, None, Ok(&file));
+            upgrade::log(&conn, None, "upgrade", Ok(&file));
         }
         Ok(Self { conn, path })
     }
