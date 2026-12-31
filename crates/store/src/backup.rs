@@ -2,6 +2,9 @@
 //! of the registry. A copy is always taken with `VACUUM INTO`, which reads one consistent
 //! snapshot, including what is still only in the WAL. Older backups are folders holding the
 //! whole registry and a book, and are still read.
+//!
+//! A backup restored over an existing business replaces the content of its book inside one
+//! transaction. The file stays, so a program that has it open reads the new content.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -12,7 +15,7 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, params};
 use crate::private_file::create_private;
 use crate::{
     BusinessDb, MIGRATIONS, Migrations, StoreError, book, business, connect, create_data_dirs,
-    legacy, migrate, read_version,
+    legacy, migrate, read_version, upgrade,
 };
 
 pub(crate) const EXTENSION: &str = "auden-backup";
@@ -302,6 +305,123 @@ pub fn restore_business(
         number,
         book: target,
     })
+}
+
+/// What [`replace_book`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Replaced {
+    pub book: PathBuf,
+    /// The backup of the book as it was just before.
+    pub safety: PathBuf,
+}
+
+/// Replaces the content of the book of the registered business `number` with a backup file of
+/// that business. Numbering never goes back: every series continues from the higher of the two.
+/// A safety backup of the book is written first. On failure the book is left as it was.
+pub fn replace_book(
+    file: &Path,
+    registry: &Path,
+    number: &BusinessNumber,
+) -> Result<Replaced, StoreError> {
+    let (source, business) = open_backup(file)?;
+    if business.number != *number {
+        return Err(StoreError::WrongBusiness {
+            found: business.number,
+            expected: number.clone(),
+        });
+    }
+    let db = BusinessDb::open(registry)?;
+    let book = db.open_book(number)?;
+    let path = db.book_path(number)?;
+
+    // The backup is brought to the current schema in a copy of its own.
+    let mut staged = path.as_os_str().to_owned();
+    staged.push(".restore");
+    let staged = PathBuf::from(staged);
+    refuse_leftovers(&staged)?;
+    let replaced = stage(&source, &staged).and_then(|()| {
+        let conn = book.connection();
+        // Rows are removed and added table by table; the keys are checked before the commit.
+        conn.pragma_update(None, "foreign_keys", false)?;
+        let staged = staged
+            .to_str()
+            .ok_or_else(|| StoreError::PathNotUtf8(staged.clone()))?;
+        conn.execute("ATTACH DATABASE ?1 AS restored", [staged])?;
+        // Taken before the safety backup, so that nothing is written between it and the swap.
+        let tx = book.write()?;
+        let safety = write_backup(
+            &db.path,
+            number,
+            &upgrade::backups_dir(&db.path),
+            "_restore",
+        )?;
+        replace_content(&tx)?;
+        if tx.prepare("PRAGMA main.foreign_key_check")?.exists([])? {
+            return Err(StoreError::BackupCorrupt(file.to_owned()));
+        }
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        book.audit(&tx, "backup-restore", &name)?;
+        tx.commit()?;
+        Ok(safety)
+    });
+    // Detaches the copy before it is removed.
+    drop(book);
+    // It is only a copy, and the outcome of the restore is the one to report.
+    let _ = std::fs::remove_file(&staged);
+    Ok(Replaced {
+        safety: replaced?,
+        book: path,
+    })
+}
+
+fn stage(source: &Connection, staged: &Path) -> Result<(), StoreError> {
+    snapshot(source, staged)?;
+    let mut conn = connect(staged, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    conn.execute_batch("DROP TABLE backup_business")?;
+    migrate(&mut conn, book::MIGRATIONS, |_| Ok(()))
+}
+
+/// Makes every table of `main` hold the rows of the attached `restored`, except that the number
+/// series never go back. The triggers guard issued records and closed periods against edits,
+/// which this is not, so they are lifted for the length of the caller's transaction.
+fn replace_content(conn: &Connection) -> Result<(), StoreError> {
+    let names = |sql: &str| -> rusqlite::Result<Vec<(String, String)>> {
+        conn.prepare(sql)?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect()
+    };
+    let triggers = names("SELECT name, sql FROM main.sqlite_master WHERE type = 'trigger'")?;
+    let tables = names(
+        "SELECT name, sql FROM main.sqlite_master WHERE type = 'table' \
+         AND name NOT LIKE 'sqlite!_%' ESCAPE '!'",
+    )?;
+    conn.execute_batch(
+        "CREATE TEMP TABLE issued AS SELECT kind, last FROM main.document_counter;
+         CREATE TEMP TABLE issued_cheques AS SELECT * FROM main.cheque_series;",
+    )?;
+    for (name, _) in &triggers {
+        conn.execute_batch(&format!("DROP TRIGGER main.\"{name}\""))?;
+    }
+    for (table, _) in &tables {
+        conn.execute_batch(&format!(
+            "DELETE FROM main.\"{table}\";
+             INSERT INTO main.\"{table}\" SELECT * FROM restored.\"{table}\";"
+        ))?;
+    }
+    conn.execute_batch(
+        "INSERT INTO main.document_counter (kind, last)
+             SELECT kind, last FROM temp.issued WHERE true
+             ON CONFLICT (kind) DO UPDATE SET last = MAX(last, excluded.last);
+         UPDATE main.cheque_series AS series SET next_cheque = MAX(next_cheque, COALESCE(
+             (SELECT next_cheque FROM temp.issued_cheques AS old WHERE old.bank = series.bank
+              AND old.branch = series.branch AND old.number = series.number), 0));
+         DROP TABLE temp.issued;
+         DROP TABLE temp.issued_cheques;",
+    )?;
+    for (_, sql) in &triggers {
+        conn.execute_batch(sql)?;
+    }
+    Ok(())
 }
 
 /// Restores a registry or book backup to `target`, which must not exist yet. The backup is

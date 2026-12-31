@@ -84,8 +84,8 @@ use auden_core::vat::VatError;
 use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior};
 
 pub use backup::{
-    BackupContents, ListedBackup, Restored, create_backup, is_backup_file, list_backups,
-    restore_backup, restore_business, verify_backup,
+    BackupContents, ListedBackup, Replaced, Restored, create_backup, is_backup_file, list_backups,
+    replace_book, restore_backup, restore_business, verify_backup,
 };
 pub use backup_desk::{BackupKind, BackupSettings, BackupWarning, OnClose, StoredBackup, Written};
 pub use bank::{BankAccountCard, BankOpening, ImportReport, RejectedLine, StatementRow};

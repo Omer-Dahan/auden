@@ -2,10 +2,11 @@ use std::path::{Path, PathBuf};
 
 use auden_core::business::{Business, BusinessNumber, BusinessType};
 use auden_core::customer::{CardKind, Customer, WithholdingRate};
+use auden_core::document::{DocumentContent, DocumentKind, DocumentLine};
 use auden_core::report::Period;
 use auden_store::{
-    BackupContents, BookDb, BusinessDb, StoreError, create_backup, list_backups, restore_backup,
-    restore_business, verify_backup,
+    BackupContents, BookDb, BusinessDb, StoreError, create_backup, list_backups, replace_book,
+    restore_backup, restore_business, verify_backup,
 };
 use chrono::NaiveDate;
 use rusqlite::Connection;
@@ -570,4 +571,125 @@ fn two_businesses_backed_up_in_the_same_second_both_get_their_file() {
 
     assert!(first.is_file());
     assert!(other.is_file());
+}
+
+fn quote(book: &BookDb) -> u32 {
+    book.add_issued(&DocumentContent {
+        kind: DocumentKind::Quote,
+        date: NaiveDate::from_ymd_opt(2026, 3, 1).unwrap(),
+        due: None,
+        customer: 1,
+        notes: String::new(),
+        lines: vec![DocumentLine {
+            description: "ייעוץ".to_owned(),
+            quantity: 1_000,
+            unit_price: 100,
+            item: None,
+            sort_code: None,
+            project: None,
+        }],
+    })
+    .unwrap()
+    .number
+    .unwrap()
+}
+
+/// A book with one quote, backed up, and then a second quote and one more card.
+fn changed_since_backup() -> (TempDir, BusinessDb, BookDb, PathBuf) {
+    let (dir, db, book) = live();
+    quote(&book);
+    let file = backup_file(&dir, BUSINESS);
+    quote(&book);
+    book.add_customer(&customer("אחרי הגיבוי")).unwrap();
+    (dir, db, book, file)
+}
+
+fn replace(dir: &TempDir, file: &Path) -> Result<auden_store::Replaced, StoreError> {
+    replace_book(
+        file,
+        &dir.path().join("auden.db"),
+        &BUSINESS.parse().unwrap(),
+    )
+}
+
+#[test]
+fn numbering_continues_after_restoring_an_older_quote() {
+    let (dir, _db, book, file) = changed_since_backup();
+
+    replace(&dir, &file).unwrap();
+
+    assert_eq!(book.next_number(DocumentKind::Quote).unwrap(), 3);
+    assert_eq!(quote(&book), 3);
+}
+
+#[test]
+fn replacing_writes_a_safety_backup_first() {
+    let (dir, _db, _book, file) = changed_since_backup();
+
+    let done = replace(&dir, &file).unwrap();
+
+    assert!(done.safety.starts_with(dir.path().join("backups")));
+    assert!(done.safety.to_str().unwrap().contains("_restore"));
+    verify_backup(&done.safety).unwrap();
+    assert!(row_counts(&done.safety).contains(&("customer".to_owned(), 301)));
+}
+
+#[test]
+fn a_second_connection_sees_the_replaced_content() {
+    let (dir, _db, book, file) = changed_since_backup();
+    let count = "SELECT COUNT(*) FROM customer";
+    let cards = |book: &BookDb| -> i64 {
+        book.connection()
+            .query_row(count, [], |row| row.get(0))
+            .unwrap()
+    };
+    assert_eq!(cards(&book), 301);
+
+    replace(&dir, &file).unwrap();
+
+    assert_eq!(cards(&book), 300);
+    // The guards on issued documents are back.
+    assert!(
+        book.connection()
+            .execute("DELETE FROM document", [])
+            .is_err()
+    );
+}
+
+#[test]
+fn a_failure_halfway_leaves_the_book_as_it_was() {
+    let (dir, db, _book, file) = changed_since_backup();
+    // A line of no entry passes the checks of the file and fails those of the finished book.
+    Connection::open(&file)
+        .unwrap()
+        .execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             INSERT INTO journal_line (entry_id, line_no, account, side, amount)
+             VALUES (999, 1, 999, 'debit', 1)",
+        )
+        .unwrap();
+    let path = db.book_path(&BUSINESS.parse().unwrap()).unwrap();
+    let before = row_counts(&path);
+
+    assert!(matches!(
+        replace(&dir, &file),
+        Err(StoreError::BackupCorrupt(_))
+    ));
+
+    assert_eq!(row_counts(&path), before);
+    let mut staged = path.into_os_string();
+    staged.push(".restore");
+    assert!(!Path::new(&staged).exists());
+}
+
+#[test]
+fn replacing_is_recorded_in_the_audit_journal() {
+    let (dir, _db, book, file) = changed_since_backup();
+
+    replace(&dir, &file).unwrap();
+
+    let log = book.security_audit_log().unwrap();
+    let row = log.last().unwrap();
+    assert_eq!(row.action, "backup-restore");
+    assert_eq!(row.subject, file.file_name().unwrap().to_str().unwrap());
 }
