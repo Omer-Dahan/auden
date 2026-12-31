@@ -599,23 +599,13 @@ impl PrintPage {
         for row in &self.rows {
             html.push_str("<tr>");
             for (cell, column) in row.iter().zip(self.columns) {
-                let cell = escape(cell);
-                let _ = if column.numeric {
-                    write!(html, "<td class=\"num\"><bdi dir=\"ltr\">{cell}</bdi></td>")
-                } else {
-                    write!(html, "<td>{cell}</td>")
-                };
+                html_cell(&mut html, cell, column);
             }
             html.push_str("</tr>\n");
         }
         html.push_str("</tbody>\n</table>\n<table class=\"totals\">\n");
         for (label, amount) in &self.totals {
-            let _ = writeln!(
-                html,
-                "<tr><th>{}</th><td class=\"num\"><bdi dir=\"ltr\">{}</bdi></td></tr>",
-                escape(label),
-                escape(amount)
-            );
+            total_row(&mut html, label, amount);
         }
         html.push_str("</table>\n");
         if !self.notes.is_empty() {
@@ -632,6 +622,295 @@ impl PrintPage {
         );
         html
     }
+}
+
+// The height of a report sheet in points, shared by the HTML and the PDF so both break at the
+// same rows. A4 less the margins of the sheet, with room to spare.
+const REPORT_PAGE: u32 = 725;
+/// The width between the margins of an A4 sheet, in points.
+const REPORT_WIDTH: u32 = 504;
+/// One wrapped line of a report table.
+const REPORT_LINE: u32 = 13;
+/// The padding and rule of a report table row.
+const REPORT_ROW: u32 = 7;
+
+/// A report over several pages. Every page repeats the header and the column titles, and opens
+/// with the balance brought to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportSheet {
+    pub seller: Seller,
+    pub title: String,
+    /// What the report covers, one line each.
+    pub details: Vec<String>,
+    /// The day of printing.
+    pub date: NaiveDate,
+    pub columns: &'static [Column],
+    pub rows: Vec<ReportRow>,
+    /// The balance before the first row.
+    pub opening: String,
+    /// Label and amount, under the last row. The last one is set apart.
+    pub totals: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportRow {
+    pub cells: Vec<String>,
+    /// The balance after this row, as carried to the next page.
+    pub balance: String,
+}
+
+/// One page of a report: the balance it opens with, and its rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportPage<'a> {
+    pub label: &'static str,
+    pub balance: &'a str,
+    pub rows: &'a [ReportRow],
+}
+
+impl ReportPage<'_> {
+    /// The cells of the row that opens the page: the label in the widest column of words, the
+    /// balance and its side in the last two.
+    pub fn brought(&self, columns: &[Column]) -> Vec<String> {
+        let mut cells = vec![String::new(); columns.len()];
+        let words = columns
+            .iter()
+            .enumerate()
+            .filter(|(_, column)| !column.numeric)
+            .max_by_key(|(_, column)| column.width);
+        if let Some((index, _)) = words {
+            cells[index] = self.label.to_owned();
+        }
+        let (amount, side) = self.balance.split_once(' ').unwrap_or((self.balance, ""));
+        if let [.., before, last] = cells.as_mut_slice() {
+            amount.clone_into(before);
+            side.clone_into(last);
+        }
+        cells
+    }
+}
+
+/// How wide a letter may be, in hundredths of the font size. Never less than it is drawn.
+fn advance(letter: char) -> u32 {
+    match letter {
+        'W' | 'M' | 'm' | 'w' | '@' | '%' => 100,
+        'A'..='Z' => 75,
+        ' ' | '.' | ',' | ':' | '/' | '\'' => 35,
+        _ => 60,
+    }
+}
+
+/// How many lines a text may take in a width of points at a font size of points.
+fn wrapped(text: &str, width: u32, size: u32) -> u32 {
+    let room = (width * 100 / size).max(100);
+    let mut lines = 1;
+    let mut used = 0;
+    for word in text.split_whitespace() {
+        let word_width: u32 = word.chars().map(advance).sum();
+        let gap = if used == 0 { 0 } else { advance(' ') };
+        if used + gap + word_width <= room {
+            used += gap + word_width;
+            continue;
+        }
+        if used > 0 {
+            lines += 1;
+            used = 0;
+        }
+        // A word wider than the line breaks between its letters.
+        for letter in word.chars() {
+            if used + advance(letter) > room {
+                lines += 1;
+                used = 0;
+            }
+            used += advance(letter);
+        }
+    }
+    lines
+}
+
+impl ReportSheet {
+    pub fn seller_lines(&self) -> Vec<String> {
+        let seller = &self.seller;
+        [
+            (seller.number_label.as_str(), &seller.number),
+            ("כתובת", &seller.address),
+            ("טלפון", &seller.phone),
+            ("דוא\"ל", &seller.email),
+        ]
+        .into_iter()
+        .filter(|(_, value)| !value.is_empty())
+        .map(|(label, value)| format!("{label}: {value}"))
+        .collect()
+    }
+
+    /// The footer of a page.
+    pub fn footer(&self, page: usize, count: usize) -> String {
+        format!(
+            "{} · {} · עמוד {page} מתוך {count}",
+            self.seller.name, self.title
+        )
+    }
+
+    fn row_height(&self, cells: &[String]) -> u32 {
+        let lines = cells.iter().zip(self.columns).map(|(cell, column)| {
+            let width = REPORT_WIDTH * u32::from(column.width) / 100;
+            // Numbers stay on one line.
+            if column.numeric {
+                1
+            } else {
+                wrapped(cell, width.saturating_sub(6), 9)
+            }
+        });
+        REPORT_LINE * lines.max().unwrap_or(1) + REPORT_ROW
+    }
+
+    /// The height left for rows on each page.
+    fn room(&self) -> u32 {
+        // Beside the date of the page stands the business.
+        let seller: u32 = self
+            .seller_lines()
+            .iter()
+            .map(|line| 15 * wrapped(line, 340, 11))
+            .sum();
+        let business = 26 * wrapped(&self.seller.name, 340, 18) + seller;
+        let details: u32 = self
+            .details
+            .iter()
+            .map(|line| 15 * wrapped(line, REPORT_WIDTH, 11))
+            .sum();
+        // The rule, title, column titles, brought balance and footer.
+        let fixed = 20 + 40 + 20 + 20 + 40;
+        REPORT_PAGE.saturating_sub(business.max(60) + details + fixed)
+    }
+
+    /// The rows of every page. The totals stay with the last row.
+    pub fn pages(&self) -> Vec<ReportPage<'_>> {
+        let room = self.room();
+        let totals = 20 + 20 * u32::try_from(self.totals.len()).unwrap_or(u32::MAX / 40);
+        let mut starts = vec![0];
+        let mut used = 0;
+        for (index, row) in self.rows.iter().enumerate() {
+            let height = self.row_height(&row.cells);
+            let tail = if index + 1 == self.rows.len() {
+                totals
+            } else {
+                0
+            };
+            // A row too tall for any page still gets one of its own.
+            if used > 0 && used + height + tail > room {
+                starts.push(index);
+                used = 0;
+            }
+            used += height;
+        }
+        let ends = starts.iter().skip(1).copied().chain([self.rows.len()]);
+        starts
+            .iter()
+            .zip(ends)
+            .map(|(&start, end)| {
+                let (label, balance) = match start.checked_sub(1) {
+                    Some(last) => ("יתרה מועברת", self.rows[last].balance.as_str()),
+                    None => ("יתרת פתיחה", self.opening.as_str()),
+                };
+                ReportPage {
+                    label,
+                    balance,
+                    rows: &self.rows[start..end],
+                }
+            })
+            .collect()
+    }
+
+    pub fn to_html(&self) -> String {
+        let title = escape(&self.title);
+        let mut html = format!(
+            "<!doctype html>\n<html lang=\"he\" dir=\"rtl\">\n<head>\n<meta charset=\"utf-8\">\n\
+             <title>{title}</title>\n<style>{STYLE}{REPORT_STYLE}</style>\n</head>\n<body>\n"
+        );
+        let pages = self.pages();
+        for (index, page) in pages.iter().enumerate() {
+            let _ = write!(
+                html,
+                "<section class=\"sheet\">\n<header>\n<div>\n<p class=\"seller\">{}</p>\n",
+                escape(&self.seller.name)
+            );
+            paragraphs(&mut html, &self.seller_lines());
+            let _ = write!(
+                html,
+                "</div>\n<div class=\"meta\">\n<p>הופק: <bdi dir=\"ltr\">{}</bdi></p>\n\
+                 <p>עמוד {} מתוך {}</p>\n</div>\n</header>\n<h1>{title}</h1>\n",
+                day(self.date),
+                index + 1,
+                pages.len()
+            );
+            paragraphs(&mut html, &self.details);
+            html.push_str("<table class=\"lines report\">\n<thead><tr>");
+            for column in self.columns {
+                let class = if column.numeric { " class=\"num\"" } else { "" };
+                let _ = write!(
+                    html,
+                    "<th{class} style=\"width:{}%\">{}</th>",
+                    column.width,
+                    escape(column.title)
+                );
+            }
+            html.push_str("</tr></thead>\n<tbody>\n");
+            self.html_row(&mut html, " class=\"brought\"", &page.brought(self.columns));
+            for row in page.rows {
+                self.html_row(&mut html, "", &row.cells);
+            }
+            html.push_str("</tbody>\n</table>\n");
+            if index + 1 == pages.len() {
+                html.push_str("<table class=\"totals\">\n");
+                for (label, amount) in &self.totals {
+                    total_row(&mut html, label, amount);
+                }
+                html.push_str("</table>\n");
+            }
+            let _ = write!(
+                html,
+                "<p class=\"sheet-foot\">{}</p>\n</section>\n",
+                escape(&self.footer(index + 1, pages.len()))
+            );
+        }
+        html.push_str("</body>\n</html>\n");
+        html
+    }
+
+    fn html_row(&self, html: &mut String, class: &str, cells: &[String]) {
+        let _ = write!(html, "<tr{class}>");
+        for (cell, column) in cells.iter().zip(self.columns) {
+            html_cell(html, cell, column);
+        }
+        html.push_str("</tr>\n");
+    }
+}
+
+const REPORT_STYLE: &str = "
+.sheet + .sheet { break-before: page; margin-top: 32px; }
+@media print { .sheet + .sheet { margin-top: 0; } }
+h1 { margin: 12px 0 4px; }
+.report { table-layout: fixed; margin-top: 8px; font-size: 9pt; line-height: 13pt; }
+.report th, .report td { padding: 3pt; }
+.brought td { font-weight: 700; background: #f4f4f2; }
+.sheet-foot { margin-top: 12px; font-size: 9pt; color: #4a4a4a; text-align: center; }
+";
+
+fn html_cell(html: &mut String, cell: &str, column: &Column) {
+    let cell = escape(cell);
+    let _ = if column.numeric {
+        write!(html, "<td class=\"num\"><bdi dir=\"ltr\">{cell}</bdi></td>")
+    } else {
+        write!(html, "<td>{cell}</td>")
+    };
+}
+
+fn total_row(html: &mut String, label: &str, amount: &str) {
+    let _ = writeln!(
+        html,
+        "<tr><th>{}</th><td class=\"num\"><bdi dir=\"ltr\">{}</bdi></td></tr>",
+        escape(label),
+        escape(amount)
+    );
 }
 
 // Spacing steps by 4px. Assistant has no equal-width digits, so numbers use a face that does.

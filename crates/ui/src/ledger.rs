@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use auden_core::report::{Ledger as Card, LedgerLine, Period, balance_side};
+use auden_core::report::{Ledger as Card, LedgerLine, Period, balance_side, contra_accounts};
 use auden_core::{account::Side, journal::JournalEntry};
 use auden_store::{BookDb, JournalFilter, ReportPeriod};
 use chrono::{Datelike, NaiveDate};
@@ -17,6 +17,7 @@ use crate::doc_new::{self, FormKey};
 use crate::documents::{day, ils, parse_day};
 use crate::field::{AccountPicker, Field, Picked};
 use crate::kit::{self, Icon, Progress, RowNav, Tone, Variant, ltr, t};
+use crate::print_action;
 use crate::reports::{CSV, export_dir, open_book, period_text, write_text};
 use crate::theme as th;
 
@@ -60,6 +61,7 @@ pub struct Ledger {
     /// The journal holds an unsaved entry, so the one asked for was not opened.
     busy: bool,
     exported: Option<Progress>,
+    printed: Option<Progress>,
 }
 
 impl EventEmitter<Event> for Ledger {}
@@ -84,19 +86,6 @@ fn read(book: &BookDb, account: u32, period: Period) -> Result<Loaded, String> {
         card,
         contra,
     })
-}
-
-/// The accounts on the other side of `line`, apart from the ledger's own.
-fn others(entry: &JournalEntry, line: &LedgerLine, own: u32) -> Vec<u32> {
-    let mut found: Vec<u32> = entry
-        .lines
-        .iter()
-        .filter(|l| l.side != line.side && l.account != own)
-        .map(|l| l.account)
-        .collect();
-    found.sort_unstable();
-    found.dedup();
-    found
 }
 
 /// A balance with its side in words.
@@ -149,6 +138,7 @@ impl Ledger {
             returning: false,
             busy: false,
             exported: None,
+            printed: None,
         };
         this.open_book(book, cx);
         this
@@ -193,6 +183,7 @@ impl Ledger {
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.shown = self.typed(cx);
         self.exported = None;
+        self.printed = None;
         let listed = self
             .open()
             .and_then(|book| book.list_accounts().map_err(|e| e.to_string()));
@@ -292,6 +283,20 @@ impl Ledger {
                 .map_err(|e| e.to_string())
         };
         kit::in_background(self, job, |view| &mut view.exported, cx);
+    }
+
+    /// Saves the ledger as printable sheets in a folder the user picks.
+    fn print(&mut self, cx: &mut Context<Self>) {
+        kit::close_menu();
+        let (Some(book), Some(account), Some(Ok(data))) = (&self.book, self.account, &self.data)
+        else {
+            return;
+        };
+        let (db, book, period) = (self.db.clone(), book.clone(), data.period);
+        let job = move |folder: PathBuf| {
+            open_book(&db, &book)?.export_ledger_print(account, period, &folder)
+        };
+        print_action::save_with(job, |view: &mut Self| &mut view.printed, cx);
     }
 
     /// F11 opens the account list, Ctrl+Enter writes the CSV file, Enter goes from one date to
@@ -468,11 +473,15 @@ impl Ledger {
         });
         let csv = kit::button("ledger-export", t("ייצוא CSV"), Variant::Standard)
             .on_click(cx.listener(|this, _, _, cx| this.export(cx)));
+        let print = kit::button("ledger-print", t("הדפסה"), Variant::Standard)
+            .on_click(cx.listener(|this, _, _, cx| this.print(cx)));
         let state = self.exported.as_ref().map(|s| kit::progress(s, &CSV));
+        let printed = self.printed.as_ref().map(print_action::banner);
         page.child(self.table(data, account, hidden, cx))
             .children(more)
-            .child(kit::filter_bar().child(csv))
+            .child(kit::filter_bar().child(print).child(csv))
             .children(state)
+            .children(printed)
     }
 
     fn table(&self, data: &Loaded, account: u32, hidden: usize, cx: &mut Context<Self>) -> Div {
@@ -514,7 +523,7 @@ impl Ledger {
                 let contra = line
                     .entry_id
                     .and_then(|entry| data.contra.get(&entry))
-                    .map(|entry| others(entry, line, account))
+                    .map(|entry| contra_accounts(entry, line.side, account))
                     .unwrap_or_default();
                 let contra = match contra[..] {
                     [] => String::new(),
@@ -600,7 +609,7 @@ mod tests {
         assert!(!data.card.lines.is_empty());
         for line in &data.card.lines {
             let entry = &data.contra[&line.entry_id.unwrap()];
-            let contra = others(entry, line, 1020);
+            let contra = contra_accounts(entry, line.side, 1020);
             assert!(!contra.is_empty() && !contra.contains(&1020));
         }
         let (debit, credit) = sums(&data.card.lines);

@@ -41,9 +41,19 @@ pub(crate) fn button<V: 'static>(
         .on_click(cx.listener(move |_, _, _, cx| save(target.clone(), slot, cx)))
 }
 
-/// Asks for the folder, then saves off the UI thread.
+/// Asks for the folder, then saves the document off the UI thread.
 pub(crate) fn save<V: 'static>(
     (db, book, source, mark): (PathBuf, String, PrintSource, Mark),
+    slot: Slot<V>,
+    cx: &mut Context<V>,
+) {
+    let job = move |folder| export(db, &book, source, mark, folder);
+    save_with(job, slot, cx);
+}
+
+/// Asks for the folder, then runs `write` on it off the UI thread.
+pub(crate) fn save_with<V: 'static>(
+    write: impl FnOnce(PathBuf) -> Result<PrintFiles, StoreError> + Send + 'static,
     slot: Slot<V>,
     cx: &mut Context<V>,
 ) {
@@ -64,7 +74,7 @@ pub(crate) fn save<V: 'static>(
         let _ = view.update(cx, |view, cx| match chosen {
             Ok(folder) => {
                 let job = move || {
-                    export(db, &book, source, mark, folder)
+                    write(folder)
                         .map(|files| files.pdf.display().to_string())
                         .map_err(|error| error.to_string())
                 };

@@ -1,17 +1,21 @@
 //! Gathers what a printed document shows from the book, and writes it as HTML and PDF files.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use auden_core::account::Side;
 use auden_core::document::DocumentTotals;
-use auden_core::journal::parse_date;
+use auden_core::journal::{JournalEntry, parse_date};
 use auden_core::money::format_ils;
 use auden_core::print::{
-    Donation, DonorId, Heading, Mark, PrintPage, Recipient, Seller, Settled, day,
+    Column, Donation, DonorId, Heading, Mark, PrintPage, Recipient, ReportRow, ReportSheet, Seller,
+    Settled, day,
 };
+use auden_core::report::{Period, balance_side, contra_accounts};
 use auden_core::tax_allocation::print_gate;
 use rusqlite::{OptionalExtension, params};
 
-use crate::{BookDb, DonationError, DonationRecord, DonorIdentity, StoreError, pdf};
+use crate::{BookDb, DonationError, DonationRecord, DonorIdentity, JournalFilter, StoreError, pdf};
 
 /// Which document to print.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +37,54 @@ pub enum PrintSource {
 pub struct PrintFiles {
     pub html: PathBuf,
     pub pdf: PathBuf,
+}
+
+const fn column(title: &'static str, width: u8, numeric: bool) -> Column {
+    Column {
+        title,
+        width,
+        numeric,
+    }
+}
+
+const LEDGER_COLUMNS: &[Column] = &[
+    column("תאריך", 11, true),
+    column("אסמכתא", 11, false),
+    column("תיאור", 20, false),
+    column("חשבון נגדי", 13, false),
+    column("חובה", 13, true),
+    column("זכות", 13, true),
+    column("יתרה", 13, true),
+    column("צד", 6, false),
+];
+
+fn write_files(
+    folder: &Path,
+    stem: &str,
+    html: &str,
+    pdf: &[u8],
+) -> Result<PrintFiles, StoreError> {
+    let files = PrintFiles {
+        html: folder.join(format!("{stem}.html")),
+        pdf: folder.join(format!("{stem}.pdf")),
+    };
+    crate::create_data_dirs(folder)?;
+    crate::create_data_file(&files.html)?;
+    crate::create_data_file(&files.pdf)?;
+    std::fs::write(&files.html, html)?;
+    std::fs::write(&files.pdf, pdf)?;
+    Ok(files)
+}
+
+/// A balance without its sign, and the side it is on.
+fn balance_parts(balance: i64) -> (String, &'static str) {
+    let side = balance_side(balance).map_or("", Side::label);
+    (format_amount(balance.saturating_abs()), side)
+}
+
+/// An amount in a column whose report says it is in shekels.
+fn format_amount(amount: i64) -> String {
+    format_ils(amount).replace('₪', "")
 }
 
 impl BookDb {
@@ -58,17 +110,125 @@ impl BookDb {
         };
         let mark = page.mark;
         let stem = format!("{kind}-{number}");
-        let files = PrintFiles {
-            html: folder.join(format!("{stem}-{}.html", mark.code())),
-            pdf: folder.join(format!("{stem}-{}.pdf", mark.code())),
+        let stem = format!("{stem}-{}", mark.code());
+        write_files(folder, &stem, &page.to_html(), &pdf::render(&page)?)
+    }
+
+    /// The ledger of one account over a period, as report sheets.
+    pub fn ledger_sheet(&self, code: u32, period: Period) -> Result<ReportSheet, StoreError> {
+        let accounts = self.list_accounts()?;
+        let name = |code: u32| {
+            let account = accounts.iter().find(|account| account.code == code);
+            format!("{code} {}", account.map_or("", |a| a.name.as_str()))
         };
-        let pdf = pdf::render(&page)?;
-        crate::create_data_dirs(folder)?;
-        crate::create_data_file(&files.html)?;
-        crate::create_data_file(&files.pdf)?;
-        std::fs::write(&files.html, page.to_html())?;
-        std::fs::write(&files.pdf, pdf)?;
-        Ok(files)
+        if !accounts.iter().any(|account| account.code == code) {
+            return Err(StoreError::AccountNotFound(code));
+        }
+        let ledger = self.ledger(code, period)?;
+        let filter = JournalFilter {
+            from: Some(period.from()),
+            to: Some(period.to()),
+            account: Some(code),
+            ..Default::default()
+        };
+        let entries: HashMap<i64, JournalEntry> = self
+            .find_entries(&filter)?
+            .into_iter()
+            .map(|found| (found.id, found.entry))
+            .collect();
+
+        let (mut debit, mut credit) = (0_i64, 0_i64);
+        let rows = ledger
+            .lines
+            .iter()
+            .map(|line| {
+                let contra = line
+                    .entry_id
+                    .and_then(|id| entries.get(&id))
+                    .map(|entry| contra_accounts(entry, line.side, code))
+                    .unwrap_or_default();
+                let contra = match contra[..] {
+                    [] => String::new(),
+                    [one] => name(one),
+                    _ => "כמה חשבונות".to_owned(),
+                };
+                let amount = format_amount(line.amount);
+                let (owed, paid) = match line.side {
+                    Side::Debit => {
+                        debit = debit.saturating_add(line.amount);
+                        (amount, String::new())
+                    }
+                    Side::Credit => {
+                        credit = credit.saturating_add(line.amount);
+                        (String::new(), amount)
+                    }
+                };
+                let (balance, side) = balance_parts(line.balance);
+                ReportRow {
+                    balance: format!("{balance} {side}").trim_end().to_owned(),
+                    cells: vec![
+                        day(line.date),
+                        format!("{} ({})", line.reference, line.number),
+                        line.description.clone(),
+                        contra,
+                        owed,
+                        paid,
+                        balance,
+                        side.to_owned(),
+                    ],
+                }
+            })
+            .collect();
+
+        let (opening, opening_side) = balance_parts(ledger.opening);
+        let closing = match balance_side(ledger.closing) {
+            Some(side) => format!("יתרת סגירה ({})", side.label()),
+            None => "יתרת סגירה".to_owned(),
+        };
+        let mut details = vec![
+            format!("חשבון: {}", name(code)),
+            format!(
+                "תקופה: {} עד {}. הסכומים בשקלים",
+                day(period.from()),
+                day(period.to())
+            ),
+        ];
+        match ledger.drafts {
+            0 => {}
+            1 => details.push("טיוטה אחת לא נכללת".to_owned()),
+            n => details.push(format!("{n} טיוטות לא נכללות")),
+        }
+        Ok(ReportSheet {
+            seller: self.seller()?,
+            title: "כרטסת".to_owned(),
+            details,
+            date: chrono::Local::now().date_naive(),
+            columns: LEDGER_COLUMNS,
+            rows,
+            opening: format!("{opening} {opening_side}").trim_end().to_owned(),
+            totals: vec![
+                ("סה\"כ חובה".to_owned(), format_ils(debit)),
+                ("סה\"כ זכות".to_owned(), format_ils(credit)),
+                (closing, format_ils(ledger.closing.saturating_abs())),
+            ],
+        })
+    }
+
+    /// Writes the ledger sheets into the folder, replacing those of the same period.
+    pub fn export_ledger_print(
+        &self,
+        code: u32,
+        period: Period,
+        folder: &Path,
+    ) -> Result<PrintFiles, StoreError> {
+        let sheet = self.ledger_sheet(code, period)?;
+        let stem = format!("ledger-{code}-{}_{}", period.from(), period.to());
+        write_files(
+            folder,
+            &stem,
+            &sheet.to_html(),
+            &pdf::render_report(&sheet)?,
+        )
     }
 
     /// The numbers of the credit notes issued against a document.
@@ -281,7 +441,7 @@ impl BookDb {
         })
     }
 
-    fn heading(&self, customer: i64, mark: Mark, cancelled: bool) -> Result<Heading, StoreError> {
+    fn seller(&self) -> Result<Seller, StoreError> {
         let header = self.profile()?.header;
         let number_label = match self.institution()?.kind {
             // An institution is usually VAT exempt, but is not an exempt dealer.
@@ -290,20 +450,25 @@ impl BookDb {
             None if self.single_entry() => "עוסק מורשה",
             None => "ח.פ",
         };
+        Ok(Seller {
+            name: header.name,
+            number_label: number_label.to_owned(),
+            number: header.number,
+            address: header.address,
+            phone: header.phone,
+            email: header.email,
+        })
+    }
+
+    fn heading(&self, customer: i64, mark: Mark, cancelled: bool) -> Result<Heading, StoreError> {
+        let seller = self.seller()?;
         let card = self.find_customer(customer)?.customer;
         let address: Vec<&str> = [card.address.as_str(), card.city.as_str()]
             .into_iter()
             .filter(|part| !part.is_empty())
             .collect();
         Ok(Heading {
-            seller: Seller {
-                name: header.name,
-                number_label: number_label.to_owned(),
-                number: header.number,
-                address: header.address,
-                phone: header.phone,
-                email: header.email,
-            },
+            seller,
             recipient: Recipient {
                 name: card.name,
                 number: customer,

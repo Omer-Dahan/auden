@@ -59,6 +59,19 @@ pub struct LedgerLine {
     pub balance: i64,
 }
 
+/// The accounts on the other side of a ledger line, apart from the ledger's own.
+pub fn contra_accounts(entry: &JournalEntry, side: Side, own: u32) -> Vec<u32> {
+    let mut found: Vec<u32> = entry
+        .lines
+        .iter()
+        .filter(|line| line.side != side && line.account != own)
+        .map(|line| line.account)
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    found
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ledger {
     /// Balance of everything dated before the period.

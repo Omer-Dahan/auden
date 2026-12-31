@@ -1,7 +1,7 @@
 //! Draws a printed page as an A4 PDF with an embedded Hebrew font. PDF has no text layout of its
 //! own, so lines are wrapped here and each is split into runs in visual order.
 
-use auden_core::print::{PrintPage, day};
+use auden_core::print::{Column, PrintPage, ReportSheet, day};
 use krilla::Document;
 use krilla::color::luma;
 use krilla::geom::{PathBuilder, Point, Rect};
@@ -103,6 +103,9 @@ const PLAIN: Style = Style::new(TEXT, false);
 const STRONG: Style = Style::new(TEXT, true);
 const COLUMN_TITLE: Style = Style::new(9.5, true).muted();
 const SMALL: Style = Style::new(9.0, false).muted();
+const REPORT_PLAIN: Style = Style::new(9.0, false);
+const REPORT_STRONG: Style = Style::new(9.0, true);
+const REPORT_TITLE: Style = Style::new(9.0, true).muted();
 const HEADING: Style = Style::new(13.0, true);
 const TITLE: Style = Style::new(16.0, true);
 const SELLER: Style = Style::new(18.0, true);
@@ -163,6 +166,16 @@ const NOTES: Boxed = Boxed {
 };
 const BOX_PAD_X: f32 = 12.0;
 const BOX_PAD_Y: f32 = 7.0;
+
+/// The columns of a table and the padding of its cells.
+#[derive(Clone, Copy)]
+struct Grid {
+    columns: &'static [Column],
+    pad: f32,
+}
+
+/// The padding of a report cell.
+const REPORT_PAD: f32 = 3.0;
 
 /// Which edge of a text is at the given position.
 #[derive(Clone, Copy)]
@@ -360,9 +373,9 @@ impl Layout {
     }
 
     /// The right edge and width of every column, the first one at the right.
-    fn columns(page: &PrintPage) -> Vec<(f32, f32)> {
+    fn columns(columns: &[Column]) -> Vec<(f32, f32)> {
         let mut right = RIGHT;
-        page.columns
+        columns
             .iter()
             .map(|column| {
                 let width = (RIGHT - LEFT) * f32::from(column.width) / 100.0;
@@ -374,32 +387,32 @@ impl Layout {
     }
 
     /// The wrapped text of every cell of a table row.
-    fn cells(&self, page: &PrintPage, cells: &[&str], style: Style) -> Vec<Vec<String>> {
+    fn cells(&self, grid: Grid, cells: &[&str], style: Style) -> Vec<Vec<String>> {
         cells
             .iter()
-            .zip(Self::columns(page))
-            .map(|(cell, (_, width))| self.wrap(cell, style, width - CELL * 2.0))
+            .zip(Self::columns(grid.columns))
+            .map(|(cell, (_, width))| self.wrap(cell, style, width - grid.pad * 2.0))
             .collect()
     }
 
-    fn row_height(&self, page: &PrintPage, cells: &[&str], style: Style) -> f32 {
-        let lines = self.cells(page, cells, style);
+    fn row_height(&self, grid: Grid, cells: &[&str], style: Style) -> f32 {
+        let lines = self.cells(grid, cells, style);
         let lines = lines.iter().map(Vec::len).max().unwrap_or(1);
-        style.height() * lines as f32 + CELL * 2.0 + LINE
+        style.height() * lines as f32 + grid.pad * 2.0 + LINE
     }
 
-    fn table_row(&mut self, page: &PrintPage, cells: &[&str], style: Style, rule: u8) {
-        let columns = Self::columns(page);
-        let height = self.row_height(page, cells, style);
-        let cells = self.cells(page, cells, style);
+    fn table_row(&mut self, grid: Grid, cells: &[&str], style: Style, rule: u8) {
+        let columns = Self::columns(grid.columns);
+        let height = self.row_height(grid, cells, style);
+        let cells = self.cells(grid, cells, style);
         let top = self.y;
-        for ((lines, &(right, width)), column) in cells.iter().zip(&columns).zip(page.columns) {
-            self.y = top + CELL;
+        for ((lines, &(right, width)), column) in cells.iter().zip(&columns).zip(grid.columns) {
+            self.y = top + grid.pad;
             for line in lines {
                 if column.numeric {
-                    self.text(line, style, right - width + CELL, Edge::Left);
+                    self.text(line, style, right - width + grid.pad, Edge::Left);
                 } else {
-                    self.text(line, style, right - CELL, Edge::Right);
+                    self.text(line, style, right - grid.pad, Edge::Right);
                 }
                 self.down(style);
             }
@@ -414,31 +427,36 @@ impl Layout {
         let mut meta = vec![(page.mark.label().to_owned(), mark)];
         meta.extend(number.map(|number| (format!("מספר {number}"), HEADING)));
         meta.push((format!("תאריך: {}", day(page.date)), PLAIN));
+        self.masthead(&meta, &page.seller.name, &page.seller_lines());
+    }
+
+    /// The lines at the left beside the business at the right, and the rule under both.
+    fn masthead(&mut self, meta: &[(String, Style)], name: &str, seller: &[String]) {
         let meta_width = meta
             .iter()
             .map(|(line, style)| self.width(line, *style))
             .fold(0.0, f32::max);
 
         let top = self.y;
-        for (line, style) in meta {
-            self.text(&line, style, LEFT, Edge::Left);
+        for &(ref line, style) in meta {
+            self.text(line, style, LEFT, Edge::Left);
             self.down(style);
         }
         let meta_bottom = self.y;
 
         self.y = top;
         let width = RIGHT - LEFT - meta_width - COLUMN_GAP;
-        self.paragraph(&page.seller.name, SELLER, width);
-        for line in page.seller_lines() {
-            self.paragraph(&line, PLAIN, width);
+        self.paragraph(name, SELLER, width);
+        for line in seller {
+            self.paragraph(line, PLAIN, width);
         }
         self.y = self.y.max(meta_bottom) + 12.0;
         self.rule(LEFT, RIGHT - LEFT, HEAVY, INK);
     }
 
     /// The padding, style and height of a line of the totals. The last one is set apart.
-    fn total_look(page: &PrintPage, index: usize) -> (f32, Style, f32) {
-        let (pad, style) = if index + 1 == page.totals.len() {
+    fn total_look(count: usize, index: usize) -> (f32, Style, f32) {
+        let (pad, style) = if index + 1 == count {
             (CELL, HEADING)
         } else {
             (3.0, PLAIN)
@@ -448,26 +466,26 @@ impl Layout {
 
     fn totals_height(page: &PrintPage) -> f32 {
         let lines: f32 = (0..page.totals.len())
-            .map(|index| Self::total_look(page, index).2)
+            .map(|index| Self::total_look(page.totals.len(), index).2)
             .sum();
         12.0 + lines + HEAVY
     }
 
     /// Each label shares its line with its amount, so no break can come between them.
-    fn totals(&mut self, page: &PrintPage) {
+    fn totals(&mut self, totals: &[(String, String)]) {
         let mut label_width: f32 = 0.0;
         let mut amount_width: f32 = 0.0;
-        for (index, (label, amount)) in page.totals.iter().enumerate() {
-            let style = Self::total_look(page, index).1;
+        for (index, (label, amount)) in totals.iter().enumerate() {
+            let style = Self::total_look(totals.len(), index).1;
             label_width = label_width.max(self.width(label, style));
             amount_width = amount_width.max(self.width(amount, style));
         }
         let width = ((RIGHT - LEFT) * 0.45).max(label_width + amount_width + CELL * 6.0);
 
         self.y += 12.0;
-        for (index, (label, amount)) in page.totals.iter().enumerate() {
-            let (pad, style, height) = Self::total_look(page, index);
-            if index + 1 == page.totals.len() {
+        for (index, (label, amount)) in totals.iter().enumerate() {
+            let (pad, style, height) = Self::total_look(totals.len(), index);
+            if index + 1 == totals.len() {
                 self.rule(LEFT, width, HEAVY, INK);
                 self.block(LEFT, self.y, width, height, PANEL);
             }
@@ -483,7 +501,11 @@ impl Layout {
     /// repeated header when that page is a new one.
     fn table(&mut self, page: &PrintPage, notes: &str) {
         let headers: Vec<&str> = page.columns.iter().map(|column| column.title).collect();
-        let header_height = self.row_height(page, &headers, COLUMN_TITLE);
+        let grid = Grid {
+            columns: page.columns,
+            pad: CELL,
+        };
+        let header_height = self.row_height(grid, &headers, COLUMN_TITLE);
         let totals = Self::totals_height(page);
         // The notes and signature come along when a page can hold them too.
         let mut after = SIGNATURE_HEIGHT;
@@ -493,12 +515,12 @@ impl Layout {
         }
 
         if page.rows.is_empty() {
-            self.table_row(page, &headers, COLUMN_TITLE, HEADER_RULE);
+            self.table_row(grid, &headers, COLUMN_TITLE, HEADER_RULE);
             self.room(totals);
         }
         for (index, row) in page.rows.iter().enumerate() {
             let cells: Vec<&str> = row.iter().map(String::as_str).collect();
-            let mut need = self.row_height(page, &cells, PLAIN);
+            let mut need = self.row_height(grid, &cells, PLAIN);
             if index == 0 {
                 need += header_height;
             }
@@ -509,11 +531,11 @@ impl Layout {
                 }
             }
             if self.room(need) || index == 0 {
-                self.table_row(page, &headers, COLUMN_TITLE, HEADER_RULE);
+                self.table_row(grid, &headers, COLUMN_TITLE, HEADER_RULE);
             }
-            self.table_row(page, &cells, PLAIN, ROW_RULE);
+            self.table_row(grid, &cells, PLAIN, ROW_RULE);
         }
-        self.totals(page);
+        self.totals(&page.totals);
     }
 
     fn lay_out(&mut self, page: &PrintPage) {
@@ -578,7 +600,7 @@ impl Layout {
     }
 
     /// The footer of every page: the business, the document and the page number.
-    fn footers(&mut self, page: &PrintPage) {
+    fn footers(&mut self, label: impl Fn(usize, usize) -> String) {
         let count = self.pages.len();
         let pages = std::mem::take(&mut self.pages);
         for (index, shapes) in pages.into_iter().enumerate() {
@@ -586,31 +608,79 @@ impl Layout {
             self.y = BOTTOM + GAP * 2.0;
             self.rule(LEFT, RIGHT - LEFT, LINE, BOX_RULE);
             self.y += GAP;
-            let label = format!(
-                "{} · {} · עמוד {} מתוך {count}",
-                page.seller.name,
-                page.title,
-                index + 1
-            );
-            for line in self.wrap(&label, SMALL, RIGHT - LEFT) {
+            for line in self.wrap(&label(index + 1, count), SMALL, RIGHT - LEFT) {
                 let centre = (LEFT + RIGHT + self.width(&line, SMALL)) / 2.0;
                 self.text(&line, SMALL, centre, Edge::Right);
                 self.down(SMALL);
             }
         }
     }
+
+    /// One sheet for each page the report was divided into.
+    fn lay_out_report(&mut self, report: &ReportSheet) {
+        let grid = Grid {
+            columns: report.columns,
+            pad: REPORT_PAD,
+        };
+        let titles: Vec<&str> = report.columns.iter().map(|column| column.title).collect();
+        let pages = report.pages();
+        for (index, page) in pages.iter().enumerate() {
+            if index > 0 {
+                self.pages.push(Vec::new());
+                self.y = MARGIN;
+            }
+            let meta = [
+                (format!("הופק: {}", day(report.date)), PLAIN),
+                (format!("עמוד {} מתוך {}", index + 1, pages.len()), STRONG),
+            ];
+            self.masthead(&meta, &report.seller.name, &report.seller_lines());
+            self.y += 9.0;
+            self.paragraph(&report.title, TITLE, RIGHT - LEFT);
+            for line in &report.details {
+                self.paragraph(line, PLAIN, RIGHT - LEFT);
+            }
+            self.y += 6.0;
+            self.table_row(grid, &titles, REPORT_TITLE, HEADER_RULE);
+            let brought = page.brought(report.columns);
+            let cells: Vec<&str> = brought.iter().map(String::as_str).collect();
+            let height = self.row_height(grid, &cells, REPORT_STRONG);
+            self.block(LEFT, self.y, RIGHT - LEFT, height - LINE, PANEL);
+            self.table_row(grid, &cells, REPORT_STRONG, ROW_RULE);
+            for row in page.rows {
+                let cells: Vec<&str> = row.cells.iter().map(String::as_str).collect();
+                self.table_row(grid, &cells, REPORT_PLAIN, ROW_RULE);
+            }
+        }
+        self.totals(&report.totals);
+    }
 }
 
-fn laid_out(page: &PrintPage) -> Result<Layout, StoreError> {
-    let mut layout = Layout {
+fn blank() -> Result<Layout, StoreError> {
+    Ok(Layout {
         regular: Face::load(REGULAR)?,
         bold: Face::load(BOLD)?,
         pages: vec![Vec::new()],
         y: MARGIN,
         lines: Vec::new(),
-    };
+    })
+}
+
+fn laid_out(page: &PrintPage) -> Result<Layout, StoreError> {
+    let mut layout = blank()?;
     layout.lay_out(page);
-    layout.footers(page);
+    layout.footers(|number, count| {
+        format!(
+            "{} · {} · עמוד {number} מתוך {count}",
+            page.seller.name, page.title
+        )
+    });
+    Ok(layout)
+}
+
+fn laid_out_report(report: &ReportSheet) -> Result<Layout, StoreError> {
+    let mut layout = blank()?;
+    layout.lay_out_report(report);
+    layout.footers(|number, count| report.footer(number, count));
     Ok(layout)
 }
 
@@ -618,6 +688,19 @@ fn laid_out(page: &PrintPage) -> Result<Layout, StoreError> {
 /// order, so this is what its text is checked by.
 pub fn pdf_lines(page: &PrintPage) -> Result<Vec<String>, StoreError> {
     Ok(laid_out(page)?.lines)
+}
+
+/// [`pdf_lines`] for a report, one list per sheet of the PDF.
+pub fn pdf_report_lines(report: &ReportSheet) -> Result<Vec<Vec<String>>, StoreError> {
+    let layout = laid_out_report(report)?;
+    let sheet = |shapes: &Vec<Shape>| {
+        let text = |shape: &Shape| match shape {
+            Shape::Text { run, .. } => Some(run.text.clone()),
+            Shape::Block { .. } => None,
+        };
+        shapes.iter().filter_map(text).collect()
+    };
+    Ok(layout.pages.iter().map(sheet).collect())
 }
 
 /// Fills a rectangle given by its left, top, width and height.
@@ -632,8 +715,14 @@ fn fill(surface: &mut Surface, x: f32, y: f32, width: f32, height: f32) {
 }
 
 pub(crate) fn render(page: &PrintPage) -> Result<Vec<u8>, StoreError> {
-    let layout = laid_out(page)?;
+    draw(&laid_out(page)?)
+}
 
+pub(crate) fn render_report(report: &ReportSheet) -> Result<Vec<u8>, StoreError> {
+    draw(&laid_out_report(report)?)
+}
+
+fn draw(layout: &Layout) -> Result<Vec<u8>, StoreError> {
     let settings = PageSettings::from_wh(WIDTH, HEIGHT)
         .ok_or_else(|| StoreError::Pdf("גודל עמוד לא תקין".to_owned()))?;
     let mut document = Document::new();
@@ -735,5 +824,38 @@ mod tests {
             assert!(holds(totals, "תיאור"), "{rows} rows");
         }
         assert!(broke);
+    }
+
+    /// FNV-1a, enough to notice a changed byte.
+    fn hash(bytes: &[u8]) -> u64 {
+        bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        })
+    }
+
+    #[test]
+    fn document_sheets_keep_every_byte() {
+        let short = page(3);
+        let mut long = page(70);
+        long.title = "חשבונית מס מספר 7".to_owned();
+        long.seller.name = "נגריית האלון".to_owned();
+        long.recipient.name = "מאפיית השכונה".to_owned();
+        long.notes = "שולם חלקית".to_owned();
+        long.allocation = Some("מספר הקצאה: 123456789".to_owned());
+        long.cancelled = true;
+        let found: Vec<(u64, u64)> = [short, long]
+            .iter()
+            .map(|page| {
+                let pdf = render(page).unwrap();
+                (hash(page.to_html().as_bytes()), hash(&pdf))
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (8_837_651_571_112_077_905, 166_337_647_443_781_415),
+                (7_746_923_050_120_219_636, 13_206_819_066_772_779_430),
+            ]
+        );
     }
 }
