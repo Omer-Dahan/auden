@@ -274,6 +274,16 @@ impl BookDb {
         from: NaiveDate,
         to: NaiveDate,
     ) -> Result<Vec<JournalEntry>, StoreError> {
+        let numbered = self.list_numbered_entries(from, to)?;
+        Ok(numbered.into_iter().map(|(_, entry)| entry).collect())
+    }
+
+    /// [`BookDb::list_entries`], each entry with its id.
+    pub(crate) fn list_numbered_entries(
+        &self,
+        from: NaiveDate,
+        to: NaiveDate,
+    ) -> Result<Vec<(i64, JournalEntry)>, StoreError> {
         if from > to {
             return Err(JournalError::InvalidPeriod { from, to }.into());
         }
@@ -287,7 +297,7 @@ impl BookDb {
             .into_iter()
             .map(|(id, mut entry)| {
                 entry.lines = read_lines(self.connection(), id)?;
-                Ok(entry)
+                Ok((id, entry))
             })
             .collect()
     }

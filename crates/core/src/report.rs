@@ -47,6 +47,8 @@ pub fn balance_side(balance: i64) -> Option<Side> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerLine {
+    /// Id of the journal entry, `None` when the entries were not read from a book.
+    pub entry_id: Option<i64>,
     pub date: NaiveDate,
     pub reference: String,
     pub number: u32,
@@ -63,6 +65,8 @@ pub struct Ledger {
     pub opening: i64,
     pub lines: Vec<LedgerLine>,
     pub closing: i64,
+    /// Draft entries of the period that touch the account. They are in no line or balance.
+    pub drafts: usize,
 }
 
 /// The ledger of one account. `entries` must include those dated before the period, which make
@@ -72,16 +76,29 @@ pub fn ledger(
     entries: &[JournalEntry],
     period: Period,
 ) -> Result<Ledger, JournalError> {
-    let mut posted: Vec<&JournalEntry> = entries
+    run_ledger(account, entries.iter().map(|entry| (None, entry)), period)
+}
+
+fn run_ledger<'a>(
+    account: u32,
+    entries: impl Iterator<Item = (Option<i64>, &'a JournalEntry)>,
+    period: Period,
+) -> Result<Ledger, JournalError> {
+    let (mut posted, unposted): (Vec<_>, Vec<_>) = entries
+        .filter(|(_, entry)| entry.date <= period.to)
+        .partition(|(_, entry)| entry.status == EntryStatus::Open);
+    posted.sort_by_key(|(_, entry)| entry.date);
+    let drafts = unposted
         .iter()
-        .filter(|entry| entry.status == EntryStatus::Open && entry.date <= period.to)
-        .collect();
-    posted.sort_by_key(|entry| entry.date);
+        .filter(|(_, entry)| {
+            period.contains(entry.date) && entry.lines.iter().any(|line| line.account == account)
+        })
+        .count();
 
     let mut opening = 0_i64;
     let mut balance = 0_i64;
     let mut lines = Vec::new();
-    for entry in posted {
+    for (entry_id, entry) in posted {
         for line in entry.lines.iter().filter(|line| line.account == account) {
             let change = match line.side {
                 Side::Debit => line.amount,
@@ -90,6 +107,7 @@ pub fn ledger(
             balance = balance.checked_add(change).ok_or(JournalError::Overflow)?;
             if period.contains(entry.date) {
                 lines.push(LedgerLine {
+                    entry_id,
                     date: entry.date,
                     reference: entry.reference.clone(),
                     number: entry.number,
@@ -107,6 +125,7 @@ pub fn ledger(
         opening,
         lines,
         closing: balance,
+        drafts,
     })
 }
 
@@ -166,12 +185,29 @@ pub fn ledger_from(
     entries: &[JournalEntry],
     period: Period,
 ) -> Result<Ledger, JournalError> {
-    let within: Vec<JournalEntry> = entries
-        .iter()
-        .filter(|entry| period.contains(entry.date))
-        .cloned()
-        .collect();
-    let mut report = ledger(account, &within, period)?;
+    let within = entries.iter().map(|entry| (None, entry));
+    shifted_ledger(account, opening, within, period)
+}
+
+/// [`ledger_from`] over entries that come with their ids, which the lines then carry.
+pub fn ledger_from_numbered<'a>(
+    account: u32,
+    opening: &Balances,
+    entries: impl IntoIterator<Item = (i64, &'a JournalEntry)>,
+    period: Period,
+) -> Result<Ledger, JournalError> {
+    let entries = entries.into_iter().map(|(id, entry)| (Some(id), entry));
+    shifted_ledger(account, opening, entries, period)
+}
+
+fn shifted_ledger<'a>(
+    account: u32,
+    opening: &Balances,
+    entries: impl Iterator<Item = (Option<i64>, &'a JournalEntry)>,
+    period: Period,
+) -> Result<Ledger, JournalError> {
+    let within = entries.filter(|(_, entry)| period.contains(entry.date));
+    let mut report = run_ledger(account, within, period)?;
     let brought = opening.get(&account).copied().unwrap_or(0);
     let shift = |balance: i64| balance.checked_add(brought).ok_or(JournalError::Overflow);
     report.opening = brought;

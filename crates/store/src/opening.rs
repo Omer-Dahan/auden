@@ -7,7 +7,9 @@ use auden_core::journal::{EntryStatus, JournalEntry, Totals};
 use auden_core::opening::{
     Balances, OpeningError, Source, YearOpening, balance_totals, opening_balances, year_start,
 };
-use auden_core::report::{Ledger, OpenedTrialBalance, Period, ledger_from, opened_trial_balance};
+use auden_core::report::{
+    Ledger, OpenedTrialBalance, Period, ledger_from_numbered, opened_trial_balance,
+};
 use chrono::{Datelike, Local, NaiveDate};
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -168,8 +170,9 @@ impl BookDb {
 
     /// The ledger of one account, starting from its opening balance.
     pub fn ledger(&self, account: u32, period: Period) -> Result<Ledger, StoreError> {
-        let (opening, entries) = self.brought_forward(period)?;
-        Ok(ledger_from(account, &opening, &entries, period)?)
+        let (opening, ids, entries) = self.brought_forward_numbered(period)?;
+        let numbered = ids.into_iter().zip(&entries);
+        Ok(ledger_from_numbered(account, &opening, numbered, period)?)
     }
 
     pub fn opened_trial_balance(&self, period: Period) -> Result<OpenedTrialBalance, StoreError> {
@@ -187,14 +190,26 @@ impl BookDb {
         &self,
         period: Period,
     ) -> Result<(Balances, Vec<JournalEntry>), StoreError> {
-        let entries = self.list_entries(NaiveDate::MIN, period.to())?;
+        let (opening, _, entries) = self.brought_forward_numbered(period)?;
+        Ok((opening, entries))
+    }
+
+    /// [`BookDb::brought_forward`] with the ids of the entries, in the same order.
+    fn brought_forward_numbered(
+        &self,
+        period: Period,
+    ) -> Result<(Balances, Vec<i64>, Vec<JournalEntry>), StoreError> {
+        let (ids, entries): (Vec<i64>, Vec<JournalEntry>) = self
+            .list_numbered_entries(NaiveDate::MIN, period.to())?
+            .into_iter()
+            .unzip();
         let opening = opening_balances(
             &self.list_accounts()?,
             &entries,
             &self.year_openings(period.to())?,
             period,
         )?;
-        Ok((opening, entries))
+        Ok((opening, ids, entries))
     }
 
     fn typed_openings(&self) -> Result<BTreeMap<i32, Balances>, StoreError> {
