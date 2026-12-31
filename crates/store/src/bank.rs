@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry as Slot;
 
-use auden_core::bank::{BankError, StatementEntry, parse_statement};
+use auden_core::bank::{BankError, StatementEntry, StatementLine, parse_statement};
 use auden_core::deposit::DepositError;
 use auden_core::import::Digest;
 use auden_core::journal::{JournalError, parse_date};
@@ -63,6 +63,10 @@ pub struct ImportReport {
     /// Lines the account already held.
     pub existing: usize,
     pub rejected: Vec<RejectedLine>,
+    /// The inserted rows, in file order.
+    pub added: Vec<StatementEntry>,
+    /// The number that undoes this intake. `None` when nothing was stored.
+    pub intake: Option<i64>,
 }
 
 impl BookDb {
@@ -168,12 +172,7 @@ impl BookDb {
         Ok(id)
     }
 
-    /// Imports the rows of a CSV file. Bad lines are reported and the good ones are stored.
-    /// A file without a usable header stores nothing.
-    ///
-    /// A line is a repeat by its date, amount, reference and description, counted: of three
-    /// equal lines in the file, an account holding two takes one. So a file imported twice
-    /// adds nothing, and two equal fees of one day are both kept.
+    /// Imports the rows of a CSV text. A file without a usable header stores nothing.
     pub fn import_statement(
         &self,
         account: BankAccount,
@@ -181,18 +180,42 @@ impl BookDb {
         csv: &str,
         user: &str,
     ) -> Result<ImportReport, StoreError> {
+        let lines = parse_statement(csv)?;
+        self.import_statement_lines(account, file_name, lines, user)
+    }
+
+    /// What importing the lines would do. Nothing is stored.
+    pub fn preview_statement_lines(
+        &self,
+        account: BankAccount,
+        lines: Vec<StatementLine>,
+    ) -> Result<ImportReport, StoreError> {
+        let tx = self.write()?;
+        require_active(&tx, account)?;
+        // The transaction is dropped without a commit, which rolls it back.
+        let mut report = take_lines(&tx, account, lines, None)?;
+        report.intake = None;
+        Ok(report)
+    }
+
+    /// Stores lines read from a statement file. Bad lines are reported and the good ones
+    /// are stored.
+    ///
+    /// A line is a repeat by its date, amount, reference and description, counted: of three
+    /// equal lines in the file, an account holding two takes one. So a file imported twice
+    /// adds nothing, and two equal fees of one day are both kept.
+    pub fn import_statement_lines(
+        &self,
+        account: BankAccount,
+        file_name: &str,
+        lines: Vec<StatementLine>,
+        user: &str,
+    ) -> Result<ImportReport, StoreError> {
         let user = checked_user(user)?;
         let tx = self.write()?;
         require_active(&tx, account)?;
-        let lines = parse_statement(csv)?;
-        let mut report = ImportReport {
-            total: lines.len(),
-            inserted: 0,
-            existing: 0,
-            rejected: Vec::new(),
-        };
         let mut fingerprint = Digest::default();
-        fingerprint.add(csv);
+        fingerprint.add(&format!("{lines:?}"));
         tx.execute(
             "INSERT INTO bank_intake (bank, branch, number, file_name, fingerprint, at, user) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -207,43 +230,38 @@ impl BookDb {
             ],
         )?;
         let intake = tx.last_insert_rowid();
-        // How many stored rows of each kind are still unclaimed by a line of this file.
-        let mut held = HashMap::new();
-        for line in lines {
-            let entry = match line.entry {
-                Ok(entry) => entry,
-                Err(reason) => {
-                    report.rejected.push(RejectedLine {
-                        line: line.line,
-                        reason,
-                    });
-                    continue;
-                }
-            };
-            let key = (
-                entry.value_date,
-                entry.amount,
-                entry.reference.trim().to_owned(),
-                entry.description.trim().to_owned(),
-            );
-            let left = match held.entry(key) {
-                Slot::Occupied(slot) => slot.into_mut(),
-                Slot::Vacant(slot) => slot.insert(stored(&tx, account, &entry)?),
-            };
-            if *left > 0 {
-                *left -= 1;
-                report.existing += 1;
-            } else {
-                insert(&tx, account, &entry, Some(intake))?;
-                report.inserted += 1;
-            }
-        }
+        let mut report = take_lines(&tx, account, lines, Some(intake))?;
         // A file that added nothing leaves no intake behind.
         if report.inserted == 0 {
             tx.execute("DELETE FROM bank_intake WHERE id = ?1", [intake])?;
+            report.intake = None;
         }
         tx.commit()?;
         Ok(report)
+    }
+
+    /// Removes an intake and the rows it added. Returns how many rows were removed.
+    /// Refused while any of them is matched.
+    pub fn undo_bank_intake(&self, intake: i64) -> Result<usize, StoreError> {
+        let tx = self.write()?;
+        let matched: u32 = tx.query_row(
+            "SELECT COUNT(*) FROM bank_match m \
+             JOIN bank_statement_row r ON r.id = m.statement_row WHERE r.intake_id = ?1",
+            [intake],
+            |row| row.get(0),
+        )?;
+        if matched > 0 {
+            return Err(BankError::IntakeMatched(matched).into());
+        }
+        let removed = tx.execute(
+            "DELETE FROM bank_statement_row WHERE intake_id = ?1",
+            [intake],
+        )?;
+        if tx.execute("DELETE FROM bank_intake WHERE id = ?1", [intake])? == 0 {
+            return Err(BankError::UnknownIntake(intake).into());
+        }
+        tx.commit()?;
+        Ok(removed)
     }
 
     /// Rows with a value date within the period, both ends included, by date and entry order.
@@ -322,6 +340,56 @@ impl BookDb {
         }
         Ok(found)
     }
+}
+
+/// Stores the lines the account does not hold yet, within the caller's transaction.
+fn take_lines(
+    tx: &Connection,
+    account: BankAccount,
+    lines: Vec<StatementLine>,
+    intake: Option<i64>,
+) -> Result<ImportReport, StoreError> {
+    let mut report = ImportReport {
+        total: lines.len(),
+        inserted: 0,
+        existing: 0,
+        rejected: Vec::new(),
+        added: Vec::new(),
+        intake,
+    };
+    // How many stored rows of each kind are still unclaimed by a line of this file.
+    let mut held = HashMap::new();
+    for line in lines {
+        let entry = match line.entry {
+            Ok(entry) => entry,
+            Err(reason) => {
+                report.rejected.push(RejectedLine {
+                    line: line.line,
+                    reason,
+                });
+                continue;
+            }
+        };
+        let key = (
+            entry.value_date,
+            entry.amount,
+            entry.reference.trim().to_owned(),
+            entry.description.trim().to_owned(),
+        );
+        let left = match held.entry(key) {
+            Slot::Occupied(slot) => slot.into_mut(),
+            Slot::Vacant(slot) => slot.insert(stored(tx, account, &entry)?),
+        };
+        if *left > 0 {
+            *left -= 1;
+            report.existing += 1;
+        } else {
+            insert(tx, account, &entry, intake)?;
+            report.inserted += 1;
+            report.added.push(entry);
+        }
+    }
+    Ok(report)
 }
 
 /// The opening balance held by the two columns from `first`.

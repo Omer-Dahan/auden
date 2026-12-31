@@ -120,7 +120,7 @@ A single-entry cash book for a sole trader (exempt or registered) with monthly a
 <td width="33%" valign="top">
 
 ### 🏦 Banks and reconciliation
-Bank accounts, statement pages entered row by row or imported from CSV, matching a book movement to a statement row, unmatching, and a reconciliation report with the gap.
+Bank accounts, statement pages entered row by row or imported from Excel or CSV files, matching a book movement to a statement row, unmatching, and a reconciliation report with the gap.
 
 </td>
 <td width="33%" valign="top">
@@ -313,7 +313,7 @@ The `auden` binary covers accounting, reports and exports. `auden --help` lists 
 - `auden doc add` issues a document. `doc convert` turns a quote or order into an invoice, `doc open` shows a customer's open documents and unused credit, `doc close-manual` and `doc reopen` move a closing by hand, and `doc credit` issues a credit note for an amount in agorot.
 - `auden receipt add --pay ... --close ...` records money and closes the documents it pays.
 - `auden expense add` books a supplier invoice with input VAT; `self-invoice add` and `import-decl add` cover foreign suppliers and customs declarations.
-- `auden bank add` defines a bank account and its ledger account; `auden bank import <bank|branch|number> --csv <file>` reads a statement page, `bank match` links a row to a book movement, and `report bank-recon` shows what is still unmatched.
+- `auden bank add` defines a bank account and its ledger account; `auden bank import <bank|branch|number> --file <file> [--preview]` reads a statement file (xls, xlsx or delimited text), `bank undo <intake>` removes what it added, `bank match` links a row to a book movement, and `report bank-recon` shows what is still unmatched.
 - `auden item add`, `item group` and `item show` keep item cards, groups, prices and cost.
 - `auden retainer run --year 2026 --month 12` generates that month's recurring invoices.
 - `auden report vat --year 2026 --month 12` prints the VAT report; `export pnl --from 2026-01-01 --to 2026-12-31 --csv <file>` writes a report as CSV.
@@ -343,7 +343,7 @@ The product is built around one book per business. This is where it stands and w
 - VAT reports: month or year, comparative, cumulative balances
 - Withholding tax on customer receipts and supplier payments at the card rate, with a report for each side
 - Single-entry cash book, cash register, cheque due-date correction
-- Bank accounts, statement pages, CSV import, reconciliation
+- Bank accounts, statement pages, Excel and CSV import, reconciliation
 - Supplier expense invoices, self invoice, import declaration
 - Retainers and projects with a per-project report
 - Users, roles and audit tables

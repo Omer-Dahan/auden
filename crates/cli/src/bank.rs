@@ -13,6 +13,8 @@ use crate::deposit::parse_bank_account;
 use crate::doc::user;
 use crate::journal::CliError;
 
+mod statement_file;
+
 const OPTIONS_TEMPLATE: &str = "{about}\n\nשימוש: {usage}\n\nאפשרויות:\n{options}";
 
 #[derive(Subcommand)]
@@ -52,18 +54,32 @@ pub enum BankCommand {
                           --amount <סכום> [--ref <אסמכתא>] [--description <תיאור>]"
     )]
     Row(RowArgs),
-    /// קליטת דף בנק מקובץ CSV
+    /// קליטת דף בנק מקובץ xls, xlsx או טקסט מופרד
     #[command(
         help_template = OPTIONS_TEMPLATE,
-        override_usage = "auden --book <מספר עסק> bank import <בנק|סניף|מספר> --csv <קובץ>"
+        override_usage = "auden --book <מספר עסק> bank import <בנק|סניף|מספר> --file <קובץ> \
+                          [--preview]"
     )]
     Import {
         /// בנק|סניף|מספר חשבון
         #[arg(value_name = "חשבון בנק")]
         account: String,
-        /// קובץ עם העמודות תאריך, סכום (עם סימן), אסמכתא, תיאור
-        #[arg(long, value_name = "קובץ")]
-        csv: PathBuf,
+        /// קובץ עם העמודות תאריך, סכום (עם סימן) או חובה וזכות, אסמכתא, תיאור
+        #[arg(long, value_name = "קובץ", alias = "csv")]
+        file: PathBuf,
+        /// הצגת מה שייקלט, בלי לשמור
+        #[arg(long)]
+        preview: bool,
+    },
+    /// ביטול קליטה של דף בנק
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> bank undo <מספר קליטה>"
+    )]
+    Undo {
+        /// מספר הקליטה
+        #[arg(value_name = "מספר קליטה")]
+        intake: i64,
     },
     /// דף בנק לתקופה
     #[command(
@@ -199,21 +215,55 @@ pub fn run(command: BankCommand, db_path: &Path, business: &str) -> Result<(), C
             book.add_statement_row(parse_bank_account(&args.account)?, &entry)?;
             println!("השורה נקלטה");
         }
-        BankCommand::Import { account, csv } => {
-            let text = std::fs::read_to_string(&csv)?;
-            let name = csv.file_name().unwrap_or_default().to_string_lossy();
+        BankCommand::Import {
+            account,
+            file,
+            preview,
+        } => {
             let account = parse_bank_account(&account)?;
-            let report = book.import_statement(account, &name, &text, &user())?;
+            let lines = statement_file::read(&file)?;
+            let report = if preview {
+                book.preview_statement_lines(account, lines)?
+            } else {
+                let name = file.file_name().unwrap_or_default().to_string_lossy();
+                book.import_statement_lines(account, &name, lines, &user())?
+            };
+            let verb = if preview {
+                "ייקלטו"
+            } else {
+                "נקלטו"
+            };
             println!(
-                "שורות בקובץ: {}, נקלטו: {}, כבר קיימות: {}, נדחו: {}",
+                "שורות בקובץ: {}, {verb}: {}, כבר קיימות: {}, נדחו: {}",
                 report.total,
                 report.inserted,
                 report.existing,
                 report.rejected.len(),
             );
+            if preview && !report.added.is_empty() {
+                println!("תאריך ערך | סכום | אסמכתא | תיאור");
+                for entry in &report.added {
+                    println!(
+                        "{} | {} | {} | {}",
+                        entry.value_date,
+                        format_agorot(entry.amount),
+                        entry.reference,
+                        entry.description,
+                    );
+                }
+            }
             for rejected in report.rejected {
                 println!("שורה {}: {}", rejected.line, rejected.reason);
             }
+            if preview {
+                println!("תצוגה מקדימה בלבד, דבר לא נשמר");
+            } else if let Some(intake) = report.intake {
+                println!("קליטה מספר {intake}. לביטול: bank undo {intake}");
+            }
+        }
+        BankCommand::Undo { intake } => {
+            let removed = book.undo_bank_intake(intake)?;
+            println!("קליטה מספר {intake} בוטלה, הוסרו {removed} שורות");
         }
         BankCommand::Page { account, from, to } => {
             let (from, to) = (parse_date(&from)?, parse_date(&to)?);

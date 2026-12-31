@@ -121,7 +121,7 @@
 <td width="33%" valign="top">
 
 ### 🏦 בנקים והתאמות
-חשבונות בנק, דפי בנק שהוזנו שורה שורה או נקלטו מ-CSV, התאמת תנועה בספרים לשורה בדף, ביטול התאמה, ודוח התאמת בנק עם הפער.
+חשבונות בנק, דפי בנק שהוזנו שורה שורה או נקלטו מקובצי Excel ו-CSV, התאמת תנועה בספרים לשורה בדף, ביטול התאמה, ודוח התאמת בנק עם הפער.
 
 </td>
 <td width="33%" valign="top">
@@ -290,7 +290,7 @@ AUDEN_DEMO=1 sh crates/ui/tools/screenshot.sh target/launcher.png light launcher
 - `auden doc add` מפיק מסמך. `doc convert` הופך הצעת מחיר או הזמנה לחשבונית, `doc open` מציג מסמכים פתוחים וזכות שלא נוצלה של לקוח, `doc close-manual` סוגר מסמך ידנית ו-`doc reopen` מבטל סגירה, ו-`doc credit` מפיק חשבונית זיכוי בסכום באגורות.
 - `auden receipt add --pay ... --close ...` קולט כסף וסוגר את המסמכים שהוא משלם.
 - `auden expense add` קולט חשבונית ספק עם מע"מ תשומות; `self-invoice add` ו-`import-decl add` מכסים ספקים בחו"ל ורשימוני יבוא.
-- `auden bank add` מגדיר חשבון בנק ואת חשבון הספר שלו; `auden bank import <bank|branch|number> --csv <file>` קולט דף בנק, `bank match` מתאים שורה לתנועה בספרים, ו-`report bank-recon` מראה מה עוד לא הותאם.
+- `auden bank add` מגדיר חשבון בנק ואת חשבון הספר שלו; `auden bank import <bank|branch|number> --file <file> [--preview]` קולט קובץ דף בנק (xls, xlsx או טקסט מופרד), `bank undo <intake>` מסיר את מה שנקלט, `bank match` מתאים שורה לתנועה בספרים, ו-`report bank-recon` מראה מה עוד לא הותאם.
 - `auden item add`, `item group` ו-`item show` שומרים כרטיסי פריטים, קבוצות, מחירים ועלות.
 - `auden retainer run --year 2026 --month 12` מפיק את החשבוניות התקופתיות של אותו חודש.
 - `auden report vat --year 2026 --month 12` מדפיס את דוח המע"מ; `export pnl --from 2026-01-01 --to 2026-12-31 --csv <file>` כותב דוח ל-CSV.
@@ -320,7 +320,7 @@ AUDEN_DEMO=1 sh crates/ui/tools/screenshot.sh target/launcher.png light launcher
 - דוחות מע"מ: חודש או שנה, השוואתי, יתרות מצטברות
 - ניכוי מס במקור בקבלות ובתשלומים לספקים לפי השיעור בכרטיס, עם דוח לכל צד
 - ספר תקבולים ותשלומים חד צידי, ספר קופה, תיקון תאריכי פרעון
-- חשבונות בנק, דפי בנק, קליטת CSV, התאמות
+- חשבונות בנק, דפי בנק, קליטת Excel ו-CSV, התאמות
 - חשבוניות הוצאה של ספקים, חשבונית עצמית, רשימון יבוא
 - ריטיינרים ופרויקטים עם דוח לפי פרויקט
 - משתמשים, תפקידים וטבלאות ביקורת

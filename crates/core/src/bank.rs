@@ -15,6 +15,12 @@ pub enum BankError {
     ZeroAmount,
     #[error("תאריך לא תקין: {0} (YYYY-MM-DD או DD/MM/YYYY)")]
     Date(String),
+    #[error("שורה עם סכום גם בחובה וגם בזכות")]
+    BothSides,
+    #[error("אין קליטת דף בנק מספר {0}")]
+    UnknownIntake(i64),
+    #[error("אי אפשר לבטל את הקליטה: יש בה {0} שורות מותאמות. יש לבטל קודם את ההתאמות")]
+    IntakeMatched(u32),
     #[error("סכום לא תקין: {0} (שקלים עם סימן, עד שתי ספרות אחרי הנקודה)")]
     Amount(String),
     #[error("מספר העמודות ({found}) שונה ממספר הכותרות ({expected})")]
