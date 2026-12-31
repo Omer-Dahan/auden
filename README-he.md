@@ -298,6 +298,8 @@ AUDEN_DEMO=1 sh crates/ui/tools/screenshot.sh target/launcher.png light launcher
 - `auden retainer run --year 2026 --month 12` מפיק את החשבוניות התקופתיות של אותו חודש.
 - `auden report vat --year 2026 --month 12` מדפיס את דוח המע"מ; `export pnl --from 2026-01-01 --to 2026-12-31 --csv <file>` כותב דוח ל-CSV.
 - `auden backup create --to <dir>` כותב עסק אחד לקובץ אחד באמצעות `VACUUM INTO`; `backup restore` מוסיף אותו לרשימת עוסקים, ו-`backup list` ו-`backup verify` בודקים מה קיים. גיבויים ישנים בתבנית תיקייה עדיין נקראים.
+- `auden --book <number> backup create --to <dir> --protected` יוצר קובץ לשליחה, למשל לרואה החשבון: קובץ zip מוצפן ב-AES-256 שאפשר לפתוח עם הסיסמה ב-7-Zip או ב-WinRAR. הסיסמה נקראת מהקלט, פעמיים, ונדרשים לפחות 8 תווים. שם העסק נמצא רק בתוך התוכן המוצפן; בשם הקובץ יש תאריך ומספר עסק. `backup verify` ו-`backup restore` מבקשים את הסיסמה.
+- `auden --book <number> maintenance foreign-export --to <dir>` כותב חשבונות, כרטיסים, פריטים ופקודות יומן לתוכנה אחרת. בממשק הדסקטופ אותו ייצוא נמצא בתפריט תחזוקה.
 
 העזרה, ההנחיות והודעות השגיאה ב-CLI בעברית, כמו החלון. דגל סוג המסמך מקבל גם את השמות בעברית וגם את הכינויים באנגלית (`invoice`, `invoice-receipt`, `proforma`, `delivery`, `return`, `quote`, `order`).
 

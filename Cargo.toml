@@ -26,6 +26,8 @@ serde_json = "1.0"
 tempfile = "3.27"
 thiserror = "2.0"
 unicode-bidi = "0.3"
+# AES-256 zip: the protected backup file, which 7-Zip and WinRAR open with the password.
+zip = { version = "=9.10.1", default-features = false, features = ["aes-crypto", "deflate-flate2-zlib-rs"] }
 
 # Password hashing takes seconds per call when unoptimised.
 [profile.dev.package.sha2]

@@ -16,6 +16,7 @@ auden-import = { path = "../import" }
 auden-store = { path = "../store" }
 tempfile.workspace = true
 thiserror.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
 rust_xlsxwriter = "=0.107.0"

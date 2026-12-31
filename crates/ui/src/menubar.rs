@@ -47,6 +47,8 @@ pub enum Target {
     Deposits(deposits::Tab),
     Import,
     Backup,
+    /// The backup page, asking for the folder of the export.
+    ForeignExport,
 }
 
 impl EventEmitter<Target> for Menubar {}
@@ -271,6 +273,7 @@ fn target(category: &str, command: &str) -> Option<Target> {
         ("תחזוקה", "גיבוי נתונים" | "יצוא נתונים למחשב אחר") => {
             Target::Backup
         }
+        ("תחזוקה", "יצוא נתונים לתוכנה זרה") => Target::ForeignExport,
         ("תחזוקה", "יבוא נתונים מתוכנה זרה") => Target::Import,
         _ => return None,
     })
@@ -731,6 +734,7 @@ mod tests {
             Target::Sales("month"),
             Target::Settings,
             Target::Backup,
+            Target::ForeignExport,
         ] {
             assert!(targets.contains(&wanted), "{wanted:?}");
         }

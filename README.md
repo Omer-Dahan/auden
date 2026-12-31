@@ -321,6 +321,8 @@ The `auden` binary covers accounting, reports and exports. `auden --help` lists 
 - `auden retainer run --year 2026 --month 12` generates that month's recurring invoices.
 - `auden report vat --year 2026 --month 12` prints the VAT report; `export pnl --from 2026-01-01 --to 2026-12-31 --csv <file>` writes a report as CSV.
 - `auden backup create --to <dir>` writes one business to one file with `VACUUM INTO`; `backup restore` adds it to a registry, and `backup list` and `backup verify` check what is there. Older folder backups are still read.
+- `auden --book <number> backup create --to <dir> --protected` makes a file to send, for example to an accountant: an AES-256 zip that 7-Zip and WinRAR open with the password. The password is read from the input, twice, and needs at least 8 characters. The business name is only inside the encrypted content; the file name has the date and the business number. `backup verify` and `backup restore` ask for the password.
+- `auden --book <number> maintenance foreign-export --to <dir>` writes accounts, cards, items and journal entries for other software. In the desktop app the same export is under the maintenance menu.
 
 CLI help, prompts and error messages are Hebrew, like the window. The document type flag accepts the Hebrew names and the ASCII aliases (`invoice`, `invoice-receipt`, `proforma`, `delivery`, `return`, `quote`, `order`).
 

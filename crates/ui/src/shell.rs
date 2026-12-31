@@ -951,6 +951,10 @@ impl Shell {
             Target::Settings => self.show(Page::Settings, cx),
             Target::Ledger => self.show(Page::Ledger, cx),
             Target::Backup => self.show(Page::Backup, cx),
+            Target::ForeignExport => {
+                self.show(Page::Backup, cx);
+                self.backups.update(cx, |view, cx| view.export_foreign(cx));
+            }
             Target::Import => {
                 self.import.update(cx, |view, cx| view.show_steps(cx));
                 self.show(Page::Import, cx);

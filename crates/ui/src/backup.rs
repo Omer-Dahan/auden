@@ -190,6 +190,8 @@ pub struct Backups {
     progress: Option<Progress>,
     /// The second folder did not get the last backup.
     extra_error: Option<String>,
+    /// The folder of the last export to other software, or why it failed.
+    exported: Option<Result<PathBuf, String>>,
     nav: RowNav,
 }
 
@@ -228,6 +230,7 @@ impl Backups {
             loaded: None,
             progress: None,
             extra_error: None,
+            exported: None,
             nav: RowNav::default(),
         }
     }
@@ -238,6 +241,7 @@ impl Backups {
         self.loaded = None;
         self.progress = None;
         self.extra_error = None;
+        self.exported = None;
         self.nav = RowNav::default();
         cx.notify();
     }
@@ -247,6 +251,7 @@ impl Backups {
         if !matches!(self.progress, Some(Progress::Busy)) {
             self.progress = None;
             self.extra_error = None;
+            self.exported = None;
         }
         self.reload(cx);
     }
@@ -338,6 +343,41 @@ impl Backups {
                     view.progress = Some(Progress::Failed(error));
                     cx.notify();
                 }
+            });
+        })
+        .detach();
+    }
+
+    /// Ask for a folder and write the files that other software reads into it.
+    pub fn export_foreign(&mut self, cx: &mut Context<Self>) {
+        let Some(number) = self.book.clone() else {
+            return;
+        };
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(t("בחירת תיקייה לייצוא")),
+        });
+        cx.spawn(async move |view, cx| {
+            let chosen = match chosen.await {
+                Ok(Ok(Some(mut folders))) if !folders.is_empty() => Ok(folders.remove(0)),
+                // The user closed the dialog.
+                Ok(Ok(_)) | Err(_) => return,
+                Ok(Err(error)) => Err(format!("לא ניתן לפתוח את בחירת התיקייה: {error}")),
+            };
+            let _ = view.update(cx, |view, cx| {
+                // Another business was entered meanwhile.
+                if view.book.as_deref() != Some(number.as_str()) {
+                    return;
+                }
+                view.exported = Some(chosen.and_then(|folder| {
+                    run(&view.db, &number, |db, number| {
+                        db.open_book(number)?.export_foreign(&folder)
+                    })?;
+                    Ok(folder)
+                }));
+                cx.notify();
             });
         })
         .detach();
@@ -486,7 +526,18 @@ impl Backups {
         }
 
         let settings = self.settings(loaded, cx);
+        let exported = self.exported.as_ref().map(|outcome| match outcome {
+            Ok(folder) => {
+                let folder = ltr(folder.display().to_string());
+                kit::banner(Tone::Ok, t("הנתונים יוצאו"), Some(t(&folder)))
+            }
+            Err(error) => kit::banner(Tone::Bad, t("הייצוא נכשל"), Some(t(error))),
+        });
+        let export = kit::button("foreign-export", t("בחירת תיקייה וייצוא"), Variant::Quiet)
+            .on_click(cx.listener(|this, _, _, cx| this.export_foreign(cx)));
+
         kit::groups()
+            .children(exported)
             .children(progress)
             .children(extra_error)
             .child(
@@ -495,6 +546,11 @@ impl Backups {
                     .child(list),
             )
             .child(settings)
+            .child(
+                kit::group(t("יצוא לתוכנה זרה"))
+                    .child(kit::small(t("חשבונות, כרטיסים, פריטים ופקודות יומן")))
+                    .child(kit::row().child(export)),
+            )
             .child(kit::note(t(&facts)))
             .child(kit::note(t(KEYS)))
     }

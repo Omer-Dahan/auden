@@ -443,7 +443,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
             None => return report_usage(clap::Error::new(ErrorKind::MissingRequiredArgument)),
         },
         Command::Backup(command) => match backup::run(command, &cli.db, cli.book.as_deref()) {
-            Some(result) => result.map_err(CliError::from),
+            Some(result) => result,
             None => return report_usage(clap::Error::new(ErrorKind::MissingRequiredArgument)),
         },
         Command::Maintenance(command) => match cli.book.as_deref() {

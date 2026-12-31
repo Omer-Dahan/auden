@@ -1,5 +1,7 @@
 //! The `auden backup` and `auden maintenance` subcommands.
 
+use std::fs::File;
+use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 
 use auden_core::money::format_agorot;
@@ -8,6 +10,9 @@ use auden_store::{
     is_backup_file, list_backups, restore_backup, restore_business, verify_backup,
 };
 use clap::{Args, Subcommand};
+use tempfile::{NamedTempFile, TempDir};
+use zip::write::SimpleFileOptions;
+use zip::{AesMode, ZipArchive, ZipWriter};
 
 use crate::journal::CliError;
 
@@ -16,6 +21,12 @@ const ARGS_TEMPLATE: &str =
     "{about}\n\nשימוש: {usage}\n\nארגומנטים:\n{positionals}\n\nאפשרויות:\n{options}";
 const GROUP_TEMPLATE: &str =
     "{about}\n\nשימוש: {usage}\n\nפקודות:\n{subcommands}\n\nאפשרויות:\n{options}";
+
+/// The extension of a protected file, a zip that 7-Zip and WinRAR open with the password.
+const PROTECTED: &str = "zip";
+/// The one entry of a protected file. A zip does not encrypt names, so it says nothing.
+const ENTRY: &str = "backup.auden-backup";
+const MIN_PASSWORD: usize = 8;
 
 #[derive(Subcommand)]
 pub enum BackupCommand {
@@ -28,6 +39,9 @@ pub enum BackupCommand {
         /// תיקיית הגיבויים
         #[arg(long, value_name = "תיקייה")]
         to: PathBuf,
+        /// קובץ מוגן בסיסמה, לשליחה לרואה החשבון. הסיסמה נקראת מהקלט, פעמיים
+        #[arg(long)]
+        protected: bool,
     },
     /// שחזור קובץ גיבוי: עסק אל רשימת עוסקים, או קובץ מתיקיית גיבוי ישנה לנתיב חדש
     #[command(
@@ -66,19 +80,97 @@ pub fn run(
     command: BackupCommand,
     db_path: &Path,
     business: Option<&str>,
-) -> Option<Result<(), StoreError>> {
+) -> Option<Result<(), CliError>> {
     match command {
-        BackupCommand::Create { to } => business.map(|business| create(db_path, business, &to)),
+        BackupCommand::Create { to, protected } => business.map(|business| {
+            if protected {
+                create_protected(db_path, business, &to)
+            } else {
+                Ok(create(db_path, business, &to)?)
+            }
+        }),
         BackupCommand::Restore {
             file,
             to,
             as_number,
-        } => Some(restore(&file, &to, business, as_number.as_deref())),
-        BackupCommand::List { dir } => Some(list(&dir)),
-        BackupCommand::Verify { path } => Some(verify_backup(&path).map(|contents| {
+        } => Some(opened(&file).and_then(|opened| {
+            let file = opened.as_ref().map_or(file, |(_, file)| file.clone());
+            Ok(restore(&file, &to, business, as_number.as_deref())?)
+        })),
+        BackupCommand::List { dir } => Some(list(&dir).map_err(CliError::from)),
+        BackupCommand::Verify { path } => Some(opened(&path).and_then(|opened| {
+            let path = opened.as_ref().map_or(path, |(_, file)| file.clone());
+            let contents = verify_backup(&path)?;
             println!("הגיבוי תקין: {}", describe(&contents));
+            Ok(())
         })),
     }
+}
+
+/// A line of the input. A password is never an argument, which would stay in the shell history
+/// and the process list.
+fn read_password(prompt: &str) -> Result<String, CliError> {
+    eprintln!("{prompt}");
+    let mut password = String::new();
+    std::io::stdin().lock().read_line(&mut password)?;
+    Ok(password.trim_end_matches(['\r', '\n']).to_owned())
+}
+
+fn create_protected(db_path: &Path, business: &str, to: &Path) -> Result<(), CliError> {
+    let number = business.parse().map_err(StoreError::from)?;
+    let password = read_password("סיסמה לקובץ:")?;
+    if password.chars().count() < MIN_PASSWORD {
+        return Err(CliError::ShortPassword(MIN_PASSWORD));
+    }
+    if read_password("הסיסמה שוב:")? != password {
+        return Err(CliError::PasswordMismatch);
+    }
+    std::fs::create_dir_all(to)?;
+    // The unprotected copy stays in a folder of its owner only, and goes with it.
+    let work = TempDir::new_in(to)?;
+    let plain = create_backup(db_path, &number, work.path())?;
+    let mut sealed = NamedTempFile::new_in(to)?;
+    let mut zip = ZipWriter::new(sealed.as_file_mut());
+    let options = SimpleFileOptions::default()
+        .large_file(true)
+        .with_aes_encryption(AesMode::Aes256, &password);
+    zip.start_file(ENTRY, options)?;
+    std::io::copy(&mut File::open(&plain)?, &mut zip)?;
+    zip.finish()?.flush()?;
+
+    let stem = plain.file_stem().unwrap_or_default().to_string_lossy();
+    let mut target = to.join(format!("{stem}.{PROTECTED}"));
+    let mut attempt = 1;
+    while target.exists() {
+        attempt += 1;
+        target = to.join(format!("{stem}-{attempt}.{PROTECTED}"));
+    }
+    sealed
+        .persist_noclobber(&target)
+        .map_err(|failed| failed.error)?;
+    println!("הקובץ המוגן נוצר:");
+    println!("{}", target.display());
+    Ok(())
+}
+
+/// The backup inside a protected file, in a folder that is removed when dropped. `None` for any
+/// other path.
+fn opened(file: &Path) -> Result<Option<(TempDir, PathBuf)>, CliError> {
+    if !file.is_file() || file.extension().is_none_or(|found| found != PROTECTED) {
+        return Ok(None);
+    }
+    let mut zip = ZipArchive::new(File::open(file)?)?;
+    let password = read_password("סיסמת הקובץ:")?;
+    let mut entry = zip.by_name_decrypt(ENTRY, password.as_bytes())?;
+    let work = TempDir::new()?;
+    let plain = work.path().join(ENTRY);
+    let mut content = Vec::new();
+    // The whole entry is authenticated by the time its end is reached.
+    entry
+        .read_to_end(&mut content)
+        .map_err(|_| CliError::ProtectedDamaged)?;
+    std::fs::write(&plain, content)?;
+    Ok(Some((work, plain)))
 }
 
 fn restore(

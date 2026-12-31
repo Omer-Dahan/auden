@@ -249,6 +249,14 @@ pub enum CliError {
     PadNumber,
     #[error("שגיאת קובץ: {0}")]
     Io(#[from] std::io::Error),
+    #[error("הסיסמה קצרה מדי, נדרשים {0} תווים לפחות")]
+    ShortPassword(usize),
+    #[error("שתי הסיסמאות אינן זהות")]
+    PasswordMismatch,
+    #[error("הסיסמה שגויה או שהקובץ המוגן פגום")]
+    ProtectedDamaged,
+    #[error("שגיאה בקובץ המוגן: {0}")]
+    Zip(zip::result::ZipError),
     #[error("אפשר לייצא רק לקובץ עם סיומת .csv: {}", .0.display())]
     NotCsv(std::path::PathBuf),
     #[error("הקובץ כבר קיים: {} (להחלפה יש להוסיף --force)", .0.display())]
@@ -458,4 +466,13 @@ pub fn run(command: JournalCommand, db_path: &Path, business: &str) -> Result<()
         }
     }
     Ok(())
+}
+
+impl From<zip::result::ZipError> for CliError {
+    fn from(error: zip::result::ZipError) -> Self {
+        match error {
+            zip::result::ZipError::InvalidPassword => Self::ProtectedDamaged,
+            error => Self::Zip(error),
+        }
+    }
 }
