@@ -10,6 +10,7 @@ use auden_core::expense::{
     ExpenseContent, ExpenseError, ExpenseLine, ExpenseTarget, ExpenseTotals, vat_on,
 };
 use auden_core::money::{format_agorot, parse_agorot};
+use auden_core::tax_allocation::ConfirmationNumber;
 use auden_store::{BookDb, ExpenseInvoice, StoreError};
 use chrono::{Datelike, NaiveDate};
 use gpui::{
@@ -24,7 +25,7 @@ use crate::kit::{self, Icon, Tone, Variant, ltr, t};
 use crate::reports::open_book;
 use crate::theme as th;
 
-const LIST_WIDTHS: [f32; 7] = [0.6, 1., 2., 1.1, 1.2, 1.1, 1.2];
+const LIST_WIDTHS: [f32; 8] = [0.6, 1., 2., 1.1, 1.2, 1.1, 1.2, 1.4];
 
 /// One line as typed.
 #[derive(Clone, Default)]
@@ -76,6 +77,7 @@ struct Errors {
     supplier: Option<String>,
     number: Option<String>,
     date: Option<String>,
+    allocation: Option<String>,
     /// One entry for every line.
     lines: Vec<Option<String>>,
     /// The invoice as a whole.
@@ -86,10 +88,22 @@ struct Draft {
     supplier: Option<i64>,
     number: String,
     date: String,
+    /// Empty when the supplier's invoice shows none, or not yet.
+    allocation: String,
     lines: Vec<LineText>,
 }
 
 impl Draft {
+    /// The typed allocation number, if any.
+    fn number_of_allocation(&self) -> Result<Option<ConfirmationNumber>, String> {
+        match self.allocation.trim() {
+            "" => Ok(None),
+            typed => ConfirmationNumber::parse(typed)
+                .map(Some)
+                .map_err(|e| e.to_string()),
+        }
+    }
+
     fn check(&self, choices: &Choices) -> Result<ExpenseContent, Errors> {
         let mut errors = Errors::default();
         if self.supplier.is_none() {
@@ -109,6 +123,7 @@ impl Draft {
                 None
             }
         };
+        errors.allocation = self.number_of_allocation().err();
         if self.lines.is_empty() {
             errors.invoice = Some(ExpenseError::NoLines.to_string());
         }
@@ -139,6 +154,7 @@ impl Draft {
         match (self.supplier, date) {
             (Some(supplier), Some(date))
                 if errors.number.is_none()
+                    && errors.allocation.is_none()
                     && !lines.is_empty()
                     && lines.len() == self.lines.len() =>
             {
@@ -261,6 +277,7 @@ struct Form {
     supplier: Option<i64>,
     number: Entity<Field>,
     date: Entity<Field>,
+    allocation: Entity<Field>,
     lines: Vec<LineFields>,
     next_line: u64,
     /// A save was attempted, so every error is shown.
@@ -277,7 +294,7 @@ impl Form {
             .lines
             .iter()
             .flat_map(|l| [&l.description, &l.amount, &l.vat]);
-        [&self.number, &self.date]
+        [&self.number, &self.date, &self.allocation]
             .into_iter()
             .chain(lines)
             .map(|f| f.focus_handle(cx))
@@ -289,6 +306,7 @@ impl Form {
         let draft = self.draft(cx);
         draft.supplier.is_some()
             || !draft.number.is_empty()
+            || !draft.allocation.is_empty()
             || draft.lines.iter().any(|l| !l.is_blank())
     }
 
@@ -298,6 +316,7 @@ impl Form {
             supplier: self.supplier,
             number: text(&self.number),
             date: text(&self.date),
+            allocation: text(&self.allocation),
             lines: self
                 .lines
                 .iter()
@@ -312,6 +331,12 @@ impl Form {
     }
 }
 
+struct Numbering {
+    invoice: u32,
+    field: Entity<Field>,
+    failed: Option<String>,
+}
+
 pub struct Expenses {
     db: PathBuf,
     book: Option<String>,
@@ -321,6 +346,8 @@ pub struct Expenses {
     from: Entity<Field>,
     to: Entity<Field>,
     form: Option<Form>,
+    /// The listed invoice whose allocation number is being typed.
+    numbering: Option<Numbering>,
     /// The number of the invoice that was just recorded.
     saved: Option<u32>,
     /// What the new form is drawn in: the focus lands on its first control.
@@ -348,6 +375,7 @@ impl Expenses {
             from: new_field(true, &day(new_year), cx),
             to: new_field(true, &day(today), cx),
             form: None,
+            numbering: None,
             saved: None,
             area: cx.focus_handle(),
             landing: false,
@@ -370,6 +398,7 @@ impl Expenses {
     /// The book may have changed since the last visit.
     pub fn visit(&mut self, cx: &mut Context<Self>) {
         self.form = None;
+        self.numbering = None;
         self.saved = None;
         self.reload();
         cx.notify();
@@ -414,12 +443,14 @@ impl Expenses {
 
     pub fn start_new(&mut self, cx: &mut Context<Self>) {
         kit::close_menu();
+        self.numbering = None;
         self.saved = None;
         let today = day(chrono::Local::now().date_naive());
         self.form = Some(Form {
             supplier: None,
             number: new_field(true, "", cx),
             date: new_field(true, &today, cx),
+            allocation: new_field(true, "", cx),
             lines: Vec::new(),
             next_line: 0,
             tried: false,
@@ -460,6 +491,11 @@ impl Expenses {
         cx: &mut Context<Self>,
     ) {
         if self.form.is_none() {
+            if self.numbering.is_some() && doc_new::form_key(event, cx) == Some(FormKey::Next) {
+                self.save_allocation(cx);
+                cx.stop_propagation();
+                window.prevent_default();
+            }
             return;
         }
         let taken = match doc_new::form_key(event, cx) {
@@ -480,7 +516,79 @@ impl Expenses {
         if self.form.is_some() && doc_new::is_escape(event) {
             self.cancel(cx);
             cx.stop_propagation();
+        } else if self.numbering.is_some() && doc_new::is_escape(event) {
+            self.numbering = None;
+            cx.notify();
+            cx.stop_propagation();
         }
+    }
+
+    fn start_numbering(
+        &mut self,
+        invoice: u32,
+        current: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        kit::close_menu();
+        self.saved = None;
+        let field = new_field(true, current, cx);
+        doc_new::focus_on(&field.focus_handle(cx), window, cx);
+        self.numbering = Some(Numbering {
+            invoice,
+            field,
+            failed: None,
+        });
+        cx.notify();
+    }
+
+    fn save_allocation(&mut self, cx: &mut Context<Self>) {
+        let book = self.open();
+        let Some(numbering) = &mut self.numbering else {
+            return;
+        };
+        let typed = numbering.field.read(cx).text().to_owned();
+        let stored = ConfirmationNumber::parse(&typed)
+            .map_err(|e| e.to_string())
+            .and_then(|number| {
+                book?
+                    .set_expense_allocation(numbering.invoice, &number)
+                    .map_err(|e| e.to_string())
+            });
+        match stored {
+            Ok(()) => self.numbering = None,
+            Err(e) => numbering.failed = Some(e),
+        }
+        cx.notify();
+    }
+
+    fn numbering_card(&self, numbering: &Numbering, cx: &mut Context<Self>) -> Div {
+        let title = format!(
+            "מספר הקצאה לחשבונית הוצאה {}",
+            ltr(numbering.invoice.to_string())
+        );
+        let save = kit::button("expense-allocation-save", t("שמירה"), Variant::Primary)
+            .on_click(cx.listener(|this, _, _, cx| this.save_allocation(cx)));
+        let cancel = kit::button("expense-allocation-cancel", t("ביטול"), Variant::Standard)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.numbering = None;
+                cx.notify();
+            }));
+        let row = kit::row()
+            .items_center()
+            .gap(px(th::S_8))
+            .child(div().w(px(240.)).child(numbering.field.clone()))
+            .child(save)
+            .child(cancel);
+        let failed = numbering
+            .failed
+            .as_deref()
+            .map(|e| kit::small(t(e)).text_color(th::danger()));
+        kit::card()
+            .gap(px(th::S_8))
+            .child(kit::strong(t(&title)))
+            .child(row)
+            .children(failed)
     }
 
     /// Back to the list. A form with something in it asks for a second press.
@@ -539,8 +647,11 @@ impl Expenses {
         let Ok(content) = form.draft(cx).check(choices) else {
             return;
         };
+        let Ok(allocation) = form.draft(cx).number_of_allocation() else {
+            return;
+        };
         let added = book.and_then(|book| {
-            book.add_expense_invoice(&content)
+            book.add_numbered_expense_invoice(&content, allocation.as_ref())
                 .map_err(|e| e.to_string())
         });
         match added {
@@ -677,7 +788,12 @@ impl Expenses {
         });
         let groups = kit::groups()
             .children(saved)
-            .child(kit::card().child(filters));
+            .child(kit::card().child(filters))
+            .children(
+                self.numbering
+                    .as_ref()
+                    .map(|numbering| self.numbering_card(numbering, cx)),
+            );
         let found = self.open().and_then(|book| {
             listed(
                 &book,
@@ -719,7 +835,7 @@ impl Expenses {
                     .flex()
                     .flex_col()
                     .gap(px(th::S_4))
-                    .child(grid(choices, &invoices, totals))
+                    .child(grid(choices, &invoices, totals, cx))
                     .child(kit::note(t(
                         "עוסק פטור אינו מנכה מע\"מ תשומות, והמע\"מ נרשם בחשבון ההוצאה",
                     ))),
@@ -748,6 +864,22 @@ impl Expenses {
         let leaving = form
             .leaving
             .then(|| doc_new::leaving_banner("החשבונית עוד לא נשמרה"));
+        let unnumbered = draft.allocation.trim().is_empty()
+            && draft.totals(choices).is_some_and(|totals| {
+                parse_day(&draft.date).ok().flatten().is_some_and(|date| {
+                    self.open().is_ok_and(|book| {
+                        book.expense_needs_allocation(date, &totals)
+                            .unwrap_or(false)
+                    })
+                })
+            });
+        let warning = unnumbered.then(|| {
+            kit::banner(
+                Tone::Warn,
+                t("הסכום מעל הסף ואין מספר הקצאה"),
+                Some(t("אפשר לשמור עכשיו ולהוסיף את המספר מהרשימה כשיגיע")),
+            )
+        });
         kit::groups()
             .track_focus(&self.area)
             .children(failed)
@@ -755,6 +887,7 @@ impl Expenses {
             .child(self.header(form, choices, &errors, cx))
             .child(self.lines_card(form, choices, &draft, &errors, cx))
             .child(totals_card(draft.totals(choices)))
+            .children(warning)
             .child(kit::note(t(KEYS)))
     }
 
@@ -797,6 +930,10 @@ impl Expenses {
                 .sub(t("יום/חודש/שנה"))
                 .err(errors.date.as_deref().map(t))
                 .end(div().w(px(160.)).child(form.date.clone())),
+            kit::setting(t("מספר הקצאה"))
+                .sub(t("כפי שמופיע בחשבונית הספק, אפשר להוסיף גם אחר כך"))
+                .err(errors.allocation.as_deref().map(t))
+                .end(div().w(px(240.)).child(form.allocation.clone())),
         ])
     }
 
@@ -927,7 +1064,12 @@ fn totals_card(totals: Option<ExpenseTotals>) -> Div {
 }
 
 /// The invoices, with a last row of sums.
-fn grid(choices: &Choices, invoices: &[ExpenseInvoice], totals: ExpenseTotals) -> Div {
+fn grid(
+    choices: &Choices,
+    invoices: &[ExpenseInvoice],
+    totals: ExpenseTotals,
+    cx: &mut Context<Expenses>,
+) -> Div {
     let headers = [
         "מספר",
         "תאריך",
@@ -936,6 +1078,7 @@ fn grid(choices: &Choices, invoices: &[ExpenseInvoice], totals: ExpenseTotals) -
         "לפני מע\"מ",
         "מע\"מ תשומות",
         "סה\"כ",
+        "מספר הקצאה",
     ]
     .map(t)
     .to_vec();
@@ -951,6 +1094,7 @@ fn grid(choices: &Choices, invoices: &[ExpenseInvoice], totals: ExpenseTotals) -
                 kit::money(i.totals.subtotal).into_any_element(),
                 kit::money(i.totals.vat).into_any_element(),
                 kit::money(i.totals.total).into_any_element(),
+                allocation_button(i, cx),
             ]
         })
         .collect();
@@ -963,8 +1107,28 @@ fn grid(choices: &Choices, invoices: &[ExpenseInvoice], totals: ExpenseTotals) -
         sum(ltr(ils(totals.subtotal))),
         sum(ltr(ils(totals.vat))),
         sum(ltr(ils(totals.total))),
+        cell(String::new()),
     ]);
     kit::table(headers, &LIST_WIDTHS, &[1, 4, 5, 6], rows)
+}
+
+/// The number of a listed invoice, which also opens it for typing.
+fn allocation_button(invoice: &ExpenseInvoice, cx: &mut Context<Expenses>) -> AnyElement {
+    let number = invoice.number;
+    let current = invoice
+        .allocation
+        .as_ref()
+        .map_or_else(String::new, |n| n.as_str().to_owned());
+    let label = if current.is_empty() {
+        t("הזנה")
+    } else {
+        t(&ltr(&current))
+    };
+    kit::button(("expense-allocation", number), label, Variant::Standard)
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.start_numbering(number, &current, window, cx);
+        }))
+        .into_any_element()
 }
 
 #[cfg(test)]
@@ -997,6 +1161,7 @@ mod tests {
             supplier: None,
             number: " ".to_owned(),
             date: String::new(),
+            allocation: "12".to_owned(),
             lines: vec![line(account, "100", "30"), line(account, "0", "")],
         };
         let errors = draft.check(&choices).unwrap_err();
@@ -1006,6 +1171,7 @@ mod tests {
             ExpenseError::EmptySupplierNumber.to_string()
         );
         assert!(errors.date.is_some());
+        assert!(errors.allocation.is_some());
         assert!(errors.lines[0].as_ref().unwrap().contains("18.00"));
         assert_eq!(
             errors.lines[1].as_ref().unwrap(),
@@ -1022,6 +1188,7 @@ mod tests {
             supplier: Some(supplier),
             number: "7741".to_owned(),
             date: "28/12/2026".to_owned(),
+            allocation: String::new(),
             lines: vec![
                 line(choices.accounts[0].0, "1250", ""),
                 line(choices.accounts[1].0, "100", "0"),

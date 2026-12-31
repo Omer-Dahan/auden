@@ -324,6 +324,28 @@ impl BookDb {
             Cell::Empty,
             Cell::Money(report.net.saturating_abs()),
         ]);
+        let missing = self.unallocated_inputs(period)?;
+        if missing.count > 0 {
+            table.row(vec![
+                Cell::Text(format!(
+                    "תשומות מעל הסף בלי מספר הקצאה: {} חשבוניות",
+                    missing.count
+                )),
+                Cell::Empty,
+                Cell::Money(missing.vat),
+            ]);
+            let net = report.net.saturating_add(missing.vat);
+            let label = if net < 0 {
+                "מע\"מ להחזר אם לא ינוכו"
+            } else {
+                "מע\"מ לתשלום אם לא ינוכו"
+            };
+            table.row(vec![
+                Cell::text(label),
+                Cell::Empty,
+                Cell::Money(net.saturating_abs()),
+            ]);
+        }
         Ok(table)
     }
 

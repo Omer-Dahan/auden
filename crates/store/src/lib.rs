@@ -96,7 +96,7 @@ pub use document::{BookSettings, Document, DocumentReportRow, ImportedDocument, 
 pub use document_type::DocumentType;
 pub use donor_summary::{DonorSummary, SummaryLine};
 pub use edit::{CellEdit, EditAuditRow, EditError, EntryEdit, ExpenseEdit, Signature};
-pub use expense::{ExpenseAccounts, ExpenseInvoice, SupplierBalance};
+pub use expense::{ExpenseAccounts, ExpenseInvoice, SupplierBalance, UnallocatedInputs};
 pub use export::{Cell, ReportPeriod, ReportRow, ReportTable};
 pub use home::{HomeItem, HomeLayout, HomePreset, HomeSection};
 pub use identity::Channel;

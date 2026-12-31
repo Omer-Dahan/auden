@@ -5,6 +5,7 @@ use std::path::Path;
 use auden_core::expense::{ExpenseContent, ExpenseLine, ExpenseTarget, LABEL, vat_on};
 use auden_core::journal::parse_date;
 use auden_core::money::{format_agorot, parse_agorot};
+use auden_core::tax_allocation::ConfirmationNumber;
 use auden_store::{BookDb, BusinessDb, ExpenseEdit, Signature, StoreError};
 use clap::{Args, Subcommand};
 
@@ -28,6 +29,20 @@ pub enum ExpenseCommand {
                           --reason <סיבה> [אפשרויות]"
     )]
     Edit(EditArgs),
+    /// הזנה או תיקון של מספר ההקצאה מהספק, גם אחרי תשלום או סגירת שנה
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> expense allocation --invoice <מספר> \
+                          --number <מספר הקצאה>"
+    )]
+    Allocation {
+        /// מספר חשבונית ההוצאה בספר
+        #[arg(long, value_name = "מספר")]
+        invoice: u32,
+        /// מספר ההקצאה, 9 ספרות לפחות
+        #[arg(long, value_name = "מספר הקצאה")]
+        number: String,
+    },
     /// חשבוניות ההוצאה בתקופה
     #[command(
         help_template = OPTIONS_TEMPLATE,
@@ -77,6 +92,9 @@ pub struct AddArgs {
     /// קובץ סרוק של החשבונית
     #[arg(long, value_name = "קובץ")]
     scan: Option<String>,
+    /// מספר ההקצאה שמופיע בחשבונית
+    #[arg(long, value_name = "מספר הקצאה")]
+    allocation: Option<String>,
 }
 
 #[derive(Args)]
@@ -169,6 +187,12 @@ pub fn run(command: ExpenseCommand, db_path: &Path, business: &str) -> Result<()
     match command {
         ExpenseCommand::Add(args) => add(&book, args),
         ExpenseCommand::Edit(args) => edit(&book, args),
+        ExpenseCommand::Allocation { invoice, number } => {
+            let number = ConfirmationNumber::parse(&number)?;
+            book.set_expense_allocation(invoice, &number)?;
+            println!("מספר ההקצאה של {LABEL} {invoice} נשמר: {}", number.as_str());
+            Ok(())
+        }
         ExpenseCommand::List { from, to } => list(&book, &from, &to),
         ExpenseCommand::Accounts { payable, vat_input } => accounts(&book, payable, vat_input),
     }
@@ -189,7 +213,12 @@ fn add(book: &BookDb, args: AddArgs) -> Result<(), CliError> {
             .map(|text| parse_line(text, rate))
             .collect::<Result<_, _>>()?,
     };
-    let invoice = book.add_expense_invoice(&content)?;
+    let allocation = args
+        .allocation
+        .as_deref()
+        .map(ConfirmationNumber::parse)
+        .transpose()?;
+    let invoice = book.add_numbered_expense_invoice(&content, allocation.as_ref())?;
     println!(
         "נקלטה {LABEL} מספר {}, לפני מע\"מ {}, מע\"מ תשומות {}, סה\"כ {}",
         invoice.number,
@@ -197,6 +226,15 @@ fn add(book: &BookDb, args: AddArgs) -> Result<(), CliError> {
         format_agorot(invoice.totals.vat),
         format_agorot(invoice.totals.total),
     );
+    if invoice.allocation.is_none()
+        && book.expense_needs_allocation(content.date, &invoice.totals)?
+    {
+        println!(
+            "שים לב: הסכום מעל הסף ואין מספר הקצאה. אפשר להוסיף אותו אחר כך עם \
+             expense allocation --invoice {}",
+            invoice.number
+        );
+    }
     Ok(())
 }
 
@@ -229,6 +267,9 @@ fn list(book: &BookDb, from: &str, to: &str) -> Result<(), CliError> {
                 format_agorot(line.amount),
                 format_agorot(line.vat),
             );
+        }
+        if let Some(number) = &invoice.allocation {
+            println!("    מספר הקצאה: {}", number.as_str());
         }
         if let Some(path) = &content.scan_path {
             println!("    קובץ סרוק: {path}");

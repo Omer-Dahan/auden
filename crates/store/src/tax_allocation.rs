@@ -312,7 +312,7 @@ fn urgency(status: AllocationStatus) -> u8 {
     }
 }
 
-fn read_thresholds(conn: &Connection) -> Result<Vec<Threshold>, StoreError> {
+pub(crate) fn read_thresholds(conn: &Connection) -> Result<Vec<Threshold>, StoreError> {
     let mut statement =
         conn.prepare("SELECT from_date, amount FROM allocation_threshold ORDER BY from_date")?;
     let rows = statement.query_map([], |row| {

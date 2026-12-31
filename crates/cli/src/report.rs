@@ -1244,6 +1244,24 @@ fn print_vat(book: &BookDb, period: Period) -> Result<(), CliError> {
     } else {
         println!("מע\"מ לתשלום: {}", ils(report.net));
     }
+    let missing = book.unallocated_inputs(period)?;
+    if missing.count > 0 {
+        println!(
+            "תשומות מעל הסף בלי מספר הקצאה: {} חשבוניות, מע\"מ {}",
+            missing.count,
+            ils(missing.vat)
+        );
+        let net = report.net.saturating_add(missing.vat);
+        if net < 0 {
+            let refund = format_agorot(net);
+            println!(
+                "מע\"מ להחזר אם לא ינוכו: {} ₪",
+                refund.trim_start_matches('-')
+            );
+        } else {
+            println!("מע\"מ לתשלום אם לא ינוכו: {}", ils(net));
+        }
+    }
     Ok(())
 }
 

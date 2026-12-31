@@ -9,17 +9,21 @@ use auden_core::expense::{
     ExpenseContent, ExpenseError, ExpenseLine, ExpenseTarget, ExpenseTotals, LABEL, posting, vat_on,
 };
 use auden_core::journal::{EntryStatus, JournalEntry, JournalError, parse_date};
+use auden_core::report::Period;
+use auden_core::tax_allocation::{ConfirmationNumber, threshold_on};
 use auden_core::vat::VatClass;
 use chrono::{Days, NaiveDate};
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use crate::{BookDb, Purchase, StoreError, document, journal};
+use crate::{BookDb, Purchase, StoreError, document, journal, tax_allocation};
 
 const COUNTER: &str = "expense_invoice";
 
 const SELECT: &str = "SELECT number, supplier, supplier_number, date, due_date, scan_path, \
-                      subtotal, vat, total FROM expense_invoice";
+                      subtotal, vat, total, \
+                      (SELECT confirmation_number FROM expense_allocation \
+                       WHERE invoice = expense_invoice.number) FROM expense_invoice";
 
 /// The accounts that expense invoices are posted to, besides the expense accounts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -38,6 +42,16 @@ pub struct ExpenseInvoice {
     pub content: ExpenseContent,
     /// The account of each line, in the order of the lines.
     pub accounts: Vec<u32>,
+    /// The number the supplier got from the tax authority.
+    pub allocation: Option<ConfirmationNumber>,
+}
+
+/// Input VAT of invoices that are above the threshold and have no allocation number. It stays in
+/// the VAT report's totals; whether to deduct it is the accountant's decision.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UnallocatedInputs {
+    pub count: usize,
+    pub vat: i64,
 }
 
 /// What is owed to one supplier.
@@ -76,6 +90,15 @@ impl BookDb {
         &self,
         content: &ExpenseContent,
     ) -> Result<ExpenseInvoice, StoreError> {
+        self.add_numbered_expense_invoice(content, None)
+    }
+
+    /// Like [`Self::add_expense_invoice`], with the allocation number printed on the invoice.
+    pub fn add_numbered_expense_invoice(
+        &self,
+        content: &ExpenseContent,
+        allocation: Option<&ConfirmationNumber>,
+    ) -> Result<ExpenseInvoice, StoreError> {
         content.validate()?;
         let totals = content.totals()?;
         let tx = self.write()?;
@@ -105,9 +128,95 @@ impl BookDb {
         let entry = plan.entry(number, content, totals)?;
         document::require_free(&tx, &entry)?;
         journal::insert(&tx, &entry)?;
+        if let Some(allocation) = allocation {
+            self.write_expense_allocation(&tx, number, allocation)?;
+        }
         let invoice = read_invoice(&tx, number)?;
         tx.commit()?;
         Ok(invoice)
+    }
+
+    /// Records the supplier's allocation number, or corrects it. The number often arrives late,
+    /// so a paid invoice and a closed year accept it too.
+    pub fn set_expense_allocation(
+        &self,
+        invoice: u32,
+        number: &ConfirmationNumber,
+    ) -> Result<(), StoreError> {
+        let tx = self.write()?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM expense_invoice WHERE number = ?1)",
+            [invoice],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Err(ExpenseError::NotFound(invoice).into());
+        }
+        self.write_expense_allocation(&tx, invoice, number)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn write_expense_allocation(
+        &self,
+        conn: &Connection,
+        invoice: u32,
+        number: &ConfirmationNumber,
+    ) -> Result<(), StoreError> {
+        let old: Option<String> = conn
+            .query_row(
+                "SELECT confirmation_number FROM expense_allocation WHERE invoice = ?1",
+                [invoice],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if old.as_deref() == Some(number.as_str()) {
+            return Ok(());
+        }
+        conn.execute(
+            "INSERT INTO expense_allocation (invoice, confirmation_number, entered_at) \
+             VALUES (?1, ?2, ?3) ON CONFLICT (invoice) DO UPDATE SET \
+             confirmation_number = excluded.confirmation_number, \
+             entered_at = excluded.entered_at, verified_at = NULL",
+            params![invoice, number.as_str(), chrono::Local::now().to_rfc3339()],
+        )?;
+        let subject = format!(
+            "{invoice} {} -> {}",
+            old.as_deref().unwrap_or("-"),
+            number.as_str()
+        );
+        self.audit(conn, "expense-allocation-set", &subject)
+    }
+
+    /// Whether the input VAT of such an invoice depends on an allocation number: it has VAT the
+    /// business deducts, and its amount before VAT is above the threshold of its date.
+    pub fn expense_needs_allocation(
+        &self,
+        date: NaiveDate,
+        totals: &ExpenseTotals,
+    ) -> Result<bool, StoreError> {
+        if self.vat_exempt() || totals.vat == 0 {
+            return Ok(false);
+        }
+        let thresholds = tax_allocation::read_thresholds(self.connection())?;
+        Ok(threshold_on(&thresholds, date).is_some_and(|threshold| totals.subtotal > threshold))
+    }
+
+    /// The invoices dated within the period that need an allocation number and have none.
+    pub fn unallocated_inputs(&self, period: Period) -> Result<UnallocatedInputs, StoreError> {
+        let mut missing = UnallocatedInputs::default();
+        for invoice in self.list_expense_invoices(period.from(), period.to())? {
+            if invoice.allocation.is_none()
+                && self.expense_needs_allocation(invoice.content.date, &invoice.totals)?
+            {
+                missing.count += 1;
+                missing.vat = missing
+                    .vat
+                    .checked_add(invoice.totals.vat)
+                    .ok_or(ExpenseError::Overflow)?;
+            }
+        }
+        Ok(missing)
     }
 
     /// The rules shared by adding and editing an invoice. `own` is the number of the edited one.
@@ -450,5 +559,12 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<ExpenseInvoice> {
             lines: Vec::new(),
         },
         accounts: Vec::new(),
+        allocation: row
+            .get::<_, Option<String>>(9)?
+            .map(|text| {
+                ConfirmationNumber::parse(&text)
+                    .map_err(|err| crate::customer::conversion(9, Type::Text, err))
+            })
+            .transpose()?,
     })
 }
