@@ -18,6 +18,14 @@ pub enum DepositError {
     LedgerInUse(u32),
     #[error("חשבון הבנק לא נמצא ברשימת חשבונות הבנק")]
     UnknownBankAccount,
+    #[error("חשבון הבנק אינו פעיל, ולכן לא מפקידים אליו")]
+    InactiveBankAccount,
+    #[error("קבלה {0} בוטלה, ולכן לא ניתן להפקיד ממנה")]
+    CancelledReceipt(u32),
+    #[error("הצ'ק בשורה {line} בקבלה {receipt} סומן כחוזר, ולכן לא ניתן להפקיד אותו")]
+    BouncedCheque { receipt: u32, line: u32 },
+    #[error("הצ'ק בשורה {line} בקבלה {receipt} סומן כמבוטל, ולכן לא ניתן להפקיד אותו")]
+    CancelledCheque { receipt: u32, line: u32 },
     #[error("הפקדה חייבת להכיל לפחות שורה אחת")]
     NoLines,
     #[error("סכום ההפקדה גדול מדי")]

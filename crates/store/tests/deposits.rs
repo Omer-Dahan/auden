@@ -1,11 +1,13 @@
 use auden_core::account::{Account, AccountType, Side};
 use auden_core::business::{Business, BusinessNumber, BusinessType};
+use auden_core::cheque::ChequeStatus;
 use auden_core::customer::{CardKind, Customer, WithholdingRate};
 use auden_core::deposit::{DepositError, DepositKind};
 use auden_core::journal::{JournalEntry, JournalLine};
 use auden_core::receipt::{Cheque, Payment, PaymentMethod, ReceiptContent};
 use auden_store::{
-    BankAccount, BookDb, BookSettings, BusinessDb, PaymentAccounts, ReceiptLineRef, StoreError,
+    BankAccount, BookDb, BookSettings, BusinessDb, ChequeSelector, PaymentAccounts, ReceiptLineRef,
+    StoreError,
 };
 use chrono::NaiveDate;
 use tempfile::TempDir;
@@ -212,4 +214,83 @@ fn each_type_is_numbered_on_its_own_and_takes_only_its_lines() {
     );
     assert_eq!(add(DepositKind::Cash, 1).unwrap().number, 1);
     assert_eq!(add(DepositKind::Cheque, 3).unwrap().number, 1);
+}
+
+/// The refused deposit stores no deposit and no entry, and the next one gets number 1.
+fn assert_refused(book: &BookDb, kind: DepositKind, receipt: u32, line: u32, error: DepositError) {
+    let before = entries(book);
+
+    let result = book.add_deposit(kind, date(6), BANK, &refs(receipt, &[line]));
+
+    assert_eq!(deposit_error(result), error);
+    assert_eq!(book.list_deposits(date(1), date(31)).unwrap(), []);
+    assert_eq!(entries(book), before);
+}
+
+fn next_number(book: &BookDb, kind: DepositKind) -> u32 {
+    let customer = book.receipt(1).unwrap().content.customer;
+    let fresh = book.add_receipt(&receipt(customer), &[]).unwrap().number;
+    let line = match kind {
+        DepositKind::Cash => 1,
+        DepositKind::Cheque => 3,
+    };
+    book.add_deposit(kind, date(6), BANK, &refs(fresh, &[line]))
+        .unwrap()
+        .number
+}
+
+#[test]
+fn a_cancelled_receipt_is_not_deposited() {
+    let (_dir, book, receipt) = book_with_receipt();
+    book.cancel_receipt(receipt, date(6), "omer", "טעות")
+        .unwrap();
+
+    for (kind, line) in [(DepositKind::Cash, 1), (DepositKind::Cheque, 3)] {
+        let error = DepositError::CancelledReceipt(receipt);
+        assert_refused(&book, kind, receipt, line, error);
+    }
+    assert_eq!(next_number(&book, DepositKind::Cash), 1);
+}
+
+#[test]
+fn a_returned_or_cancelled_cheque_is_not_deposited() {
+    let line = 3;
+    for status in [ChequeStatus::Bounced, ChequeStatus::Cancelled] {
+        let (_dir, book, receipt) = book_with_receipt();
+        let error = match status {
+            ChequeStatus::Bounced => DepositError::BouncedCheque { receipt, line },
+            _ => DepositError::CancelledCheque { receipt, line },
+        };
+        let selector = ChequeSelector {
+            number: 100_234,
+            ..ChequeSelector::default()
+        };
+        book.set_cheque_status(selector, status).unwrap();
+
+        assert_refused(&book, DepositKind::Cheque, receipt, line, error);
+        assert_eq!(next_number(&book, DepositKind::Cheque), 1);
+    }
+}
+
+#[test]
+fn an_inactive_bank_account_takes_no_deposit() {
+    let (_dir, book, receipt) = book_with_receipt();
+    book.set_bank_account_active(BANK, false).unwrap();
+
+    let error = DepositError::InactiveBankAccount;
+    assert_refused(&book, DepositKind::Cash, receipt, 1, error);
+
+    book.set_bank_account_active(BANK, true).unwrap();
+    assert_eq!(next_number(&book, DepositKind::Cash), 1);
+}
+
+#[test]
+fn a_line_is_deposited_again_after_its_deposit_is_cancelled() {
+    let (_dir, book, receipt) = book_with_receipt();
+    let add = || book.add_deposit(DepositKind::Cheque, date(6), BANK, &refs(receipt, &[3]));
+    let first = add().unwrap().number;
+    book.cancel_deposit(DepositKind::Cheque, first, date(6), "omer", "טעות")
+        .unwrap();
+
+    assert_eq!(add().unwrap().number, first + 1);
 }

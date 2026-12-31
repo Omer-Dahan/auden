@@ -1,6 +1,7 @@
 //! Repository for the bank accounts of the business and for deposits (הפקדות).
 
 use auden_core::bank::BankError;
+use auden_core::cheque::ChequeStatus;
 use auden_core::deposit::{DepositError, DepositKind, posting, total};
 use auden_core::document::DocumentError;
 use auden_core::journal::{EntryStatus, JournalEntry, JournalError, parse_date};
@@ -87,15 +88,18 @@ impl BookDb {
         lines: &[ReceiptLineRef],
     ) -> Result<Deposit, StoreError> {
         let tx = self.write()?;
-        let ledger: u32 = tx
+        let (ledger, active): (u32, bool) = tx
             .query_row(
-                "SELECT account FROM bank_account \
+                "SELECT account, active FROM bank_account \
                  WHERE bank = ?1 AND branch = ?2 AND number = ?3",
                 params![bank.bank, bank.branch, bank.number],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?
             .ok_or(DepositError::UnknownBankAccount)?;
+        if !active {
+            return Err(DepositError::InactiveBankAccount.into());
+        }
         let accounts = self.payment_accounts()?;
         let (source, setting) = match kind {
             DepositKind::Cash => (accounts.cash, "חשבון קופה"),
@@ -199,11 +203,15 @@ fn line_amount(
     line: ReceiptLineRef,
 ) -> Result<i64, StoreError> {
     let ReceiptLineRef { receipt, line: no } = line;
-    let (method, amount, received, deposited) = conn
+    let (method, amount, received, deposited, cancelled, cheque_status) = conn
         .query_row(
             "SELECT l.method, l.amount, r.date, EXISTS (SELECT 1 FROM deposit_line d \
-             WHERE d.receipt_number = l.receipt_number AND d.line_no = l.line_no AND d.cancelled = 0) \
+             WHERE d.receipt_number = l.receipt_number AND d.line_no = l.line_no AND d.cancelled = 0), \
+             EXISTS (SELECT 1 FROM receipt_cancellation c WHERE c.receipt_number = r.number), \
+             s.status \
              FROM receipt_line l JOIN receipt r ON r.number = l.receipt_number \
+             LEFT JOIN received_cheque_status s \
+             ON s.receipt_number = l.receipt_number AND s.line_no = l.line_no \
              WHERE l.receipt_number = ?1 AND l.line_no = ?2",
             params![receipt, no],
             |row| {
@@ -212,6 +220,8 @@ fn line_amount(
                     row.get::<_, i64>(1)?,
                     parse_date(&row.get::<_, String>(2)?).map_err(|err| conversion(2, err))?,
                     row.get::<_, bool>(3)?,
+                    row.get::<_, bool>(4)?,
+                    row.get::<_, Option<String>>(5)?,
                 ))
             },
         )
@@ -219,6 +229,15 @@ fn line_amount(
         .ok_or(DepositError::UnknownLine { receipt, line: no })?;
     if method != kind.code() {
         return Err(DepositError::WrongKind { receipt, line: no }.into());
+    }
+    if cancelled {
+        return Err(DepositError::CancelledReceipt(receipt).into());
+    }
+    if cheque_status.as_deref() == Some(ChequeStatus::Bounced.code()) {
+        return Err(DepositError::BouncedCheque { receipt, line: no }.into());
+    }
+    if cheque_status.as_deref() == Some(ChequeStatus::Cancelled.code()) {
+        return Err(DepositError::CancelledCheque { receipt, line: no }.into());
     }
     if deposited {
         return Err(already_deposited(line).into());
