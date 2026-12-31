@@ -50,6 +50,7 @@ mod settings;
 mod shared;
 mod sort_code;
 mod tax_allocation;
+mod upgrade;
 mod user;
 mod withholding;
 
@@ -150,6 +151,7 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 const MIGRATIONS: Migrations = &[
     (1, include_str!("../migrations/0001_init.sql")),
     (2, include_str!("../migrations/0002_business_details.sql")),
+    (3, include_str!("../migrations/0003_backup_log.sql")),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -193,6 +195,16 @@ pub enum StoreError {
     SchemaTooNew { found: u32, supported: u32 },
     #[error("הקובץ לא נמצא: {}", .0.display())]
     FileNotFound(PathBuf),
+    #[error(
+        "השדרוג לא בוצע כי הגיבוי שלפניו נכשל, והקובץ נשאר בגרסה {version}. \
+         תיקיית הגיבוי: {}. {cause}",
+        dir.display()
+    )]
+    UpgradeBackup {
+        version: u32,
+        dir: PathBuf,
+        cause: Box<StoreError>,
+    },
     #[error("קובץ הגיבוי פגום: {}", .0.display())]
     BackupCorrupt(PathBuf),
     #[error("הקובץ אינו גיבוי של אודן: {}", .0.display())]
@@ -412,7 +424,14 @@ impl BusinessDb {
     /// Opens the database at `path`, creating the file if needed, and applies pending migrations.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
         let path = legacy::registry_path(path.as_ref());
-        let conn = open_migrated(&path, MIGRATIONS)?;
+        let mut backed_up = None;
+        let conn = open_migrated(&path, MIGRATIONS, |version| {
+            backed_up = Some(upgrade::back_up_registry(&path, version)?);
+            Ok(())
+        })?;
+        if let Some(file) = backed_up {
+            upgrade::log(&conn, None, Ok(&file));
+        }
         Ok(Self { conn, path })
     }
 
@@ -425,7 +444,13 @@ impl BusinessDb {
     }
 }
 
-fn open_migrated(path: &Path, migrations: Migrations) -> Result<Connection, StoreError> {
+/// `before_upgrade` is given the version of an existing file that is about to be upgraded, and
+/// its failure leaves the file at that version.
+fn open_migrated(
+    path: &Path,
+    migrations: Migrations,
+    before_upgrade: impl FnOnce(u32) -> Result<(), StoreError>,
+) -> Result<Connection, StoreError> {
     if shared::is_shared(path) {
         if let Some(dir) = path.parent() {
             create_data_dirs(dir)?;
@@ -438,7 +463,7 @@ fn open_migrated(path: &Path, migrations: Migrations) -> Result<Connection, Stor
     if mode != "wal" {
         return Err(StoreError::WalUnavailable(mode));
     }
-    migrate(&mut conn, migrations)?;
+    migrate(&mut conn, migrations, before_upgrade)?;
     Ok(conn)
 }
 
@@ -475,7 +500,11 @@ fn read_version(conn: &Connection) -> Result<u32, StoreError> {
     Ok(version)
 }
 
-fn migrate(conn: &mut Connection, migrations: Migrations) -> Result<(), StoreError> {
+fn migrate(
+    conn: &mut Connection,
+    migrations: Migrations,
+    before_upgrade: impl FnOnce(u32) -> Result<(), StoreError>,
+) -> Result<(), StoreError> {
     // Take the write lock before reading the version, so two processes cannot apply the same step.
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY)")?;
@@ -486,6 +515,11 @@ fn migrate(conn: &mut Connection, migrations: Migrations) -> Result<(), StoreErr
             found: current,
             supported,
         });
+    }
+    // Still under the write lock: the backup is of exactly what is upgraded, and a second
+    // process finds the upgrade done. A new file has nothing to keep.
+    if current > 0 && current < supported {
+        before_upgrade(current)?;
     }
     for &(version, sql) in migrations.iter().filter(|&&(version, _)| version > current) {
         tx.execute_batch(sql)?;

@@ -9,7 +9,7 @@ fn reopening_a_new_business_db_keeps_schema_version_and_wal() {
     assert!(path.exists());
 
     let db = BusinessDb::open(&path).unwrap();
-    assert_eq!(db.schema_version().unwrap(), 2);
+    assert_eq!(db.schema_version().unwrap(), 3);
     let mode: String = db
         .connection()
         .query_row("PRAGMA journal_mode", [], |row| row.get(0))

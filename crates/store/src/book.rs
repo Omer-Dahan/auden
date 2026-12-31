@@ -11,7 +11,7 @@ use rusqlite::{Connection, params};
 use crate::identity::Actor;
 use crate::{
     BusinessDb, Migrations, StoreError, create_data_dirs, legacy, open_migrated, read_version,
-    settings,
+    settings, upgrade,
 };
 
 /// Migrations of a book file. This chain is independent of the registry's.
@@ -272,7 +272,20 @@ impl BusinessDb {
             create_data_dirs(dir)?;
         }
         let business = self.find_business(number)?;
-        let conn = open_migrated(&path, MIGRATIONS)?;
+        let backups = upgrade::backups_dir(&self.path);
+        let mut backed_up = None;
+        let opened = open_migrated(&path, MIGRATIONS, |version| {
+            let file = upgrade::back_up_book(&path, &backups, &business, version)?;
+            backed_up = Some(file);
+            Ok(())
+        });
+        if let Some(file) = &backed_up {
+            upgrade::log(&self.conn, Some(number.as_str()), Ok(file));
+        }
+        if let Err(error @ StoreError::UpgradeBackup { .. }) = &opened {
+            upgrade::log(&self.conn, Some(number.as_str()), Err(error));
+        }
+        let conn = opened?;
         settings::copy_header(&conn, &business)?;
         let actor = Actor::current();
         actor.attach(&conn)?;

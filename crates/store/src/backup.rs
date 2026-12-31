@@ -15,7 +15,7 @@ use crate::{
     legacy, migrate, read_version,
 };
 
-const EXTENSION: &str = "auden-backup";
+pub(crate) const EXTENSION: &str = "auden-backup";
 
 /// The table that makes a book copy a backup file: the registry line of its business.
 const BUSINESS_TABLE: &str = "CREATE TABLE backup_business (name TEXT NOT NULL, \
@@ -114,7 +114,7 @@ pub fn create_backup(
 
 /// Builds `target`, which must not exist, under another name, so that a failure leaves no file
 /// and an unfinished one is never taken for complete.
-fn write_new(
+pub(crate) fn write_new(
     target: &Path,
     build: impl FnOnce(&Path) -> Result<(), StoreError>,
 ) -> Result<(), StoreError> {
@@ -131,7 +131,7 @@ fn write_new(
     written
 }
 
-fn add_business_line(file: &Path, business: &Business) -> Result<(), StoreError> {
+pub(crate) fn add_business_line(file: &Path, business: &Business) -> Result<(), StoreError> {
     let conn = connect(file, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     // A backup is a single file, with no journal of its own beside it.
     conn.query_row("PRAGMA journal_mode = DELETE", [], |_| Ok(()))?;
@@ -337,7 +337,7 @@ pub(crate) fn open_checked(
 /// Opens a file that is only going to be read. A WAL database needs its index file, which
 /// cannot be created in a read-only folder. Without a `-wal` file the database is complete on
 /// its own, so it is then read as immutable.
-fn open_source(file: &Path) -> Result<Connection, StoreError> {
+pub(crate) fn open_source(file: &Path) -> Result<Connection, StoreError> {
     let conn = connect(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let probe = conn.query_row("SELECT COUNT(*) FROM sqlite_master", [], |_| Ok(()));
     let mut wal = file.as_os_str().to_owned();
@@ -389,7 +389,7 @@ fn refuse_newer(conn: &Connection, migrations: Migrations) -> Result<(), StoreEr
     Ok(())
 }
 
-fn check_integrity(conn: &Connection, file: &Path) -> Result<(), StoreError> {
+pub(crate) fn check_integrity(conn: &Connection, file: &Path) -> Result<(), StoreError> {
     let corrupt = || StoreError::BackupCorrupt(file.to_owned());
     let verdict: String = conn
         .query_row("PRAGMA integrity_check", [], |row| row.get(0))
@@ -455,7 +455,7 @@ fn check_schema(
 ) -> Result<(), StoreError> {
     let mut reference = Connection::open_in_memory()?;
     let steps = migrations.partition_point(|&(step, _)| step <= version);
-    migrate(&mut reference, &migrations[..steps])?;
+    migrate(&mut reference, &migrations[..steps], |_| Ok(()))?;
     if let Some(extra) = extra {
         reference.execute_batch(extra)?;
     }
@@ -500,7 +500,7 @@ fn schema(conn: &Connection) -> Result<BTreeMap<(String, String), String>, Store
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-fn snapshot(conn: &Connection, target: &Path) -> Result<(), StoreError> {
+pub(crate) fn snapshot(conn: &Connection, target: &Path) -> Result<(), StoreError> {
     let path = target
         .to_str()
         .ok_or_else(|| StoreError::PathNotUtf8(target.to_owned()))?;
