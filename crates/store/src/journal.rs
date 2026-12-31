@@ -391,7 +391,7 @@ impl BookDb {
 }
 
 /// How an audit row names an entry.
-fn subject(entry: &JournalEntry) -> String {
+pub(crate) fn subject(entry: &JournalEntry) -> String {
     format!("{} {} {}", entry.reference.trim(), entry.number, entry.date)
 }
 
@@ -507,7 +507,7 @@ fn matched_on(conn: &Connection, id: i64) -> Result<Option<String>, StoreError> 
 }
 
 /// Stores a validated entry inside a transaction of the caller.
-fn post_in(conn: &Connection, entry: &JournalEntry) -> Result<Posted, StoreError> {
+pub(crate) fn post_in(conn: &Connection, entry: &JournalEntry) -> Result<Posted, StoreError> {
     let entry = JournalEntry {
         reference: entry.reference.trim().to_owned(),
         description: entry.description.trim().to_owned(),

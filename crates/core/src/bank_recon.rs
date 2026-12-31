@@ -37,6 +37,10 @@ pub enum ReconError {
     UnknownMatch(i64),
     #[error("שם המשתמש הוא שדה חובה")]
     EmptyUser,
+    #[error("בעסק חד-צידי אין פקודות יומן, ולכן אי אפשר לרשום פקודה משורת בנק")]
+    SingleEntry,
+    #[error("בפקודה משורת בנק חייבת להיות שורה אחת בדיוק בחשבון הבנק")]
+    BankLineCount,
     #[error("הסיכום גדול מדי")]
     Overflow,
 }

@@ -83,7 +83,7 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior};
 
 pub use backup::{Backup, create_backup, restore_backup};
 pub use bank::{BankAccountCard, BankOpening, ImportReport, RejectedLine, StatementRow};
-pub use bank_recon::{BankMatch, MatchAuditRow};
+pub use bank_recon::{BankEntry, BankMatch, BankProposal, MatchAuditRow};
 pub use book::{BookDb, MonthAuditRow};
 pub use card_match::CardMatchAuditRow;
 pub use cash_register::{CashAuditRow, CashEdit};

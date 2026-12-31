@@ -2,17 +2,25 @@
 //! lines of its ledger account. A single-entry business has the rows of its cash book instead,
 //! which name no bank account and so may be matched in any of them.
 
+use std::collections::HashMap;
+
+use auden_core::account::Side;
 use auden_core::bank_recon::{
-    BookLine, BookLineId, ReconError, Reconciliation, StatementItem, check_match, sum,
+    BookLine, BookLineId, MAX_WINDOW_DAYS, ReconError, Reconciliation, StatementItem, check_match,
+    sum,
 };
 use auden_core::deposit::DepositError;
-use auden_core::journal::parse_date;
+use auden_core::journal::{EntryStatus, JournalEntry, JournalLine, parse_date};
 use auden_core::report::Period;
 use chrono::NaiveDate;
 use rusqlite::{Connection, OptionalExtension, Params, params};
 
+use crate::export::{Cell, ReportPeriod, ReportTable};
 use crate::receipt::conversion;
-use crate::{BankAccount, BookDb, StoreError};
+use crate::{BankAccount, BookDb, StoreError, cheque, edit, journal};
+
+/// The reference of an entry made from a statement row that has none of its own.
+const BANK_REFERENCE: &str = "בנק";
 
 /// An active match, with who made it and when.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +30,20 @@ pub struct BankMatch {
     pub statement_row: i64,
     pub at: String,
     pub user: String,
+}
+
+/// A book line and a statement row that have no other candidate than each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BankProposal {
+    pub book_line: BookLineId,
+    pub statement_row: i64,
+}
+
+/// What saving an entry from a statement row stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BankEntry {
+    pub entry: i64,
+    pub match_id: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,7 +63,8 @@ pub struct MatchAuditRow {
 
 impl BookDb {
     /// Matches a book line to a statement row of the same amount, dated at most `window` days
-    /// apart, and returns the id of the match.
+    /// apart, and returns the id of the match. The line of a cheque to a supplier is dated by the
+    /// due date of the cheque. Neither date may be in a closed month or year.
     pub fn match_bank_line(
         &self,
         account: BankAccount,
@@ -69,32 +92,226 @@ impl BookDb {
         if matches.iter().any(|found| found.statement_row == row.id) {
             return Err(ReconError::StatementLineMatched(row.id).into());
         }
-        check_match((line.date, line.amount), (row.date, row.amount), window)?;
-
-        let (entry, line_no, cash) = match book_line {
-            BookLineId::Journal { entry, line } => (Some(entry), Some(line), None),
-            BookLineId::Cash(cash) => (None, None, Some(cash)),
-        };
-        let at = chrono::Local::now().to_rfc3339();
-        tx.execute(
-            "INSERT INTO bank_match (statement_row, entry_id, line_no, cash_row, matched_at, \
-             matched_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![row.id, entry, line_no, cash, at, user],
-        )?;
-        let id = tx.last_insert_rowid();
-        audit(
-            &tx,
-            &at,
-            user,
-            "match",
-            id,
-            book_line,
-            row.id,
-            "",
-            Some(window),
-        )?;
+        let date = compared_date(&due_dates(&tx)?, &line);
+        check_match((date, line.amount), (row.date, row.amount), window)?;
+        require_open_date(&tx, line.date)?;
+        require_open_date(&tx, row.date)?;
+        let id = insert_match(&tx, book_line, row.id, window, user)?;
         tx.commit()?;
         Ok(id)
+    }
+
+    /// The pairs of open lines that could be matched with no choice to make: equal amounts, at
+    /// most `window` days apart, neither date closed, and no second candidate on either side.
+    /// Nothing is stored. A proposal is approved with [`Self::match_bank_line`].
+    pub fn bank_proposals(
+        &self,
+        account: BankAccount,
+        window: u32,
+    ) -> Result<Vec<BankProposal>, StoreError> {
+        if window > MAX_WINDOW_DAYS {
+            return Err(ReconError::WindowTooWide(window).into());
+        }
+        let open = self.bank_reconciliation(account, last_date())?;
+        let tx = self.connection().unchecked_transaction()?;
+        let due = due_dates(&tx)?;
+        // A line matched to a row of another account is not open here.
+        let matched = self.bank_matches()?;
+        let mut book = Vec::new();
+        for line in &open.unmatched_book {
+            if !matched.iter().any(|found| found.book_line == line.id)
+                && closed_at(&tx, line.date)?.is_none()
+            {
+                book.push((line.id, compared_date(&due, line), line.amount));
+            }
+        }
+        let mut rows = Vec::new();
+        for row in &open.unmatched_statement {
+            if closed_at(&tx, row.date)?.is_none() {
+                rows.push(row);
+            }
+        }
+        let fits = |line: &(BookLineId, NaiveDate, i64), row: &StatementItem| {
+            check_match((line.1, line.2), (row.date, row.amount), window).is_ok()
+        };
+        Ok(book
+            .iter()
+            .filter_map(|line| {
+                let row = only(rows.iter().filter(|row| fits(line, row)))?;
+                only(book.iter().filter(|other| fits(other, row)))?;
+                Some(BankProposal {
+                    book_line: line.0,
+                    statement_row: row.id,
+                })
+            })
+            .collect())
+    }
+
+    /// The entry a statement row calls for, to be completed or changed before it is saved with
+    /// [`Self::post_bank_entry`]: the date of the row, its reference with the next free number,
+    /// the amount on the bank's ledger account and against it on `contra`. Nothing is stored.
+    pub fn bank_row_entry(
+        &self,
+        account: BankAccount,
+        statement_row: i64,
+        contra: u32,
+    ) -> Result<JournalEntry, StoreError> {
+        if self.single_entry() {
+            return Err(ReconError::SingleEntry.into());
+        }
+        let conn = self.connection();
+        let ledger = ledger_of(conn, account)?;
+        let row = statement_row_of(conn, account, statement_row)?;
+        let amount = i64::try_from(row.amount.unsigned_abs()).map_err(|_| ReconError::Overflow)?;
+        let (bank_side, contra_side) = if row.amount < 0 {
+            (Side::Credit, Side::Debit)
+        } else {
+            (Side::Debit, Side::Credit)
+        };
+        let line = |account, side| JournalLine {
+            project: None,
+            account,
+            side,
+            amount,
+        };
+        let own = row.reference.trim();
+        // A reference of the documents the system numbers may not be taken by hand.
+        let reference = if own.is_empty() || edit::is_generated(own) {
+            BANK_REFERENCE
+        } else {
+            own
+        };
+        Ok(JournalEntry {
+            date: row.date,
+            number: next_number(conn, reference)?,
+            reference: reference.to_owned(),
+            description: row.description,
+            status: EntryStatus::Open,
+            lines: vec![line(ledger, bank_side), line(contra, contra_side)],
+        })
+    }
+
+    /// Posts an entry for a statement row and matches the two, both or neither. The entry is
+    /// always posted as final, under the next free number of its reference, and must have one
+    /// line on the bank's ledger account, of the amount of the row. A row is consumed once.
+    pub fn post_bank_entry(
+        &self,
+        account: BankAccount,
+        statement_row: i64,
+        entry: &JournalEntry,
+        window: u32,
+        user: &str,
+    ) -> Result<BankEntry, StoreError> {
+        let user = checked_user(user)?;
+        if self.single_entry() {
+            return Err(ReconError::SingleEntry.into());
+        }
+        let tx = self.write()?;
+        let ledger = ledger_of(&tx, account)?;
+        let row = statement_row_of(&tx, account, statement_row)?;
+        if self
+            .bank_matches()?
+            .iter()
+            .any(|found| found.statement_row == row.id)
+        {
+            return Err(ReconError::StatementLineMatched(row.id).into());
+        }
+        let reference = entry.reference.trim();
+        if edit::is_generated(reference) {
+            return Err(StoreError::ReservedReference(reference.to_owned()));
+        }
+        let entry = JournalEntry {
+            number: next_number(&tx, reference)?,
+            status: EntryStatus::Open,
+            ..entry.clone()
+        };
+        entry.validate()?;
+        let mut bank_lines = (1_i64..)
+            .zip(&entry.lines)
+            .filter(|(_, line)| line.account == ledger);
+        let (line_no, line) = only(&mut bank_lines).ok_or(ReconError::BankLineCount)?;
+        let amount = match line.side {
+            Side::Debit => line.amount,
+            Side::Credit => -line.amount,
+        };
+        check_match((entry.date, amount), (row.date, row.amount), window)?;
+        require_open_date(&tx, entry.date)?;
+        require_open_date(&tx, row.date)?;
+        let posted = journal::post_in(&tx, &entry)?;
+        self.audit(&tx, "journal-post", &journal::subject(&entry))?;
+        let book_line = BookLineId::Journal {
+            entry: posted.id,
+            line: line_no,
+        };
+        let match_id = insert_match(&tx, book_line, row.id, window, user)?;
+        tx.commit()?;
+        Ok(BankEntry {
+            entry: posted.id,
+            match_id,
+        })
+    }
+
+    /// The open lines of both sides as of `to`, followed by the balances. Amounts are signed,
+    /// positive is money into the account.
+    pub fn bank_recon_table(
+        &self,
+        account: BankAccount,
+        to: NaiveDate,
+    ) -> Result<ReportTable, StoreError> {
+        let report = self.bank_reconciliation(account, to)?;
+        let mut table = ReportTable::new(
+            &["צד", "שורה", "תאריך", "אסמכתא", "תיאור", "סכום"],
+            ReportPeriod::AsOf(to),
+        );
+        let cells = |side: &str, id: String, date: NaiveDate, reference, description, amount| {
+            vec![
+                Cell::text(side),
+                Cell::Code(id),
+                Cell::Code(date.to_string()),
+                Cell::Text(reference),
+                Cell::Text(description),
+                Cell::Money(amount),
+            ]
+        };
+        let difference = report.difference()?;
+        let unexplained = report.unexplained()?;
+        for line in report.unmatched_book {
+            table.row(cells(
+                "ספרים",
+                line.id.to_string(),
+                line.date,
+                line.reference,
+                line.description,
+                line.amount,
+            ));
+        }
+        for row in report.unmatched_statement {
+            table.row(cells(
+                "דף בנק",
+                row.id.to_string(),
+                row.date,
+                row.reference,
+                row.description,
+                row.amount,
+            ));
+        }
+        table.empty = table.rows.is_empty();
+        for (label, amount) in [
+            ("יתרה בספרים", report.book_balance),
+            ("יתרה בדף הבנק", report.statement_balance),
+            ("הפרש (ספרים פחות בנק)", difference),
+            ("לא מוסבר בתנועות הפתוחות", unexplained),
+        ] {
+            table.summary(vec![
+                Cell::text(label),
+                Cell::Empty,
+                Cell::Empty,
+                Cell::Empty,
+                Cell::Empty,
+                Cell::Money(amount),
+            ]);
+        }
+        Ok(table)
     }
 
     /// Removes a match, leaving both of its lines unmatched and an audit row behind. A reason
@@ -299,6 +516,114 @@ impl BookDb {
             },
         )
     }
+}
+
+/// The only item, or none when there are several.
+fn only<T>(mut items: impl Iterator<Item = T>) -> Option<T> {
+    let first = items.next()?;
+    items.next().is_none().then_some(first)
+}
+
+/// The due date of the cheque behind each supplier payment entry.
+fn due_dates(conn: &Connection) -> Result<HashMap<i64, NaiveDate>, StoreError> {
+    let dates = query(
+        conn,
+        "SELECT e.id, c.due_date FROM journal_entry e \
+         JOIN supplier_payment p ON p.number = e.number \
+         JOIN issued_cheque c ON c.id = p.cheque WHERE e.reference = ?1",
+        [cheque::PAYMENT],
+        |row| {
+            let due = parse_date(&row.get::<_, String>(1)?).map_err(|err| conversion(1, err))?;
+            Ok((row.get(0)?, due))
+        },
+    )?;
+    Ok(dates.into_iter().collect())
+}
+
+/// The date of a book line that a statement row is compared with.
+fn compared_date(due: &HashMap<i64, NaiveDate>, line: &BookLine) -> NaiveDate {
+    match line.id {
+        BookLineId::Journal { entry, .. } => due.get(&entry).copied().unwrap_or(line.date),
+        BookLineId::Cash(_) => line.date,
+    }
+}
+
+/// The closed month or year that holds `date`, as the error that refuses it.
+fn closed_at(conn: &Connection, date: NaiveDate) -> Result<Option<StoreError>, StoreError> {
+    let date = date.to_string();
+    let month: Option<String> = conn
+        .query_row(
+            "SELECT month FROM closed_month WHERE month = substr(?1, 1, 7)",
+            [&date],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(month) = month {
+        return Ok(Some(StoreError::ClosedMonth(month)));
+    }
+    let closed: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM closed_period WHERE ?1 >= first_day AND ?1 < next_day)",
+        [&date],
+        |row| row.get(0),
+    )?;
+    Ok(closed.then_some(StoreError::ClosedPeriod))
+}
+
+fn require_open_date(conn: &Connection, date: NaiveDate) -> Result<(), StoreError> {
+    closed_at(conn, date)?.map_or(Ok(()), Err)
+}
+
+/// Stores a match that was checked, with its audit row.
+fn insert_match(
+    conn: &Connection,
+    book_line: BookLineId,
+    statement_row: i64,
+    window: u32,
+    user: &str,
+) -> Result<i64, StoreError> {
+    let (entry, line_no, cash) = match book_line {
+        BookLineId::Journal { entry, line } => (Some(entry), Some(line), None),
+        BookLineId::Cash(cash) => (None, None, Some(cash)),
+    };
+    let at = chrono::Local::now().to_rfc3339();
+    conn.execute(
+        "INSERT INTO bank_match (statement_row, entry_id, line_no, cash_row, matched_at, \
+         matched_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![statement_row, entry, line_no, cash, at, user],
+    )?;
+    let id = conn.last_insert_rowid();
+    audit(
+        conn,
+        &at,
+        user,
+        "match",
+        id,
+        book_line,
+        statement_row,
+        "",
+        Some(window),
+    )?;
+    Ok(id)
+}
+
+fn next_number(conn: &Connection, reference: &str) -> Result<u32, StoreError> {
+    let number = conn.query_row(
+        "SELECT COALESCE(MAX(number), 0) + 1 FROM journal_entry WHERE reference = ?1",
+        [reference.trim()],
+        |row| row.get(0),
+    )?;
+    Ok(number)
+}
+
+fn statement_row_of(
+    conn: &Connection,
+    account: BankAccount,
+    id: i64,
+) -> Result<StatementItem, StoreError> {
+    statement_items(conn, account, last_date())?
+        .into_iter()
+        .find(|row| row.id == id)
+        .ok_or_else(|| ReconError::UnknownStatementLine(id).into())
 }
 
 /// Removes from the open lines every cancelled entry and its storno that are both wholly open.
