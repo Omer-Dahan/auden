@@ -138,7 +138,7 @@ fn an_entered_number_opens_the_original_and_prints_its_short_form() {
     assert!(!html.contains("20260601") && !html.contains(NOT_YET));
 }
 
-/// The golden files were written by the printing code as it was before allocation numbers.
+/// The golden PDF predates allocation numbers; the golden HTML is the sheet without one.
 #[test]
 fn a_document_that_was_never_checked_prints_as_before() {
     let (dir, book) = new_book();

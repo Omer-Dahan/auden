@@ -70,7 +70,7 @@ fn content(customer: i64) -> ReceiptContent {
     }
 }
 
-/// The golden files were written by the printing code as it was before donation receipts.
+/// The golden PDF predates donation receipts; the golden HTML is a receipt with no donation.
 #[test]
 fn a_regular_receipt_prints_exactly_as_before() {
     let (dir, book) = open_book(BusinessType::Company);

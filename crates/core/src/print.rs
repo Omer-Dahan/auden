@@ -455,19 +455,33 @@ impl PrintPage {
         } else {
             ""
         };
+        // The number stands with the mark and the date, so the title line holds the kind alone.
+        let (heading, number) = match self.title.rsplit_once(" מספר ") {
+            Some((kind, number)) => (kind, Some(number)),
+            None => (self.title.as_str(), None),
+        };
+        let footer = format!("{} · {}", self.seller.name, self.title);
+        let page_style = page_footer_style(&footer);
         let mut html = format!(
             "<!doctype html>\n<html lang=\"he\" dir=\"rtl\">\n<head>\n<meta charset=\"utf-8\">\n\
-             <title>{title}</title>\n<style>{STYLE}{donation_style}{allocation_style}</style>\n</head>\n<body>\n<header>\n<div>\n\
+             <title>{title}</title>\n<style>{STYLE}{page_style}{donation_style}{allocation_style}</style>\n</head>\n<body>\n<header>\n<div>\n\
              <p class=\"seller\">{}</p>\n",
             escape(&self.seller.name)
         );
         paragraphs(&mut html, &self.seller_lines());
         let _ = write!(
             html,
-            "</div>\n<p class=\"mark\">{}</p>\n</header>\n<h1>{title}</h1>\n\
-             <p>תאריך: <bdi dir=\"ltr\">{}</bdi></p>\n",
-            self.mark.label(),
-            day(self.date)
+            "</div>\n<div class=\"meta\">\n<p class=\"mark\">{}</p>\n",
+            self.mark.label()
+        );
+        if let Some(number) = number {
+            let _ = writeln!(html, "<p class=\"number\">מספר {}</p>", escape(number));
+        }
+        let _ = write!(
+            html,
+            "<p>תאריך: <bdi dir=\"ltr\">{}</bdi></p>\n</div>\n</header>\n<h1>{}</h1>\n",
+            day(self.date),
+            escape(heading)
         );
         if self.cancelled {
             html.push_str("<p class=\"cancelled\">מסמך מבוטל</p>\n");
@@ -479,7 +493,7 @@ impl PrintPage {
             let _ = writeln!(html, "<p class=\"donation\">{}</p>", escape(&line));
         }
         paragraphs(&mut html, &self.donation_lines());
-        html.push_str("<section>\n");
+        html.push_str("<section class=\"party\">\n");
         paragraphs(&mut html, &self.recipient_lines());
         html.push_str("</section>\n<table class=\"lines\">\n<thead><tr>");
         for column in self.columns {
@@ -521,38 +535,83 @@ impl PrintPage {
                 escape(&self.notes)
             );
         }
-        html.push_str("<p class=\"signature\">חתימה</p>\n</body>\n</html>\n");
+        let _ = write!(
+            html,
+            "<p class=\"signature\">חתימה</p>\n<footer>{}</footer>\n</body>\n</html>\n",
+            escape(&footer)
+        );
         html
     }
 }
 
+// Spacing steps by 4px. Assistant has no equal-width digits, so numbers use a face that does.
 const STYLE: &str = "
-@page { size: A4; margin: 16mm; }
-body { font-family: Assistant, Arial, sans-serif; color: #111; background: #fff;
-       max-width: 178mm; margin: 0 auto; padding: 8px; font-size: 11pt; }
-p { margin: 2px 0; }
-header { display: flex; justify-content: space-between; border-bottom: 2px solid #111;
-         padding-bottom: 12px; }
-.seller { font-size: 18pt; font-weight: 700; }
-.mark { font-size: 14pt; font-weight: 700; }
-h1 { font-size: 15pt; margin: 20px 0 4px; }
-.cancelled { font-weight: 700; color: #a00; }
-section { margin: 16px 0; }
+@page { size: A4; margin: 16mm 16mm 20mm; }
+* { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+body { font-family: Assistant, Arial, sans-serif; color: #141414; background: #fff;
+       max-width: 178mm; margin: 0 auto; padding: 8px; font-size: 11pt; line-height: 1.4; }
+p { margin: 0; }
+header { display: grid; grid-template-columns: 1fr auto; column-gap: 32px; align-items: start;
+         border-bottom: 2px solid #141414; padding-bottom: 16px; }
+.seller { font-size: 18pt; font-weight: 700; margin-bottom: 4px; }
+.meta { text-align: left; }
+.mark { font-size: 16pt; font-weight: 700; margin-bottom: 4px; }
+.number { font-size: 13pt; font-weight: 700; }
+h1 { font-size: 16pt; margin: 24px 0 8px; }
+.cancelled { display: inline-block; margin: 0 0 12px; padding: 4px 16px; font-size: 16pt;
+             font-weight: 700; color: #a00; border: 3px double #a00; transform: rotate(-3deg); }
+.party { margin: 16px 0 24px; padding: 12px 16px; background: #f4f4f2; break-inside: avoid; }
+.party p:first-child { font-weight: 700; }
 table { border-collapse: collapse; }
 .lines { width: 100%; }
-th, td { text-align: right; padding: 6px 4px; vertical-align: top; }
-.lines th { border-bottom: 1px solid #111; }
-.lines td { border-bottom: 1px solid #ccc; }
-.num { text-align: left; white-space: nowrap; }
-.totals { margin: 16px auto 0 0; min-width: 45%; }
+th, td { text-align: right; padding: 8px; vertical-align: top; }
+.lines th { font-size: 9.5pt; color: #4a4a4a; border-bottom: 1px solid #8a8a8a; }
+.lines td { border-bottom: 1px solid #e2e2e2; overflow-wrap: anywhere; }
+.lines tr { break-inside: avoid; }
+.num { text-align: left; white-space: nowrap; font-variant-numeric: tabular-nums; }
+td.num { font-family: Arial, 'Liberation Sans', Helvetica, sans-serif; overflow-wrap: normal; }
+.totals { margin: 16px auto 0 0; min-width: 45%; break-inside: avoid; }
+.totals th, .totals td { padding: 4px 8px; }
 .totals th { font-weight: 400; }
-.totals tr:last-child > * { font-weight: 700; border-top: 1px solid #111; }
-.notes { margin-top: 16px; white-space: pre-wrap; }
-.signature { width: 60mm; margin: 72px auto 0 0; border-top: 1px solid #111; padding-top: 4px; }
+.totals tr:last-child > * { font-size: 13pt; font-weight: 700; background: #f4f4f2;
+                            border-top: 2px solid #141414; padding: 8px; }
+.notes { margin-top: 24px; padding: 12px 16px; border: 1px solid #d6d6d6; white-space: pre-wrap;
+         break-inside: avoid; }
+.signature { width: 60mm; margin: 64px auto 0 0; border-top: 1px solid #141414; padding-top: 4px;
+             break-inside: avoid; }
+footer { margin-top: 32px; padding-top: 8px; border-top: 1px solid #d6d6d6; font-size: 9pt;
+         color: #4a4a4a; text-align: center; }
+@media print { body { padding: 0; } footer { display: none; } }
 ";
 
-const DONATION_STYLE: &str = ".donation { font-size: 13pt; font-weight: 700; }\n";
-const ALLOCATION_STYLE: &str = ".allocation { font-size: 13pt; font-weight: 700; }\n";
+const DONATION_STYLE: &str =
+    ".donation { font-size: 13pt; font-weight: 700; margin-bottom: 4px; }\n";
+const ALLOCATION_STYLE: &str = ".allocation { font-size: 13pt; font-weight: 700; }\n\
+     .allocation { display: table; padding: 4px 12px; margin-bottom: 8px; border: 1.5px solid #141414; }\n";
+
+/// The footer of every printed sheet, with its page number. The footer element stands in for
+/// it on screen, where there are no sheets.
+fn page_footer_style(text: &str) -> String {
+    format!(
+        "@page {{ @bottom-center {{ content: \"{} · עמוד \" counter(page) \" מתוך \" counter(pages); \
+         font-family: Assistant, Arial, sans-serif; font-size: 9pt; color: #4a4a4a; }} }}\n",
+        css_string(text)
+    )
+}
+
+/// Text inside a CSS string. Every ASCII mark is written as an escape, so none can end the
+/// string or the style element.
+fn css_string(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if c.is_control() || (c.is_ascii_punctuation() || c == '\\') {
+            let _ = write!(out, "\\{:x} ", u32::from(c));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
 
 fn paragraphs(html: &mut String, lines: &[String]) {
     for line in lines {
