@@ -491,7 +491,9 @@ impl Expenses {
         cx: &mut Context<Self>,
     ) {
         if self.form.is_none() {
-            if self.numbering.is_some() && doc_new::form_key(event, cx) == Some(FormKey::Next) {
+            if self.numbering.is_some()
+                && matches!(doc_new::form_key(event, cx), Some(FormKey::Next))
+            {
                 self.save_allocation(cx);
                 cx.stop_propagation();
                 window.prevent_default();

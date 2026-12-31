@@ -868,11 +868,8 @@ impl Render for Shell {
                 body
             }
             Page::Reports => {
-                let (buttons, body) = self
-                    .reports
-                    .update(cx, |view, cx| (view.actions(cx), view.body(cx)));
-                actions = buttons;
-                body
+                actions = None;
+                self.reports.update(cx, |view, cx| view.body(cx))
             }
             Page::Sales => {
                 let (buttons, body) = self

@@ -9,8 +9,7 @@ use auden_core::vat::vat_period;
 use auden_store::{BookDb, BusinessDb, Cell, ReportPeriod, ReportTable, StoreError};
 use chrono::{Datelike, NaiveDate};
 use gpui::{
-    AnyElement, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, Window, div,
-    prelude::*, px,
+    Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, Window, div, prelude::*, px,
 };
 
 use crate::doc_new::{self, FormKey};
@@ -18,6 +17,7 @@ use crate::documents::{day, ils, parse_day};
 use crate::field::Field;
 use crate::kit::{self, Icon, Tone, Variant, ltr, t};
 use crate::kit::{Progress, Wording};
+use crate::theme as th;
 
 pub(crate) const MONTHS: [&str; 13] = [
     "כל השנה",
@@ -342,13 +342,6 @@ impl Reports {
         }
     }
 
-    pub fn actions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.table.as_ref().ok().filter(|table| !table.empty)?;
-        let button = kit::button("report-export", t("ייצוא CSV"), Variant::Primary)
-            .on_click(cx.listener(|this, _, _, cx| this.export(cx)));
-        Some(button.into_any_element())
-    }
-
     pub fn body(&self, cx: &mut Context<Self>) -> Div {
         if self.book.is_none() {
             let why = "הדוחות יופיעו אחרי בחירת עסק";
@@ -357,33 +350,81 @@ impl Reports {
         let groups = kit::groups()
             .track_focus(&self.area)
             .child(self.controls(cx));
-        let exported = self
-            .exported
-            .as_ref()
-            .map(|state| kit::progress(state, &CSV));
-        let groups = groups.children(exported);
         match &self.table {
             Err(e) => groups.child(kit::banner(
                 Tone::Bad,
                 t("אי אפשר להציג את הדוח"),
                 Some(t(e)),
             )),
-            Ok(table) => {
-                let title = format!("{} {}", self.kind.name(), period_text(table.period));
-                let content = if table.empty {
-                    self.nothing(table.period, cx)
-                } else {
-                    grid(self.kind, table)
-                };
-                let note = match self.kind {
-                    Kind::TrialBalance => Some("תנועות התקופה בלבד, ללא יתרות פתיחה"),
-                    Kind::Aging => Some("הימים נספרים ממועד הפירעון"),
-                    _ => None,
-                }
-                .map(|text| kit::note(t(text)));
-                groups.child(kit::group(t(&title)).child(content).children(note))
-            }
+            Ok(table) => groups.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(th::S_12))
+                    .child(self.statement(table, cx))
+                    .children(self.exports(table, cx)),
+            ),
         }
+    }
+
+    /// The report in its frame: title and period, the figures, and what they leave out.
+    fn statement(&self, table: &ReportTable, cx: &mut Context<Self>) -> Div {
+        let header = div()
+            .px(px(th::S_16))
+            .py(px(th::S_12))
+            .flex()
+            .flex_col()
+            .gap(px(th::S_4))
+            .border_b_1()
+            .border_color(th::line())
+            .child(kit::heading(t(self.kind.name())).text_size(px(th::FS_20)))
+            .child(kit::fill(kit::small(t(&period_text(table.period)))));
+        let content = if table.empty {
+            unframed(self.nothing(table.period, cx))
+        } else {
+            unframed(grid(self.kind, table))
+        };
+        let note = match self.kind {
+            Kind::TrialBalance => Some("תנועות התקופה בלבד, ללא יתרות פתיחה"),
+            Kind::Aging => Some("הימים נספרים ממועד הפירעון"),
+            _ => None,
+        }
+        .map(|text| {
+            div()
+                .px(px(th::S_16))
+                .pb(px(th::S_8))
+                .border_t_1()
+                .border_color(th::line())
+                .child(kit::note(t(text)))
+        });
+        kit::card()
+            .p(px(0.))
+            .gap(px(0.))
+            .font_features(th::tabular())
+            .child(header)
+            .child(content)
+            .children(note)
+    }
+
+    /// Taking the report out of the app, and how the last attempt went.
+    fn exports(&self, table: &ReportTable, cx: &mut Context<Self>) -> Option<Div> {
+        if table.empty {
+            return None;
+        }
+        let csv = kit::button("report-export", t("ייצוא CSV"), Variant::Standard)
+            .on_click(cx.listener(|this, _, _, cx| this.export(cx)));
+        let state = self
+            .exported
+            .as_ref()
+            .map(|state| kit::progress(state, &CSV));
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(th::S_12))
+                .child(kit::filter_bar().child(csv))
+                .children(state),
+        )
     }
 
     /// An empty report: a book with no movements, a period that misses them, or nothing to
@@ -404,24 +445,28 @@ impl Reports {
         if !hides {
             return kit::empty_state(Icon::Pulse, t("אין מה להציג בדוח הזה"), None);
         }
-        let clear =
-            kit::clear_filter("report-clear").on_click(cx.listener(move |this, _, _, cx| {
-                match this.kind {
-                    Kind::Vat => {
-                        this.year = last
-                            .year()
-                            .clamp(this.this_year - YEARS + 1, this.this_year);
-                        this.month = 0;
-                    }
-                    Kind::Aging => this.as_of.update(cx, |f, cx| f.set(&day(today), cx)),
-                    Kind::TrialBalance | Kind::ProfitAndLoss => {
-                        this.from.update(cx, |f, cx| f.set(&day(first), cx));
-                        this.to.update(cx, |f, cx| f.set(&day(last), cx));
-                    }
+        let jump = kit::button(
+            "report-clear",
+            t("מעבר לתקופה עם נתונים"),
+            Variant::Standard,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            match this.kind {
+                Kind::Vat => {
+                    this.year = last
+                        .year()
+                        .clamp(this.this_year - YEARS + 1, this.this_year);
+                    this.month = 0;
                 }
-                this.refresh(cx);
-            }));
-        kit::no_results(t("אין נתונים בתקופה שנבחרה"), clear)
+                Kind::Aging => this.as_of.update(cx, |f, cx| f.set(&day(today), cx)),
+                Kind::TrialBalance | Kind::ProfitAndLoss => {
+                    this.from.update(cx, |f, cx| f.set(&day(first), cx));
+                    this.to.update(cx, |f, cx| f.set(&day(last), cx));
+                }
+            }
+            this.refresh(cx);
+        }));
+        kit::no_results(t(&what_to_change(self.kind, first, last)), jump)
     }
 
     fn controls(&self, cx: &mut Context<Self>) -> Div {
@@ -477,7 +522,15 @@ impl Reports {
                     .child(kit::labelled("שנה", div().child(year)))
             }
         };
-        kit::card().child(row)
+        let show = kit::button("report-show", t("הצגת הדוח"), Variant::Primary).on_click(
+            cx.listener(|this, _, _, cx| {
+                // Reads again even for the same dates: the book may have changed meanwhile.
+                this.shown = None;
+                this.refresh(cx);
+            }),
+        );
+        // The blank caption sets the button on the line of the fields.
+        kit::card().child(row.child(kit::labelled("\u{a0}", div().child(show))))
     }
 }
 
@@ -504,22 +557,47 @@ pub(crate) fn figure_columns(table: &ReportTable) -> Vec<usize> {
         .collect()
 }
 
+/// Why a period shows nothing although the book has movements, and which field to change.
+fn what_to_change(kind: Kind, first: NaiveDate, last: NaiveDate) -> String {
+    let field = match kind {
+        Kind::TrialBalance | Kind::ProfitAndLoss => "את „מתאריך” ו„עד תאריך”",
+        Kind::Vat => "את החודש או את השנה",
+        Kind::Aging => "את „נכון לתאריך”",
+    };
+    format!(
+        "אין נתונים בתקופה שנבחרה. התנועות בספר הן מ-{} עד {}: יש לשנות {field}.",
+        ltr(day(first)),
+        ltr(day(last))
+    )
+}
+
+/// A kit card set inside the report's frame, without a frame of its own.
+fn unframed(card: Div) -> Div {
+    card.border_0().shadow(Vec::new())
+}
+
 fn grid(kind: Kind, table: &ReportTable) -> Div {
     let headers = if kind == Kind::Aging {
         AGING_HEADERS.iter().map(|h| t(h)).collect()
     } else {
         table.headers.iter().map(|h| t(h)).collect()
     };
+    // The last total is the bottom line: net profit, VAT to pay, the balance.
+    let bottom = table.rows.iter().rposition(|row| row.summary);
     let rows = table
         .rows
         .iter()
-        .map(|row| {
+        .enumerate()
+        .map(|(n, row)| {
             row.cells
                 .iter()
                 .map(|cell| {
                     let text = cell_text(cell);
                     if row.summary {
-                        kit::strong(text).into_any_element()
+                        kit::strong(text)
+                            .font_features(th::tabular())
+                            .when(Some(n) == bottom, |d| d.text_size(px(th::FS_16)))
+                            .into_any_element()
                     } else {
                         div().child(text).into_any_element()
                     }
