@@ -294,7 +294,7 @@ fn undo_is_refused_while_an_imported_line_is_matched_to_the_bank() {
     assert_eq!(size(&book), before);
     assert_eq!(book.bank_matches().unwrap().len(), 1);
 
-    book.unmatch_bank_line(matched, "dana").unwrap();
+    book.unmatch_bank_line(matched, "dana", "").unwrap();
     book.undo_import(done.id).unwrap();
     assert!(book.bank_matches().unwrap().is_empty());
     let report = book.bank_reconciliation(bank, date(12, 31)).unwrap();

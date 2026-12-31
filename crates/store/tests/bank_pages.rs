@@ -108,7 +108,9 @@ fn import_counts_every_line_and_names_the_bad_ones() {
                2026-03-07,8,1006,\"מרכאות פתוחות\r\n\
                2026-03-02,+40,1007,חברה בע\"מ\r\n";
 
-    let report = book.import_statement(ACCOUNT, csv).unwrap();
+    let report = book
+        .import_statement(ACCOUNT, "page.csv", csv, "dana")
+        .unwrap();
 
     assert_eq!(report.total, 8);
     assert_eq!(report.inserted, 3);
@@ -148,8 +150,13 @@ fn import_counts_every_line_and_names_the_bad_ones() {
 #[test]
 fn a_manual_row_reads_back_in_date_order_within_the_period() {
     let (_dir, book) = new_book();
-    book.import_statement(ACCOUNT, "amount,date\n10,2026-03-20\n20,2026-03-10\n")
-        .unwrap();
+    book.import_statement(
+        ACCOUNT,
+        "page.csv",
+        "amount,date\n10,2026-03-20\n20,2026-03-10\n",
+        "dana",
+    )
+    .unwrap();
     book.add_statement_row(
         ACCOUNT,
         &StatementEntry {
@@ -173,11 +180,11 @@ fn a_manual_row_reads_back_in_date_order_within_the_period() {
 fn a_file_without_the_columns_or_an_unknown_account_stores_nothing() {
     let (_dir, book) = new_book();
     assert!(matches!(
-        book.import_statement(ACCOUNT, "תאריך,תיאור\n2026-03-01,x\n"),
+        book.import_statement(ACCOUNT, "page.csv", "תאריך,תיאור\n2026-03-01,x\n", "dana"),
         Err(StoreError::Bank(BankError::MissingColumn("סכום")))
     ));
     assert!(matches!(
-        book.import_statement(ACCOUNT, ""),
+        book.import_statement(ACCOUNT, "page.csv", "", "dana"),
         Err(StoreError::Bank(BankError::EmptyFile))
     ));
     let other = BankAccount {
@@ -185,7 +192,7 @@ fn a_file_without_the_columns_or_an_unknown_account_stores_nothing() {
         ..ACCOUNT
     };
     assert!(matches!(
-        book.import_statement(other, "תאריך,סכום\n2026-03-01,1\n"),
+        book.import_statement(other, "page.csv", "תאריך,סכום\n2026-03-01,1\n", "dana"),
         Err(StoreError::Deposit(DepositError::UnknownBankAccount))
     ));
     assert!(page(&book).is_empty());

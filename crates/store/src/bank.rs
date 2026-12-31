@@ -1,13 +1,27 @@
 //! Repository for the details of the bank accounts and for their statement rows (דפי בנק).
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry as Slot;
+
 use auden_core::bank::{BankError, StatementEntry, parse_statement};
 use auden_core::deposit::DepositError;
+use auden_core::import::Digest;
 use auden_core::journal::{JournalError, parse_date};
+use auden_core::report::Period;
+use auden_core::search::TextFilter;
 use chrono::NaiveDate;
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::bank_recon::checked_user;
 use crate::receipt::conversion;
 use crate::{BankAccount, BookDb, StoreError};
+
+/// The balance the bank showed before the rows of `date`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BankOpening {
+    pub balance: i64,
+    pub date: NaiveDate,
+}
 
 /// A bank account of the business with its details.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,6 +33,9 @@ pub struct BankAccountCard {
     pub ledger: u32,
     pub nickname: String,
     pub active: bool,
+    pub opening: Option<BankOpening>,
+    /// Another bank account uses the same ledger account, so their book balances are one.
+    pub shared_ledger: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,17 +55,18 @@ pub struct RejectedLine {
     pub reason: BankError,
 }
 
-/// The outcome of an import: `total` is `inserted` plus the number of rejected lines.
+/// The outcome of an import: `total` is `inserted`, `existing` and the rejected lines.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportReport {
     pub total: usize,
     pub inserted: usize,
+    /// Lines the account already held.
+    pub existing: usize,
     pub rejected: Vec<RejectedLine>,
 }
 
 impl BookDb {
-    /// Adds a bank account with a nickname. Unlike `add_bank_account`, the bank code must be
-    /// listed in the banks table.
+    /// Adds a bank account with a nickname.
     pub fn open_bank_account(
         &self,
         account: BankAccount,
@@ -56,14 +74,6 @@ impl BookDb {
         nickname: &str,
     ) -> Result<(), StoreError> {
         let tx = self.write()?;
-        let known: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM bank WHERE code = ?1)",
-            [account.bank],
-            |row| row.get(0),
-        )?;
-        if !known {
-            return Err(BankError::UnknownBank(account.bank).into());
-        }
         self.add_bank_account(account, ledger)?;
         tx.execute(
             "UPDATE bank_account SET nickname = ?4 \
@@ -95,11 +105,36 @@ impl BookDb {
         Ok(())
     }
 
+    /// Sets or removes the opening balance of the statement of an account.
+    pub fn set_bank_opening(
+        &self,
+        account: BankAccount,
+        opening: Option<BankOpening>,
+    ) -> Result<(), StoreError> {
+        let changed = self.connection().execute(
+            "UPDATE bank_account SET opening_balance = ?4, opening_date = ?5 \
+             WHERE bank = ?1 AND branch = ?2 AND number = ?3",
+            params![
+                account.bank,
+                account.branch,
+                account.number,
+                opening.map(|opening| opening.balance),
+                opening.map(|opening| opening.date.to_string()),
+            ],
+        )?;
+        if changed == 0 {
+            return Err(DepositError::UnknownBankAccount.into());
+        }
+        Ok(())
+    }
+
     /// All bank accounts, by bank, branch and number.
     pub fn list_bank_accounts(&self) -> Result<Vec<BankAccountCard>, StoreError> {
         let mut statement = self.connection().prepare(
             "SELECT a.bank, a.branch, a.number, COALESCE(b.name, ''), a.account, a.nickname, \
-             a.active FROM bank_account a LEFT JOIN bank b ON b.code = a.bank \
+             a.active, a.opening_balance, a.opening_date, \
+             (SELECT COUNT(*) FROM bank_account o WHERE o.account = a.account) > 1 \
+             FROM bank_account a LEFT JOIN bank b ON b.code = a.bank \
              ORDER BY a.bank, a.branch, a.number",
         )?;
         let rows = statement.query_map([], |row| {
@@ -113,6 +148,8 @@ impl BookDb {
                 ledger: row.get(4)?,
                 nickname: row.get(5)?,
                 active: row.get(6)?,
+                opening: opening(row, 7)?,
+                shared_ledger: row.get(9)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -125,38 +162,85 @@ impl BookDb {
         entry: &StatementEntry,
     ) -> Result<i64, StoreError> {
         let tx = self.write()?;
-        require_bank_account(&tx, account)?;
-        let id = insert(&tx, account, entry)?;
+        require_active(&tx, account)?;
+        let id = insert(&tx, account, entry, None)?;
         tx.commit()?;
         Ok(id)
     }
 
     /// Imports the rows of a CSV file. Bad lines are reported and the good ones are stored.
     /// A file without a usable header stores nothing.
+    ///
+    /// A line is a repeat by its date, amount, reference and description, counted: of three
+    /// equal lines in the file, an account holding two takes one. So a file imported twice
+    /// adds nothing, and two equal fees of one day are both kept.
     pub fn import_statement(
         &self,
         account: BankAccount,
+        file_name: &str,
         csv: &str,
+        user: &str,
     ) -> Result<ImportReport, StoreError> {
+        let user = checked_user(user)?;
         let tx = self.write()?;
-        require_bank_account(&tx, account)?;
+        require_active(&tx, account)?;
         let lines = parse_statement(csv)?;
         let mut report = ImportReport {
             total: lines.len(),
             inserted: 0,
+            existing: 0,
             rejected: Vec::new(),
         };
+        let mut fingerprint = Digest::default();
+        fingerprint.add(csv);
+        tx.execute(
+            "INSERT INTO bank_intake (bank, branch, number, file_name, fingerprint, at, user) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                account.bank,
+                account.branch,
+                account.number,
+                file_name,
+                fingerprint.hex(),
+                chrono::Local::now().to_rfc3339(),
+                user,
+            ],
+        )?;
+        let intake = tx.last_insert_rowid();
+        // How many stored rows of each kind are still unclaimed by a line of this file.
+        let mut held = HashMap::new();
         for line in lines {
-            match line.entry {
-                Ok(entry) => {
-                    insert(&tx, account, &entry)?;
-                    report.inserted += 1;
+            let entry = match line.entry {
+                Ok(entry) => entry,
+                Err(reason) => {
+                    report.rejected.push(RejectedLine {
+                        line: line.line,
+                        reason,
+                    });
+                    continue;
                 }
-                Err(reason) => report.rejected.push(RejectedLine {
-                    line: line.line,
-                    reason,
-                }),
+            };
+            let key = (
+                entry.value_date,
+                entry.amount,
+                entry.reference.trim().to_owned(),
+                entry.description.trim().to_owned(),
+            );
+            let left = match held.entry(key) {
+                Slot::Occupied(slot) => slot.into_mut(),
+                Slot::Vacant(slot) => slot.insert(stored(&tx, account, &entry)?),
+            };
+            if *left > 0 {
+                *left -= 1;
+                report.existing += 1;
+            } else {
+                insert(&tx, account, &entry, Some(intake))?;
+                report.inserted += 1;
             }
+        }
+        // A file that added nothing leaves no intake behind.
+        if report.inserted == 0 {
+            tx.execute("DELETE FROM bank_intake WHERE id = ?1", [intake])?;
         }
         tx.commit()?;
         Ok(report)
@@ -174,7 +258,8 @@ impl BookDb {
         }
         require_bank_account(self.connection(), account)?;
         let mut statement = self.connection().prepare(
-            "SELECT id, value_date, debit, credit, reference, description, matched \
+            "SELECT id, value_date, debit, credit, reference, description, \
+             EXISTS (SELECT 1 FROM bank_match m WHERE m.statement_row = bank_statement_row.id) \
              FROM bank_statement_row WHERE bank = ?1 AND branch = ?2 AND number = ?3 \
              AND value_date BETWEEN ?4 AND ?5 ORDER BY value_date, id",
         )?;
@@ -201,6 +286,97 @@ impl BookDb {
         )?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
+
+    /// The statement rows of the period that pass the filter, in all bank accounts or in one,
+    /// keeping those whose ledger account has `sort_code` when one is given.
+    pub fn find_bank_rows(
+        &self,
+        period: Period,
+        account: Option<BankAccount>,
+        sort_code: Option<u32>,
+        filter: &TextFilter,
+    ) -> Result<Vec<(BankAccount, StatementRow)>, StoreError> {
+        let mut cards = self.list_bank_accounts()?;
+        if let Some(wanted) = account {
+            cards.retain(|card| card.account == wanted);
+            if cards.is_empty() {
+                return Err(DepositError::UnknownBankAccount.into());
+            }
+        }
+        if let Some(sort_code) = sort_code {
+            let accounts = self.list_accounts()?;
+            cards.retain(|card| {
+                accounts
+                    .iter()
+                    .any(|known| known.code == card.ledger && known.sort_code == Some(sort_code))
+            });
+        }
+        let mut found = Vec::new();
+        for card in cards {
+            for row in self.bank_page(card.account, period.from(), period.to())? {
+                // One of the two is always zero.
+                if filter.matches(&row.reference, &row.description, row.debit + row.credit) {
+                    found.push((card.account, row));
+                }
+            }
+        }
+        Ok(found)
+    }
+}
+
+/// The opening balance held by the two columns from `first`.
+pub(crate) fn opening(
+    row: &rusqlite::Row<'_>,
+    first: usize,
+) -> rusqlite::Result<Option<BankOpening>> {
+    let balance: Option<i64> = row.get(first)?;
+    let date: Option<String> = row.get(first + 1)?;
+    balance
+        .zip(date)
+        .map(|(balance, date)| {
+            let date = parse_date(&date).map_err(|err| conversion(first + 1, err))?;
+            Ok(BankOpening { balance, date })
+        })
+        .transpose()
+}
+
+fn require_active(conn: &Connection, account: BankAccount) -> Result<(), StoreError> {
+    let active: bool = conn
+        .query_row(
+            "SELECT active FROM bank_account WHERE bank = ?1 AND branch = ?2 AND number = ?3",
+            params![account.bank, account.branch, account.number],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or(DepositError::UnknownBankAccount)?;
+    if !active {
+        return Err(BankError::Inactive.into());
+    }
+    Ok(())
+}
+
+/// How many rows of the account equal the entry.
+fn stored(
+    conn: &Connection,
+    account: BankAccount,
+    entry: &StatementEntry,
+) -> Result<u32, StoreError> {
+    let count = conn.query_row(
+        "SELECT COUNT(*) FROM bank_statement_row WHERE bank = ?1 AND branch = ?2 \
+         AND number = ?3 AND value_date = ?4 AND credit - debit = ?5 AND reference = ?6 \
+         AND description = ?7",
+        params![
+            account.bank,
+            account.branch,
+            account.number,
+            entry.value_date.to_string(),
+            entry.amount,
+            entry.reference.trim(),
+            entry.description.trim(),
+        ],
+        |row| row.get(0),
+    )?;
+    Ok(count)
 }
 
 fn require_bank_account(conn: &Connection, account: BankAccount) -> Result<(), StoreError> {
@@ -217,6 +393,7 @@ fn insert(
     conn: &Connection,
     account: BankAccount,
     entry: &StatementEntry,
+    intake: Option<i64>,
 ) -> Result<i64, StoreError> {
     if entry.amount == 0 {
         return Err(BankError::ZeroAmount.into());
@@ -230,8 +407,8 @@ fn insert(
     };
     conn.execute(
         "INSERT INTO bank_statement_row \
-         (bank, branch, number, value_date, debit, credit, reference, description) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+         (bank, branch, number, value_date, debit, credit, reference, description, intake_id) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             account.bank,
             account.branch,
@@ -241,6 +418,7 @@ fn insert(
             credit,
             entry.reference.trim(),
             entry.description.trim(),
+            intake,
         ],
     )?;
     Ok(conn.last_insert_rowid())

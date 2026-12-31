@@ -14,6 +14,8 @@ pub enum DepositError {
     BankDetails,
     #[error("חשבון הבנק כבר קיים")]
     DuplicateBankAccount,
+    #[error("כרטיס {0} כבר משויך לחשבון בנק אחר")]
+    LedgerInUse(u32),
     #[error("חשבון הבנק לא נמצא ברשימת חשבונות הבנק")]
     UnknownBankAccount,
     #[error("הפקדה חייבת להכיל לפחות שורה אחת")]

@@ -9,6 +9,8 @@ use crate::money::parse_agorot;
 pub enum BankError {
     #[error("קוד בנק לא מוכר: {0}")]
     UnknownBank(u32),
+    #[error("חשבון הבנק אינו פעיל, ולכן לא קולטים אליו שורות")]
+    Inactive,
     #[error("סכום בשורת דף בנק חייב להיות שונה מאפס")]
     ZeroAmount,
     #[error("תאריך לא תקין: {0} (YYYY-MM-DD או DD/MM/YYYY)")]

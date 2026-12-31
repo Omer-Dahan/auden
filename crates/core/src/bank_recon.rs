@@ -10,6 +10,9 @@ use chrono::NaiveDate;
 /// How far apart the two dates of a match may be, unless another window is chosen.
 pub const DEFAULT_WINDOW_DAYS: u32 = 3;
 
+/// The widest window a match accepts, enough for a post-dated cheque.
+pub const MAX_WINDOW_DAYS: u32 = 180;
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ReconError {
     #[error("מזהה תנועה בספרים לא תקין: {0} (j<פקודה>.<שורה> או c<תנועת קופה>)")]
@@ -26,6 +29,10 @@ pub enum ReconError {
     AmountMismatch,
     #[error("בין התאריכים {days} ימים, יותר מהחלון שנבחר ({window})")]
     OutsideWindow { days: u64, window: u32 },
+    #[error("חלון של {0} ימים רחב מדי, המרבי הוא {MAX_WINDOW_DAYS}")]
+    WindowTooWide(u32),
+    #[error("ההתאמה כוללת שורה מתקופה סגורה, לכן חובה לציין סיבה לביטולה")]
+    ReasonRequired,
     #[error("לא נמצאה התאמה מספר {0}")]
     UnknownMatch(i64),
     #[error("שם המשתמש הוא שדה חובה")]
@@ -95,6 +102,9 @@ pub fn check_match(
     statement: (NaiveDate, i64),
     window: u32,
 ) -> Result<(), ReconError> {
+    if window > MAX_WINDOW_DAYS {
+        return Err(ReconError::WindowTooWide(window));
+    }
     if book.1 != statement.1 {
         return Err(ReconError::AmountMismatch);
     }
@@ -121,6 +131,15 @@ impl Reconciliation {
         self.book_balance
             .checked_sub(self.statement_balance)
             .ok_or(ReconError::Overflow)
+    }
+
+    /// Whether the account is fully reconciled. A zero difference is not enough: two open
+    /// lines may cancel each other out.
+    pub fn reconciled(&self) -> bool {
+        self.unmatched_book.is_empty()
+            && self.unmatched_statement.is_empty()
+            && self.difference() == Ok(0)
+            && self.unexplained() == Ok(0)
     }
 
     /// The part of the difference that the unmatched lines do not account for, such as an

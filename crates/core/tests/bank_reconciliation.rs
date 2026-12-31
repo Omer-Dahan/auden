@@ -158,7 +158,7 @@ fn unmatching_restores_both_lines_and_is_logged() {
     let before = report(&book, 31);
     let id = book.match_bank_line(ACCOUNT, line, row, 0, "dana").unwrap();
 
-    book.unmatch_bank_line(id, "noa").unwrap();
+    book.unmatch_bank_line(id, "noa", "הותאם בטעות").unwrap();
 
     assert_eq!(report(&book, 31), before);
     assert_eq!(unmatched(&before), (vec![line], vec![row]));
@@ -168,17 +168,22 @@ fn unmatching_restores_both_lines_and_is_logged() {
         .bank_match_audit_log()
         .unwrap()
         .into_iter()
-        .map(|entry| (entry.action, entry.user, entry.match_id))
+        .map(|entry| (entry.action, entry.user, entry.match_id, entry.reason))
         .collect();
     assert_eq!(
         log,
         [
-            ("match".to_owned(), "dana".to_owned(), id),
-            ("unmatch".to_owned(), "noa".to_owned(), id),
+            ("match".to_owned(), "dana".to_owned(), id, String::new()),
+            (
+                "unmatch".to_owned(),
+                "noa".to_owned(),
+                id,
+                "הותאם בטעות".to_owned()
+            ),
         ]
     );
     assert!(matches!(
-        book.unmatch_bank_line(id, "noa"),
+        book.unmatch_bank_line(id, "noa", "הותאם בטעות"),
         Err(StoreError::Recon(ReconError::UnknownMatch(_)))
     ));
     book.match_bank_line(ACCOUNT, line, row, 0, "noa").unwrap();

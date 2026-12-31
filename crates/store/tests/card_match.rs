@@ -359,6 +359,12 @@ fn a_book_of_the_previous_version_upgrades() {
              DROP TABLE expense_allocation; \
              ALTER TABLE document DROP COLUMN issued_at; \
              ALTER TABLE customer DROP COLUMN vat_dealer; \
+             ALTER TABLE bank_statement_row DROP COLUMN intake_id; \
+             DROP TABLE bank_intake; \
+             ALTER TABLE bank_account DROP COLUMN opening_balance; \
+             ALTER TABLE bank_account DROP COLUMN opening_date; \
+             ALTER TABLE bank_match_audit DROP COLUMN reason; \
+             ALTER TABLE bank_match_audit DROP COLUMN window_days; \
              DELETE FROM schema_version WHERE version >= 48;",
         )
         .unwrap();
@@ -368,6 +374,6 @@ fn a_book_of_the_previous_version_upgrades() {
     let db = BusinessDb::open(dir.path().join("auden.db")).unwrap();
     let book = db.open_book(&number()).unwrap();
 
-    assert_eq!(book.schema_version().unwrap(), 52);
+    assert_eq!(book.schema_version().unwrap(), 53);
     book.match_card_lines(&[invoice, payment], "omer").unwrap();
 }

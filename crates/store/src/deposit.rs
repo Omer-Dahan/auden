@@ -1,5 +1,6 @@
 //! Repository for the bank accounts of the business and for deposits (הפקדות).
 
+use auden_core::bank::BankError;
 use auden_core::deposit::{DepositError, DepositKind, posting, total};
 use auden_core::document::DocumentError;
 use auden_core::journal::{EntryStatus, JournalEntry, JournalError, parse_date};
@@ -47,7 +48,24 @@ impl BookDb {
         if bank.bank == 0 || bank.branch == 0 || bank.number == 0 {
             return Err(DepositError::BankDetails.into());
         }
+        if !self.connection().query_row(
+            "SELECT EXISTS (SELECT 1 FROM bank WHERE code = ?1)",
+            [bank.bank],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Err(BankError::UnknownBank(bank.bank).into());
+        }
         journal::require_account(self.connection(), ledger)?;
+        // Not a unique index: books that already share a ledger account must keep opening.
+        let taken: bool = self.connection().query_row(
+            "SELECT EXISTS (SELECT 1 FROM bank_account WHERE account = ?1 \
+             AND (bank, branch, number) <> (?2, ?3, ?4))",
+            params![ledger, bank.bank, bank.branch, bank.number],
+            |row| row.get(0),
+        )?;
+        if taken {
+            return Err(DepositError::LedgerInUse(ledger).into());
+        }
         let added = self.connection().execute(
             "INSERT INTO bank_account (bank, branch, number, account) VALUES (?1, ?2, ?3, ?4) \
              ON CONFLICT DO NOTHING",

@@ -33,6 +33,10 @@ pub struct MatchAuditRow {
     pub match_id: i64,
     pub book_line: String,
     pub statement_row: i64,
+    /// Empty when none was given.
+    pub reason: String,
+    /// The day window of a match. None for an unmatch, and for matches made before it was kept.
+    pub window: Option<u32>,
 }
 
 impl BookDb {
@@ -78,23 +82,48 @@ impl BookDb {
             params![row.id, entry, line_no, cash, at, user],
         )?;
         let id = tx.last_insert_rowid();
-        set_matched(&tx, row.id, true)?;
-        audit(&tx, &at, user, "match", id, book_line, row.id)?;
+        audit(
+            &tx,
+            &at,
+            user,
+            "match",
+            id,
+            book_line,
+            row.id,
+            "",
+            Some(window),
+        )?;
         tx.commit()?;
         Ok(id)
     }
 
-    /// Removes a match, leaving both of its lines unmatched and an audit row behind.
-    pub fn unmatch_bank_line(&self, id: i64, user: &str) -> Result<(), StoreError> {
+    /// Removes a match, leaving both of its lines unmatched and an audit row behind. A reason
+    /// is required when one of the lines is dated in a closed year or month.
+    pub fn unmatch_bank_line(&self, id: i64, user: &str, reason: &str) -> Result<(), StoreError> {
         let user = checked_user(user)?;
+        let reason = reason.trim();
         let tx = self.write()?;
         let found = self
             .bank_matches()?
             .into_iter()
             .find(|found| found.id == id)
             .ok_or(ReconError::UnknownMatch(id))?;
+        let closed: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM bank_match m \
+             JOIN bank_statement_row r ON r.id = m.statement_row \
+             LEFT JOIN journal_entry e ON e.id = m.entry_id \
+             LEFT JOIN cash_row c ON c.id = m.cash_row \
+             JOIN closed_period p ON (r.value_date >= p.first_day AND r.value_date < p.next_day) \
+                 OR (COALESCE(e.date, c.date) >= p.first_day \
+                     AND COALESCE(e.date, c.date) < p.next_day) \
+             WHERE m.id = ?1)",
+            [id],
+            |row| row.get(0),
+        )?;
+        if closed && reason.is_empty() {
+            return Err(ReconError::ReasonRequired.into());
+        }
         tx.execute("DELETE FROM bank_match WHERE id = ?1", [id])?;
-        set_matched(&tx, found.statement_row, false)?;
         let at = chrono::Local::now().to_rfc3339();
         audit(
             &tx,
@@ -104,6 +133,8 @@ impl BookDb {
             id,
             found.book_line,
             found.statement_row,
+            reason,
+            None,
         )?;
         tx.commit()?;
         Ok(())
@@ -138,7 +169,7 @@ impl BookDb {
     pub fn bank_match_audit_log(&self) -> Result<Vec<MatchAuditRow>, StoreError> {
         query(
             self.connection(),
-            "SELECT at, user, action, match_id, book_line, statement_row \
+            "SELECT at, user, action, match_id, book_line, statement_row, reason, window_days \
              FROM bank_match_audit ORDER BY id",
             [],
             |row| {
@@ -149,6 +180,8 @@ impl BookDb {
                     match_id: row.get(3)?,
                     book_line: row.get(4)?,
                     statement_row: row.get(5)?,
+                    reason: row.get(6)?,
+                    window: row.get(7)?,
                 })
             },
         )
@@ -156,6 +189,10 @@ impl BookDb {
 
     /// Both balances as of `to` and the lines of each side that had no counterpart by then. A
     /// match whose other side is dated after `to` leaves this side unmatched.
+    ///
+    /// A cancelled entry and its storno are not open once both are dated by then and neither
+    /// is matched. From the date of an opening balance on, the statement balance starts from
+    /// it, and earlier statement rows are part of it.
     pub fn bank_reconciliation(
         &self,
         account: BankAccount,
@@ -171,7 +208,21 @@ impl BookDb {
         } else {
             self.ledger(ledger, Period::new(to, to)?)?.closing
         };
-        let statement_balance = sum(statement.iter().map(|row| row.amount))?;
+        let opening = tx.query_row(
+            "SELECT opening_balance, opening_date FROM bank_account \
+             WHERE bank = ?1 AND branch = ?2 AND number = ?3",
+            params![account.bank, account.branch, account.number],
+            |row| crate::bank::opening(row, 0),
+        )?;
+        let opening = opening.filter(|opening| opening.date <= to);
+        let since = opening.map(|opening| opening.date);
+        let counted = |row: &StatementItem| since.is_none_or(|since| row.date >= since);
+        let statement_balance = sum(opening.map(|opening| opening.balance).into_iter().chain(
+            statement
+                .iter()
+                .filter(|row| counted(row))
+                .map(|row| row.amount),
+        ))?;
 
         // A cash row matched in another account is still settled.
         let everywhere = self.bank_matches()?;
@@ -186,7 +237,7 @@ impl BookDb {
             [to.to_string()],
             |row| row.get(0),
         )?;
-        let unmatched_book = book
+        let mut unmatched_book: Vec<BookLine> = book
             .iter()
             .filter(|line| {
                 !everywhere.iter().any(|found| {
@@ -195,9 +246,12 @@ impl BookDb {
             })
             .cloned()
             .collect();
+        if !self.single_entry() {
+            drop_cancelled(&tx, &book, &mut unmatched_book)?;
+        }
         let unmatched_statement = statement
             .into_iter()
-            .filter(|row| !settled_rows.contains(&row.id))
+            .filter(|row| counted(row) && !settled_rows.contains(&row.id))
             .collect();
         Ok(Reconciliation {
             to,
@@ -247,6 +301,43 @@ impl BookDb {
     }
 }
 
+/// Removes from the open lines every cancelled entry and its storno that are both wholly open.
+/// A storno is linked by `journal_reversal`; the cancellation of a document, receipt or deposit
+/// mirrors its entry under the reference with a `ביטול` prefix and the same number.
+fn drop_cancelled(
+    conn: &Connection,
+    book: &[BookLine],
+    open: &mut Vec<BookLine>,
+) -> Result<(), StoreError> {
+    let pairs: Vec<(i64, i64)> = query(
+        conn,
+        "SELECT entry_id, storno_id FROM journal_reversal UNION ALL \
+         SELECT o.id, c.id FROM journal_entry c JOIN journal_entry o \
+         ON c.reference = 'ביטול ' || o.reference AND c.number = o.number",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let of = |lines: &[BookLine], entry: i64| {
+        lines
+            .iter()
+            .filter(|line| matches!(line.id, BookLineId::Journal { entry: id, .. } if id == entry))
+            .count()
+    };
+    for (original, storno) in pairs {
+        let wholly_open = [original, storno].into_iter().all(|entry| {
+            let lines = of(book, entry);
+            lines > 0 && of(open, entry) == lines
+        });
+        if wholly_open {
+            open.retain(|line| {
+                !matches!(line.id, BookLineId::Journal { entry, .. }
+                    if entry == original || entry == storno)
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Later than any stored date. Dates are compared as text, where `NaiveDate::MAX` sorts first.
 fn last_date() -> NaiveDate {
     NaiveDate::from_ymd_opt(9999, 12, 31).unwrap_or_default()
@@ -263,7 +354,7 @@ fn query<T>(
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-fn checked_user(user: &str) -> Result<&str, StoreError> {
+pub(crate) fn checked_user(user: &str) -> Result<&str, StoreError> {
     let user = user.trim();
     if user.is_empty() {
         return Err(ReconError::EmptyUser.into());
@@ -304,14 +395,7 @@ fn statement_items(
     )
 }
 
-fn set_matched(conn: &Connection, statement_row: i64, matched: bool) -> Result<(), StoreError> {
-    conn.execute(
-        "UPDATE bank_statement_row SET matched = ?2 WHERE id = ?1",
-        params![statement_row, matched],
-    )?;
-    Ok(())
-}
-
+#[allow(clippy::too_many_arguments)]
 fn audit(
     conn: &Connection,
     at: &str,
@@ -320,10 +404,13 @@ fn audit(
     match_id: i64,
     book_line: BookLineId,
     statement_row: i64,
+    reason: &str,
+    window: Option<u32>,
 ) -> Result<(), StoreError> {
     conn.execute(
-        "INSERT INTO bank_match_audit (at, user, action, match_id, book_line, statement_row, os_user, channel) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, \
+        "INSERT INTO bank_match_audit (at, user, action, match_id, book_line, statement_row, reason, window_days, \
+         os_user, channel) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, \
              (SELECT os_user FROM temp.acting), (SELECT channel FROM temp.acting))",
         params![
             at,
@@ -331,7 +418,9 @@ fn audit(
             action,
             match_id,
             book_line.to_string(),
-            statement_row
+            statement_row,
+            reason,
+            window
         ],
     )?;
     Ok(())

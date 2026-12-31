@@ -105,12 +105,20 @@ pub enum BankCommand {
     /// ביטול התאמה
     #[command(
         help_template = OPTIONS_TEMPLATE,
-        override_usage = "auden --book <מספר עסק> bank unmatch <מספר התאמה>"
+        override_usage = "auden --book <מספר עסק> bank unmatch <מספר התאמה> [--reason <סיבה>]"
     )]
     Unmatch {
         /// מספר ההתאמה
         #[arg(value_name = "מספר התאמה")]
         id: i64,
+        /// סיבה, חובה בתקופה סגורה
+        #[arg(
+            long,
+            value_name = "סיבה",
+            default_value = "",
+            hide_default_value = true
+        )]
+        reason: String,
     },
 }
 
@@ -162,7 +170,7 @@ pub fn run(command: BankCommand, db_path: &Path, business: &str) -> Result<(), C
                 return Ok(());
             }
             println!("בנק | שם הבנק | סניף | מספר חשבון | כינוי | חשבון בספרים | פעיל");
-            for card in accounts {
+            for card in &accounts {
                 println!(
                     "{} | {} | {} | {} | {} | {} | {}",
                     card.account.bank,
@@ -172,6 +180,12 @@ pub fn run(command: BankCommand, db_path: &Path, business: &str) -> Result<(), C
                     card.nickname,
                     card.ledger,
                     if card.active { "כן" } else { "לא" },
+                );
+            }
+            for card in accounts.iter().filter(|card| card.shared_ledger) {
+                println!(
+                    "אזהרה: כרטיס {} משויך ליותר מחשבון בנק אחד, ולכן יתרת הספרים משותפת",
+                    card.ledger
                 );
             }
         }
@@ -186,12 +200,15 @@ pub fn run(command: BankCommand, db_path: &Path, business: &str) -> Result<(), C
             println!("השורה נקלטה");
         }
         BankCommand::Import { account, csv } => {
-            let text = std::fs::read_to_string(csv)?;
-            let report = book.import_statement(parse_bank_account(&account)?, &text)?;
+            let text = std::fs::read_to_string(&csv)?;
+            let name = csv.file_name().unwrap_or_default().to_string_lossy();
+            let account = parse_bank_account(&account)?;
+            let report = book.import_statement(account, &name, &text, &user())?;
             println!(
-                "שורות בקובץ: {}, נקלטו: {}, נדחו: {}",
+                "שורות בקובץ: {}, נקלטו: {}, כבר קיימות: {}, נדחו: {}",
                 report.total,
                 report.inserted,
+                report.existing,
                 report.rejected.len(),
             );
             for rejected in report.rejected {
@@ -235,8 +252,8 @@ pub fn run(command: BankCommand, db_path: &Path, business: &str) -> Result<(), C
             )?;
             println!("התאמה מספר {id} נרשמה");
         }
-        BankCommand::Unmatch { id } => {
-            book.unmatch_bank_line(id, &user())?;
+        BankCommand::Unmatch { id, reason } => {
+            book.unmatch_bank_line(id, &user(), &reason)?;
             println!("התאמה מספר {id} בוטלה");
         }
     }

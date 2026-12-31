@@ -11,7 +11,6 @@ use auden_core::budget::{
     BudgetPeriod, Figures, budget_report, comparative_budget, monthly_budget, totals_by_type,
 };
 use auden_core::customer::{CardKind, CustomerError, WithholdingRate};
-use auden_core::deposit::DepositError;
 use auden_core::document::format_quantity;
 use auden_core::journal::{EntryStatus, JournalEntry, parse_date};
 use auden_core::management::{advance, interest, missing_numbers, parse_tax_response};
@@ -1664,21 +1663,7 @@ fn print_found_bank_rows(
     let period = search.period.period()?;
     let filter = search.filter()?;
     let wanted = account.map(parse_bank_account).transpose()?;
-    let mut cards = book.list_bank_accounts()?;
-    if let Some(wanted) = wanted {
-        cards.retain(|card| card.account == wanted);
-        if cards.is_empty() {
-            return Err(StoreError::from(DepositError::UnknownBankAccount).into());
-        }
-    }
-    if let Some(sort_code) = search.sort_code {
-        let accounts = book.list_accounts()?;
-        cards.retain(|card| {
-            accounts
-                .iter()
-                .any(|known| known.code == card.ledger && known.sort_code == Some(sort_code))
-        });
-    }
+    let rows = book.find_bank_rows(period, wanted, search.sort_code, &filter)?;
 
     println!(
         "איתור תנועות בדפי הבנק לתקופה {} עד {}",
@@ -1686,34 +1671,26 @@ fn print_found_bank_rows(
         period.to()
     );
     println!("מזהה | תאריך | בנק | סניף | חשבון | אסמכתא | תיאור | חובה | זכות | מותאמת");
-    let mut found = 0;
-    for card in cards {
-        let bank = card.account;
-        for row in book.bank_page(bank, period.from(), period.to())? {
-            // One of the two is always zero.
-            if !filter.matches(&row.reference, &row.description, row.debit + row.credit) {
-                continue;
+    let found = rows.len();
+    for (bank, row) in rows {
+        let [debit, credit] = [row.debit, row.credit].map(|amount| {
+            if amount == 0 {
+                String::new()
+            } else {
+                ils(amount)
             }
-            let [debit, credit] = [row.debit, row.credit].map(|amount| {
-                if amount == 0 {
-                    String::new()
-                } else {
-                    ils(amount)
-                }
-            });
-            println!(
-                "{} | {} | {} | {} | {} | {} | {} | {debit} | {credit} | {}",
-                row.id,
-                row.value_date,
-                bank.bank,
-                bank.branch,
-                bank.number,
-                row.reference,
-                row.description,
-                if row.matched { "כן" } else { "לא" },
-            );
-            found += 1;
-        }
+        });
+        println!(
+            "{} | {} | {} | {} | {} | {} | {} | {debit} | {credit} | {}",
+            row.id,
+            row.value_date,
+            bank.bank,
+            bank.branch,
+            bank.number,
+            row.reference,
+            row.description,
+            if row.matched { "כן" } else { "לא" },
+        );
     }
     println!("נמצאו {found} תנועות");
     Ok(())
