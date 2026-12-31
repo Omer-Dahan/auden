@@ -5,6 +5,7 @@ use auden_core::print::{PrintPage, day};
 use krilla::Document;
 use krilla::geom::{PathBuilder, Point, Rect};
 use krilla::page::PageSettings;
+use krilla::surface::Surface;
 use krilla::text::{Font, TextDirection};
 use unicode_bidi::{BidiInfo, Level};
 
@@ -21,6 +22,10 @@ const RIGHT: f32 = WIDTH - MARGIN;
 const BOTTOM: f32 = HEIGHT - MARGIN;
 const TEXT: f32 = 10.5;
 const GAP: f32 = 4.0;
+/// Between the frame of a box and the text in it.
+const PAD: f32 = 8.0;
+/// The thickness of rules and frames.
+const LINE: f32 = 0.6;
 
 struct Face {
     font: Font,
@@ -80,6 +85,12 @@ enum Shape {
         x: f32,
         y: f32,
         width: f32,
+    },
+    Frame {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
     },
 }
 
@@ -210,6 +221,37 @@ impl Layout {
         }
     }
 
+    /// Wrapped lines against the right margin, in a frame as wide as the longest of them.
+    fn boxed(&mut self, lines: &[(&str, Style)]) {
+        let lines: Vec<(String, Style)> = lines
+            .iter()
+            .flat_map(|&(text, style)| {
+                self.wrap(text, style, RIGHT - LEFT - PAD * 2.0)
+                    .into_iter()
+                    .map(move |line| (line, style))
+            })
+            .collect();
+        let widest = lines
+            .iter()
+            .map(|(line, style)| self.width(line, *style))
+            .fold(0.0, f32::max);
+        let height: f32 = lines.iter().map(|(_, style)| style.size * 1.35).sum();
+        self.room(height + PAD * 2.0 + GAP);
+        let width = widest + PAD * 2.0;
+        self.push(Shape::Frame {
+            x: RIGHT - width,
+            y: self.y + GAP,
+            width,
+            height: height + PAD * 2.0,
+        });
+        self.y += GAP + PAD;
+        for (line, style) in lines {
+            self.text(&line, style, RIGHT - PAD, Edge::Right);
+            self.down(style);
+        }
+        self.y += PAD + GAP;
+    }
+
     /// Starts a new page when this one has less than `height` left.
     fn room(&mut self, height: f32) -> bool {
         if self.y + height <= BOTTOM {
@@ -280,17 +322,35 @@ impl Layout {
             self.paragraph("מסמך מבוטל", heading, RIGHT - LEFT);
         }
         if let Some(line) = &page.allocation {
-            self.paragraph(line, heading, RIGHT - LEFT);
+            let muted = Style {
+                size: 9.0,
+                bold: false,
+            };
+            let mut lines = vec![(line.as_str(), heading)];
+            lines.extend(page.allocation_source().map(|source| (source, muted)));
+            self.boxed(&lines);
         }
-        for line in page.donation_headlines() {
-            self.paragraph(&line, heading, RIGHT - LEFT);
+        let headlines = page.donation_headlines();
+        if page.donation.is_some() && !headlines.is_empty() {
+            let lines: Vec<_> = headlines.iter().map(|l| (l.as_str(), heading)).collect();
+            self.boxed(&lines);
+        } else {
+            for line in headlines {
+                self.paragraph(&line, heading, RIGHT - LEFT);
+            }
         }
         for line in page.donation_lines() {
             self.paragraph(&line, PLAIN, RIGHT - LEFT);
         }
         self.y += 10.0;
-        for line in page.recipient_lines() {
-            self.paragraph(&line, PLAIN, RIGHT - LEFT);
+        let recipient = page.recipient_lines();
+        if page.donation.is_some() {
+            let lines: Vec<_> = recipient.iter().map(|l| (l.as_str(), PLAIN)).collect();
+            self.boxed(&lines);
+        } else {
+            for line in recipient {
+                self.paragraph(&line, PLAIN, RIGHT - LEFT);
+            }
         }
         self.y += 16.0;
 
@@ -368,6 +428,19 @@ pub fn pdf_lines(page: &PrintPage) -> Result<Vec<String>, StoreError> {
     Ok(laid_out(page)?.lines)
 }
 
+/// Fills rectangles, each given by its left, top, width and height.
+fn fill(surface: &mut Surface, rects: &[(f32, f32, f32, f32)]) {
+    for &(x, y, width, height) in rects {
+        let mut path = PathBuilder::new();
+        if let Some(rect) = Rect::from_xywh(x, y, width, height) {
+            path.push_rect(rect);
+        }
+        if let Some(path) = path.finish() {
+            surface.draw_path(&path);
+        }
+    }
+}
+
 pub(crate) fn render(page: &PrintPage) -> Result<Vec<u8>, StoreError> {
     let layout = laid_out(page)?;
 
@@ -394,15 +467,21 @@ pub(crate) fn render(page: &PrintPage) -> Result<Vec<u8>, StoreError> {
                         direction,
                     );
                 }
-                Shape::Rule { x, y, width } => {
-                    let mut path = PathBuilder::new();
-                    if let Some(rect) = Rect::from_xywh(*x, *y, *width, 0.6) {
-                        path.push_rect(rect);
-                    }
-                    if let Some(path) = path.finish() {
-                        surface.draw_path(&path);
-                    }
-                }
+                Shape::Rule { x, y, width } => fill(&mut surface, &[(*x, *y, *width, LINE)]),
+                Shape::Frame {
+                    x,
+                    y,
+                    width,
+                    height,
+                } => fill(
+                    &mut surface,
+                    &[
+                        (*x, *y, *width, LINE),
+                        (*x, *y + *height, *width + LINE, LINE),
+                        (*x, *y, LINE, *height),
+                        (*x + *width, *y, LINE, *height),
+                    ],
+                ),
             }
         }
         surface.finish();

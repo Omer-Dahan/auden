@@ -72,6 +72,12 @@ pub const NOT_A_RECEIPT: &str = "ריכוז לידיעה, אינו קבלה";
 /// Printed on a copy of an invoice that still waits for its allocation number.
 const NO_ALLOCATION_YET: &str = "טרם התקבל מספר הקצאה";
 
+/// What stands before the nine digits of an allocation number.
+const ALLOCATION_LABEL: &str = "מספר הקצאה: ";
+
+/// Says under an allocation number who gave it.
+const ALLOCATION_SOURCE: &str = "מרשות המסים";
+
 /// The numbers reported to the Tax Authority for a donor who has no Israeli ID number.
 const NO_ID_NUMBER: &str = "999999999";
 const FOREIGN_NUMBER: &str = "888888888";
@@ -225,6 +231,12 @@ impl PrintPage {
             PrintGate::Blocked(_) => Some(NO_ALLOCATION_YET.to_owned()),
         };
         Ok(self)
+    }
+
+    /// Who gave the allocation number. `None` when the page carries no number.
+    pub fn allocation_source(&self) -> Option<&'static str> {
+        let line = self.allocation.as_deref()?;
+        line.contains(ALLOCATION_LABEL).then_some(ALLOCATION_SOURCE)
     }
 
     /// A sales document. The totals are the ones it was issued with.
@@ -445,10 +457,12 @@ impl PrintPage {
 
     pub fn to_html(&self) -> String {
         let title = escape(&self.title);
-        let donation_style = if self.donation_headlines().is_empty() {
-            ""
-        } else {
+        let donation_style = if self.donation.is_some() {
+            DONATION_BOX_STYLE
+        } else if self.mark == Mark::Letter {
             DONATION_STYLE
+        } else {
+            ""
         };
         let allocation_style = if self.allocation.is_some() {
             ALLOCATION_STYLE
@@ -487,13 +501,41 @@ impl PrintPage {
             html.push_str("<p class=\"cancelled\">מסמך מבוטל</p>\n");
         }
         if let Some(line) = &self.allocation {
-            let _ = writeln!(html, "<p class=\"allocation\">{}</p>", escape(line));
+            let number = match line.split_once(ALLOCATION_LABEL) {
+                Some((before, digits)) => format!(
+                    "{}{ALLOCATION_LABEL}<bdi dir=\"ltr\">{}</bdi>",
+                    escape(before),
+                    escape(digits)
+                ),
+                None => escape(line),
+            };
+            let _ = writeln!(
+                html,
+                "<div class=\"allocation-box\">\n<p class=\"allocation\">{number}</p>"
+            );
+            if let Some(source) = self.allocation_source() {
+                let _ = writeln!(html, "<p class=\"source\">{source}</p>");
+            }
+            html.push_str("</div>\n");
         }
-        for line in self.donation_headlines() {
+        let headlines = self.donation_headlines();
+        let approval = self.donation.is_some() && !headlines.is_empty();
+        if approval {
+            html.push_str("<div class=\"approval\">\n");
+        }
+        for line in headlines {
             let _ = writeln!(html, "<p class=\"donation\">{}</p>", escape(&line));
         }
+        if approval {
+            html.push_str("</div>\n");
+        }
         paragraphs(&mut html, &self.donation_lines());
-        html.push_str("<section class=\"party\">\n");
+        let party = if self.donation.is_some() {
+            "party donor"
+        } else {
+            "party"
+        };
+        let _ = writeln!(html, "<section class=\"{party}\">");
         paragraphs(&mut html, &self.recipient_lines());
         html.push_str("</section>\n<table class=\"lines\">\n<thead><tr>");
         for column in self.columns {
@@ -587,7 +629,13 @@ footer { margin-top: 32px; padding-top: 8px; border-top: 1px solid #d6d6d6; font
 const DONATION_STYLE: &str =
     ".donation { font-size: 13pt; font-weight: 700; margin-bottom: 4px; }\n";
 const ALLOCATION_STYLE: &str = ".allocation { font-size: 13pt; font-weight: 700; }\n\
-     .allocation { display: table; padding: 4px 12px; margin-bottom: 8px; border: 1.5px solid #141414; }\n";
+     .allocation-box { display: table; margin: 8px 0 16px; padding: 8px 16px; border: 1.5px solid #141414; \
+     break-inside: avoid; }\n\
+     .source { font-size: 9pt; color: #4a4a4a; }\n";
+const DONATION_BOX_STYLE: &str = ".donation { font-size: 13pt; font-weight: 700; }\n\
+     .approval { display: table; margin: 8px 0 16px; padding: 8px 16px; border: 1.5px solid #141414; \
+     break-inside: avoid; }\n\
+     .donor { background: #fff; border: 1.5px solid #141414; }\n";
 
 /// The footer of every printed sheet, with its page number. The footer element stands in for
 /// it on screen, where there are no sheets.

@@ -132,7 +132,9 @@ fn an_entered_number_opens_the_original_and_prints_its_short_form() {
     let (html, lines) = printed(&book, &dir, id, Mark::Original);
 
     let line = "מספר הקצאה: 123456789";
-    assert!(html.contains(&format!("<p class=\"allocation\">{line}</p>")));
+    assert!(
+        html.contains("<p class=\"allocation\">מספר הקצאה: <bdi dir=\"ltr\">123456789</bdi></p>")
+    );
     assert!(html.contains(".allocation { font-size: 13pt; font-weight: 700; }"));
     assert!(lines.iter().any(|drawn| drawn == line), "{lines:?}");
     assert!(!html.contains("20260601") && !html.contains(NOT_YET));
