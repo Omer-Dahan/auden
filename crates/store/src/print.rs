@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use auden_core::document::DocumentTotals;
 use auden_core::journal::parse_date;
 use auden_core::money::format_ils;
-use auden_core::print::{Donation, DonorId, Heading, Mark, PrintPage, Recipient, Seller, day};
+use auden_core::print::{
+    Donation, DonorId, Heading, Mark, PrintPage, Recipient, Seller, Settled, day,
+};
 use auden_core::tax_allocation::print_gate;
 use rusqlite::{OptionalExtension, params};
 
@@ -121,7 +123,16 @@ impl BookDb {
                             donation,
                         )
                     }
-                    None => PrintPage::receipt(heading, number, &receipt.content, receipt.total),
+                    None => {
+                        let page =
+                            PrintPage::receipt(heading, number, &receipt.content, receipt.total);
+                        // A cancelled receipt no longer closes anything.
+                        if cancelled {
+                            page
+                        } else {
+                            page.settling(&self.settled_by(number)?, receipt.unallocated)
+                        }
+                    }
                 };
                 Ok((number, page))
             }
@@ -159,6 +170,48 @@ impl BookDb {
                 Ok((number, page))
             }
         }
+    }
+
+    /// The documents a receipt closes. The balance counts what was paid and credited up to
+    /// this receipt, so a later copy says the same as the original.
+    fn settled_by(&self, receipt: u32) -> Result<Vec<Settled>, StoreError> {
+        let mut statement = self.connection().prepare(
+            "SELECT c.document_id, SUM(c.amount), d.total \
+             - (SELECT COALESCE(SUM(amount), 0) FROM receipt_closing \
+             WHERE document_id = d.id AND id <= MAX(c.id)) \
+             - (SELECT COALESCE(SUM(cc.amount), 0) FROM credit_closing cc \
+             JOIN credit_note n ON n.number = cc.credit_number \
+             WHERE cc.document_id = d.id AND n.date <= r.date) \
+             - (SELECT COALESCE(SUM(amount), 0) FROM credit_note \
+             WHERE document_id = d.id AND date <= r.date) \
+             FROM receipt_closing c JOIN document d ON d.id = c.document_id \
+             JOIN receipt r ON r.number = c.receipt_number \
+             WHERE c.receipt_number = ?1 GROUP BY c.document_id ORDER BY MIN(c.id)",
+        )?;
+        let closings = statement
+            .query_map([receipt], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        closings
+            .into_iter()
+            .map(|(id, paid, balance)| {
+                let document = self.document(id)?;
+                Ok(Settled {
+                    document: format!(
+                        "{} מספר {}",
+                        document.content.kind.label(),
+                        document.number.ok_or(StoreError::PrintDraft)?
+                    ),
+                    paid,
+                    balance: balance.max(0),
+                })
+            })
+            .collect()
     }
 
     fn donor_letter(&self, customer: i64, year: i32) -> Result<PrintPage, StoreError> {

@@ -7,7 +7,9 @@ use auden_core::document::{DocumentContent, DocumentKind, DocumentLine};
 use auden_core::money::format_ils;
 use auden_core::print::Mark;
 use auden_core::receipt::{Cheque, Payment, PaymentMethod, ReceiptContent};
-use auden_store::{BookDb, BookSettings, BusinessDb, CreditScope, PrintSource, StoreError};
+use auden_store::{
+    Allocation, BookDb, BookSettings, BusinessDb, CreditScope, PrintSource, StoreError,
+};
 use chrono::NaiveDate;
 use tempfile::TempDir;
 
@@ -227,4 +229,54 @@ fn a_tax_invoice_and_its_credit_note_print() {
     }
     book.export_print(source, Mark::Original, &output())
         .unwrap();
+}
+
+#[test]
+fn a_receipt_names_what_it_settles_and_the_balance_left() {
+    let (_dir, book, customer) = book();
+    let document = book
+        .add_issued(&invoice(customer, vec![line("ייעוץ", 1_000, 100_000)]))
+        .unwrap();
+    let receipt = |amounts: &[i64], closing: i64| {
+        let content = ReceiptContent {
+            date: date(9),
+            customer,
+            notes: String::new(),
+            payments: amounts
+                .iter()
+                .map(|&amount| Payment {
+                    method: PaymentMethod::Cash,
+                    amount,
+                })
+                .collect(),
+        };
+        let allocations: Vec<Allocation> = (closing > 0)
+            .then_some(Allocation {
+                kind: document.content.kind,
+                number: document.number.unwrap(),
+                amount: closing,
+            })
+            .into_iter()
+            .collect();
+        let number = book.add_receipt(&content, &allocations).unwrap().number;
+        PrintSource::Receipt(number)
+    };
+    let html = |source| book.print_page(source, Mark::Copy).unwrap().to_html();
+
+    let first = receipt(&[30_000, 20_000], 40_000);
+    let left = format_ils(document.totals.total - 40_000);
+    let settled = format!("חשבון עסקה מספר 1: שולם ₪400.00, יתרה לתשלום {left}");
+    for expected in [
+        settled.as_str(),
+        "נותר על החשבון: ₪100.00",
+        "סה&quot;כ התקבל (2 תשלומים)",
+    ] {
+        assert!(html(first).contains(expected), "missing {expected}");
+    }
+
+    // A later payment does not rewrite the balance of an earlier receipt.
+    receipt(&[10_000], 10_000);
+    assert!(html(first).contains(&settled));
+
+    assert!(html(receipt(&[5_000], 0)).contains("מהות התקבול: תשלום על החשבון"));
 }

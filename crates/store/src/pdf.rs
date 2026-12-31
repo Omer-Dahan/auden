@@ -546,7 +546,7 @@ impl Layout {
                 self.paragraph(&line, HEADING, RIGHT - LEFT);
             }
         }
-        for line in page.donation_lines() {
+        for line in page.purpose_lines() {
             self.paragraph(&line, PLAIN, RIGHT - LEFT);
         }
         self.y += 12.0;
@@ -713,6 +713,7 @@ mod tests {
             ],
             notes: String::new(),
             donation: None,
+            settlement: Vec::new(),
             allocation: None,
         }
     }

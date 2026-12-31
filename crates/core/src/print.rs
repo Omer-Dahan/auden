@@ -105,6 +105,17 @@ pub struct Donation {
     pub purpose: String,
 }
 
+/// A document that a receipt closes, wholly or in part.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settled {
+    /// The type and number, such as `חשבונית מס מספר 12`.
+    pub document: String,
+    /// What this receipt paid on it.
+    pub paid: i64,
+    /// What was still due on it after this receipt.
+    pub balance: i64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Column {
     pub title: &'static str,
@@ -160,6 +171,8 @@ pub struct PrintPage {
     pub totals: Vec<(String, String)>,
     pub notes: String,
     pub donation: Option<Donation>,
+    /// What the money of a receipt was received for. Empty for other pages.
+    pub settlement: Vec<String>,
     /// The allocation number of an invoice, or what stands in its place.
     pub allocation: Option<String>,
 }
@@ -217,6 +230,7 @@ impl PrintPage {
             totals,
             notes: notes.trim().to_owned(),
             donation: None,
+            settlement: Vec::new(),
             allocation: None,
         }
     }
@@ -297,6 +311,18 @@ impl PrintPage {
 
     /// A receipt: how the money was paid. `total` is the sum of the payments.
     pub fn receipt(heading: Heading, number: u32, content: &ReceiptContent, total: i64) -> Self {
+        let paid: i64 = content.payments.iter().map(|payment| payment.amount).sum();
+        let mut totals = Vec::new();
+        // A receipt settles more than was paid when the customer withheld tax.
+        if total > paid {
+            totals.push(("התקבל בפועל".to_owned(), format_ils(paid)));
+            totals.push(("ניכוי מס במקור".to_owned(), format_ils(total - paid)));
+        }
+        let summary = match content.payments.len() {
+            0 | 1 => "סה\"כ התקבל".to_owned(),
+            count => format!("סה\"כ התקבל ({count} תשלומים)"),
+        };
+        totals.push((summary, format_ils(total)));
         let rows = content
             .payments
             .iter()
@@ -324,9 +350,32 @@ impl PrintPage {
             content.date,
             PAYMENT_COLUMNS,
             rows,
-            vec![("סה\"כ התקבל".to_owned(), format_ils(total))],
+            totals,
             &content.notes,
         )
+    }
+
+    /// Names what a receipt closes. `on_account` is the money that closes nothing.
+    pub fn settling(mut self, settled: &[Settled], on_account: i64) -> Self {
+        let purpose = if settled.is_empty() {
+            "תשלום על החשבון"
+        } else {
+            "תשלום עבור מסמכים"
+        };
+        let mut lines = vec![format!("מהות התקבול: {purpose}")];
+        lines.extend(settled.iter().map(|s| {
+            format!(
+                "{}: שולם {}, יתרה לתשלום {}",
+                s.document,
+                format_ils(s.paid),
+                format_ils(s.balance)
+            )
+        }));
+        if !settled.is_empty() && on_account > 0 {
+            lines.push(format!("נותר על החשבון: {}", format_ils(on_account)));
+        }
+        self.settlement = lines;
+        self
     }
 
     /// A receipt for a donation. The heading names the donor as frozen on the receipt.
@@ -381,14 +430,13 @@ impl PrintPage {
         vec![SECTION46_STATEMENT.to_owned(), report]
     }
 
-    /// What the money was received for. Empty for any page but a donation receipt or a donor
-    /// summary.
-    pub fn donation_lines(&self) -> Vec<String> {
+    /// What the money was received for. Empty for any page but a receipt or a donor summary.
+    pub fn purpose_lines(&self) -> Vec<String> {
         if self.mark == Mark::Letter {
             return vec!["להלן פירוט התרומות שהתקבלו מכם. תודה על התמיכה.".to_owned()];
         }
         let Some(donation) = &self.donation else {
-            return Vec::new();
+            return self.settlement.clone();
         };
         let mut lines = vec!["מהות התקבול: תרומה".to_owned()];
         if !donation.purpose.is_empty() {
@@ -529,7 +577,7 @@ impl PrintPage {
         if approval {
             html.push_str("</div>\n");
         }
-        paragraphs(&mut html, &self.donation_lines());
+        paragraphs(&mut html, &self.purpose_lines());
         let party = if self.donation.is_some() {
             "party donor"
         } else {
