@@ -1,10 +1,12 @@
 use auden_core::account::{Account, AccountType, Side};
+use auden_core::bank::StatementEntry;
+use auden_core::bank_recon::BookLineId;
 use auden_core::business::{Business, BusinessNumber, BusinessType, VatStatus};
 use auden_core::customer::{CardKind, Customer, WithholdingRate};
 use auden_core::import::{ImportBatch, ImportOpening, ImportReceipt, Mapping, Row, Source};
 use auden_core::journal::{EntryStatus, JournalEntry, JournalLine};
 use auden_core::receipt::{Payment, PaymentMethod};
-use auden_store::{BookDb, BusinessDb, ImportError, RowAction, StoreError};
+use auden_store::{BankAccount, BookDb, BusinessDb, ImportError, RowAction, StoreError};
 use chrono::NaiveDate;
 use tempfile::TempDir;
 
@@ -240,4 +242,62 @@ fn undo_is_refused_after_a_dependent_write() {
         Err(StoreError::Import(ImportError::Dependent(_)))
     ));
     assert_eq!(size(&book), before);
+}
+
+#[test]
+fn undo_is_refused_while_an_imported_line_is_matched_to_the_bank() {
+    let (_dir, book) = empty_book();
+    let bank = BankAccount {
+        bank: 12,
+        branch: 600,
+        number: 123_456,
+    };
+    // The bank's ledger account predates the import, so only the match ties the two.
+    let bank_ledger = 120;
+    book.add_account(&account(bank_ledger, AccountType::Asset))
+        .unwrap();
+    book.open_bank_account(bank, bank_ledger, "").unwrap();
+    let mut batch = batch();
+    batch.entries = vec![row("e1", entry(1, bank_ledger, INCOME))];
+    let done = run(&book, &batch).unwrap();
+    let statement_row = book
+        .add_statement_row(
+            bank,
+            &StatementEntry {
+                value_date: date(3, 1),
+                amount: 5_000,
+                reference: String::new(),
+                description: String::new(),
+            },
+        )
+        .unwrap();
+    let entry: i64 = book
+        .connection()
+        .query_row("SELECT id FROM journal_entry", [], |row| row.get(0))
+        .unwrap();
+    let line = BookLineId::Journal { entry, line: 1 };
+    let matched = book
+        .match_bank_line(bank, line, statement_row, 0, "dana")
+        .unwrap();
+
+    let before = size(&book);
+    let refusal = book.undo_import(done.id).unwrap_err();
+    assert!(matches!(
+        refusal,
+        StoreError::Import(ImportError::BankMatched(_))
+    ));
+    assert!(
+        refusal
+            .to_string()
+            .contains(&format!("פקודה {entry} שורה 1"))
+    );
+    assert_eq!(size(&book), before);
+    assert_eq!(book.bank_matches().unwrap().len(), 1);
+
+    book.unmatch_bank_line(matched, "dana").unwrap();
+    book.undo_import(done.id).unwrap();
+    assert!(book.bank_matches().unwrap().is_empty());
+    let report = book.bank_reconciliation(bank, date(12, 31)).unwrap();
+    assert!(report.unmatched_book.is_empty());
+    assert_eq!(report.unmatched_statement.len(), 1);
 }

@@ -26,6 +26,8 @@ pub enum ImportError {
     AlreadyUndone(i64),
     #[error("אי אפשר לבטל את הייבוא: פעולות מאוחרות יותר תלויות בו ({0})")]
     Dependent(&'static str),
+    #[error("אי אפשר לבטל את הייבוא: יש לבטל קודם את התאמות הבנק של {0}")]
+    BankMatched(String),
 }
 
 /// What a run does with one row.
@@ -300,6 +302,10 @@ impl BookDb {
             .any(|(kind, _, after)| current.get(kind) != Some(after))
         {
             return Err(ImportError::Dependent("ניתנו מספרים נוספים באותה סדרה").into());
+        }
+        let matched = bank_matched_lines(&tx, run)?;
+        if !matched.is_empty() {
+            return Err(ImportError::BankMatched(matched.join(", ")).into());
         }
         tx.pragma_update(None, "defer_foreign_keys", true)?;
         let mut removed: BTreeMap<&str, usize> = BTreeMap::new();
@@ -705,8 +711,35 @@ fn counters(conn: &Connection) -> Result<BTreeMap<String, i64>, StoreError> {
     Ok(counters)
 }
 
+/// The book lines this run added that are still matched to a bank statement, named for the user.
+fn bank_matched_lines(conn: &Connection, run: i64) -> Result<Vec<String>, StoreError> {
+    let lines = conn
+        .prepare(
+            "SELECT m.id, m.entry_id, m.line_no, m.cash_row FROM bank_match m \
+             LEFT JOIN journal_line l ON l.entry_id = m.entry_id AND l.line_no = m.line_no \
+             JOIN import_row r ON r.run_id = ?1 AND \
+             ((r.table_name = 'journal_line' AND r.row_id = l.rowid) OR \
+              (r.table_name = 'cash_row' AND r.row_id = m.cash_row)) \
+             ORDER BY m.id",
+        )?
+        .query_map([run], |row| {
+            let id: i64 = row.get(0)?;
+            Ok(match row.get::<_, Option<i64>>(3)? {
+                Some(cash) => format!("שורת קופה {cash} (התאמה {id})"),
+                None => format!(
+                    "פקודה {} שורה {} (התאמה {id})",
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?
+                ),
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(lines)
+}
+
 /// Drops the triggers that keep issued records from being deleted, and returns the statements
-/// that bring them back in the same transaction. The closed year lock stays.
+/// that bring them back in the same transaction. The closed year lock and the bank match guard stay,
+/// since no foreign key would catch a match left without its line.
 fn lift_delete_guards(
     conn: &Connection,
     tables: &BTreeMap<&str, usize>,
@@ -719,7 +752,7 @@ fn lift_delete_guards(
         .prepare(&format!(
             "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' \
              AND tbl_name IN ({places}) AND sql LIKE '%BEFORE DELETE%' \
-             AND name NOT LIKE 'closed~_%' ESCAPE '~'"
+             AND name NOT LIKE 'closed~_%' ESCAPE '~' AND name <> 'bank_match_line_delete'"
         ))?
         .query_map(params_from_iter(tables.keys()), |row| {
             Ok((row.get(0)?, row.get(1)?))
