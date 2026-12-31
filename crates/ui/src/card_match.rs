@@ -722,7 +722,7 @@ fn named(card: &Card, id: LineId) -> Div {
 }
 
 /// The report's cells, with dates written as on the other screens.
-fn report_text(cell: &Cell) -> String {
+pub(crate) fn report_text(cell: &Cell) -> String {
     match cell {
         Cell::Code(code) => match parse_date(code) {
             Ok(date) => ltr(day(date)),

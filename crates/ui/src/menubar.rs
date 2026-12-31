@@ -6,6 +6,7 @@
 //! Keyboard, on a category: Left / Right move between categories, Down / Up move in the list,
 //! Enter / Space open and pick, Esc closes.
 
+use crate::bank;
 use crate::card_match::Tab;
 use crate::kit::{self, Command, Icon, t};
 use crate::theme::{self as th, is_rtl};
@@ -33,6 +34,8 @@ pub enum Target {
     SupplierPayment,
     /// The card matching page on this view.
     CardMatch(Tab),
+    /// The bank page on this tab.
+    Bank(bank::Tab),
     /// The reports page on this report.
     Report(&'static str),
     /// The sales page on this view.
@@ -227,6 +230,15 @@ fn target(category: &str, command: &str) -> Option<Target> {
         ("הנהלת חשבונות", "ביטול התאמות בכרטיסים") => {
             Target::CardMatch(Tab::Matched)
         }
+        ("הנהלת חשבונות", "התאמת בנקים" | "קליטה/עדכון דפי בנק") => {
+            Target::Bank(bank::Tab::Statement)
+        }
+        ("הנהלת חשבונות", "איתור תנועות בדוח מתאימים" | "דוח התאמות בנק") => {
+            Target::Bank(bank::Tab::Report)
+        }
+        ("הנהלת חשבונות", "ביטול התאמות בנק") => {
+            Target::Bank(bank::Tab::Matched)
+        }
         ("הנהלת חשבונות", "רשימת עסקים") => Target::Launcher,
         ("מסמכים", "חשבונית מס") => Target::NewDocument(0),
         ("מסמכים", "חשבונית מס קבלה") => Target::NewDocument(1),
@@ -269,6 +281,7 @@ fn hint(target: Target) -> Option<String> {
         Target::NewDocument(1) => Command::InvoiceReceipt,
         Target::Receipts => Command::Receipts,
         Target::Expenses => Command::Expenses,
+        Target::Bank(bank::Tab::Statement) => Command::Bank,
         Target::Settings => Command::Settings,
         _ => return None,
     })
@@ -686,6 +699,9 @@ mod tests {
             Target::SupplierPayment,
             Target::CardMatch(Tab::Report),
             Target::CardMatch(Tab::Matched),
+            Target::Bank(bank::Tab::Statement),
+            Target::Bank(bank::Tab::Matched),
+            Target::Bank(bank::Tab::Report),
             Target::Report("trial-balance"),
             Target::Report("vat"),
             Target::Report("aging"),

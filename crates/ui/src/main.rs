@@ -16,6 +16,9 @@
 //! CSV file to `AUDEN_EXPORT_DIR`.
 //! On card-match, with `AUDEN_DEMO=1`, `empty|difference|balanced|matched|report` shows that
 //! state of a card.
+//! On bank, with `AUDEN_DEMO=1`, `empty|statement|reconciled|report` enters the demo company
+//! and shows an account with no
+//! statement, with open rows, fully matched, or the reconciliation report.
 //! On sales `month|customer|item` picks the view, with the same `-export` suffix.
 //! On settings `changed|saved` types a new VAT rate (and saves it), `invalid` saves refused
 //! values and `month` opens the fiscal month list; `home-changed|home-saved` edits the home screen
@@ -29,6 +32,7 @@
 //! `AUDEN_DIALOG=help` opens the shortcuts sheet, on any page.
 //! `AUDEN_PAGE=kit` is the components gallery, for visual review only.
 
+mod bank;
 mod brand;
 mod businesses;
 mod card_match;
@@ -68,7 +72,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let today = chrono::Local::now().date_naive();
     // Held until the window closes: dropping it removes the demo files.
     let mut demo_dir = None;
-    let source = if std::env::var("AUDEN_DEMO").is_ok_and(|v| v == "1") {
+    let mut source = if std::env::var("AUDEN_DEMO").is_ok_and(|v| v == "1") {
         let dir = demo_dir.insert(tempfile::tempdir()?);
         demo::create(dir.path(), today)?
     } else {
@@ -79,6 +83,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let page = std::env::var("AUDEN_PAGE").unwrap_or_default();
     let dialog = std::env::var("AUDEN_DIALOG").unwrap_or_default();
+    // The bank states have balances, which only the demo's company keeps.
+    if demo_dir.is_some() && page == "bank" && !dialog.is_empty() {
+        source.book = Some(demo::COMPANY.to_owned());
+    }
     let (width, height) = std::env::var("AUDEN_SIZE")
         .ok()
         .and_then(|s| {

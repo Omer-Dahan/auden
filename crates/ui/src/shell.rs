@@ -1,6 +1,7 @@
 //! The window's frame: the launcher of all businesses, or one business's workspace with the
 //! category bar across the top and the page under it.
 
+use crate::bank::{self, Banking};
 use crate::brand;
 use crate::card_match::CardMatching;
 use crate::customers::Customers;
@@ -38,6 +39,7 @@ enum Page {
     Expenses,
     SupplierPayment,
     CardMatch,
+    Bank,
     Reports,
     Sales,
     Settings,
@@ -45,7 +47,7 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 13] = [
+    const ALL: [Page; 14] = [
         Page::Home,
         Page::Customers,
         Page::Journal,
@@ -55,6 +57,7 @@ impl Page {
         Page::Expenses,
         Page::SupplierPayment,
         Page::CardMatch,
+        Page::Bank,
         Page::Sales,
         Page::Reports,
         Page::Settings,
@@ -72,6 +75,7 @@ impl Page {
             Page::Expenses => "חשבוניות הוצאה",
             Page::SupplierPayment => "תשלום לספק",
             Page::CardMatch => "התאמת כרטיסים",
+            Page::Bank => "בנק",
             Page::Reports => "דוחות",
             Page::Sales => "דוחות מכירות",
             Page::Settings => "הגדרות",
@@ -91,6 +95,7 @@ impl Page {
             Page::Expenses => "חשבוניות שהתקבלו מספקים".to_owned(),
             Page::SupplierPayment => "רישום תשלום לספק".to_owned(),
             Page::CardMatch => "סגירת חובה מול זכות באותו חשבון".to_owned(),
+            Page::Bank => "דף הבנק מול כרטיס הנהלת החשבונות".to_owned(),
             Page::Reports => "מאזן בוחן, רווח והפסד, מע\"מ וגיול חובות".to_owned(),
             Page::Sales => "מכירות לפי חודש, לקוח ופריט".to_owned(),
             Page::Settings => "מע\"מ, שנת מס, פרטים להדפסה ומסך הבית".to_owned(),
@@ -106,7 +111,8 @@ impl Page {
             | Page::Journal
             | Page::Expenses
             | Page::SupplierPayment
-            | Page::CardMatch => Some(0),
+            | Page::CardMatch
+            | Page::Bank => Some(0),
             Page::Documents | Page::Sales => Some(1),
             Page::Receipts | Page::Donations => Some(2),
             Page::Reports => Some(3),
@@ -134,7 +140,9 @@ impl Page {
             Page::SupplierPayment => Target::SupplierPayment,
             Page::Settings => Target::Settings,
             Page::Import => Target::Import,
-            Page::Home | Page::CardMatch | Page::Reports | Page::Sales => return None,
+            Page::Home | Page::CardMatch | Page::Bank | Page::Reports | Page::Sales => {
+                return None;
+            }
         })
     }
 
@@ -150,6 +158,7 @@ impl Page {
             Page::Expenses => "expenses",
             Page::SupplierPayment => "supplier-payment",
             Page::CardMatch => "card-match",
+            Page::Bank => "bank",
             Page::Reports => "reports",
             Page::Sales => "sales",
             Page::Settings => "settings",
@@ -189,6 +198,7 @@ pub struct Shell {
     expenses: Entity<Expenses>,
     payments: Entity<SupplierPayments>,
     matching: Entity<CardMatching>,
+    bank: Entity<Banking>,
     reports: Entity<Reports>,
     sales: Entity<SalesReports>,
     settings: Entity<Settings>,
@@ -262,6 +272,8 @@ impl Shell {
         cx.observe(&payments, |_, _, cx| cx.notify()).detach();
         let matching = cx.new(|cx| CardMatching::new(source.db.clone(), source.book.clone(), cx));
         cx.observe(&matching, |_, _, cx| cx.notify()).detach();
+        let bank = cx.new(|cx| Banking::new(source.db.clone(), source.book.clone(), cx));
+        cx.observe(&bank, |_, _, cx| cx.notify()).detach();
         let reports = cx.new(|cx| Reports::new(source.db.clone(), source.book.clone(), cx));
         cx.observe(&reports, |_, _, cx| cx.notify()).detach();
         let sales = cx.new(|cx| SalesReports::new(source.db.clone(), source.book.clone(), cx));
@@ -299,6 +311,8 @@ impl Shell {
                 this.payments
                     .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
                 this.matching
+                    .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
+                this.bank
                     .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
                 this.reports
                     .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
@@ -386,6 +400,9 @@ impl Shell {
         if !in_launcher && page == Page::CardMatch {
             matching.update(cx, |view, cx| view.script(dialog, cx));
         }
+        if !in_launcher && page == Page::Bank {
+            bank.update(cx, |view, cx| view.script(dialog, cx));
+        }
         if !in_launcher && page == Page::Reports {
             reports.update(cx, |view, cx| view.script(dialog, cx));
         }
@@ -416,6 +433,7 @@ impl Shell {
             expenses,
             payments,
             matching,
+            bank,
             reports,
             sales,
             settings,
@@ -444,6 +462,7 @@ impl Shell {
             Command::Documents => Target::Documents,
             Command::Receipts => Target::Receipts,
             Command::Expenses => Target::Expenses,
+            Command::Bank => Target::Bank(bank::Tab::Statement),
             // No slug: the report that was chosen stays.
             Command::Reports => Target::Report(""),
             Command::Settings => Target::Settings,
@@ -500,6 +519,12 @@ impl Shell {
                 ("F11  ·  Ctrl+Enter", "התאמת השורות שסומנו"),
                 ("Esc", "ניקוי הבחירה"),
             ],
+            Page::Bank => &[
+                ("↓  ·  ↑  ·  Home  ·  End", "מעבר בין שורות הדף"),
+                ("Enter", "התאמה או ביטול התאמה של השורה"),
+                ("Ctrl+Enter", "בדוח: ייצוא CSV"),
+                ("Esc", "סגירת החלונית"),
+            ],
             Page::Expenses => &[
                 ("Enter", "בטופס: לשדה הבא, ומהאחרון לשורה חדשה"),
                 ("Ctrl+Enter", "שמירת החשבונית"),
@@ -550,6 +575,7 @@ impl Shell {
             Page::Expenses => self.expenses.update(cx, |view, cx| view.visit(cx)),
             Page::SupplierPayment => self.payments.update(cx, |view, cx| view.visit(cx)),
             Page::CardMatch => self.matching.update(cx, |view, cx| view.visit(cx)),
+            Page::Bank => self.bank.update(cx, |view, cx| view.visit(cx)),
             Page::Reports => self.reports.update(cx, |view, cx| view.visit(cx)),
             Page::Sales => self.sales.update(cx, |view, cx| view.visit(cx)),
             Page::Settings => self.settings.update(cx, |view, cx| view.visit(cx)),
@@ -585,6 +611,10 @@ impl Shell {
             Target::CardMatch(tab) => {
                 self.show(Page::CardMatch, cx);
                 self.matching.update(cx, |view, cx| view.show_tab(tab, cx));
+            }
+            Target::Bank(tab) => {
+                self.show(Page::Bank, cx);
+                self.bank.update(cx, |view, cx| view.show_tab(tab, cx));
             }
             Target::Report(slug) => {
                 self.show(Page::Reports, cx);
@@ -875,6 +905,10 @@ impl Render for Shell {
                 actions = None;
                 body
             }
+            Page::Bank => {
+                actions = None;
+                self.bank.update(cx, |view, cx| view.body(cx))
+            }
             Page::Reports => {
                 actions = None;
                 self.reports.update(cx, |view, cx| view.body(cx))
@@ -1018,6 +1052,7 @@ impl Render for Shell {
                     CardMatching::screen_key,
                     CardMatching::escape,
                 ),
+                Page::Bank => keyed(d, &self.bank, Banking::screen_key, Banking::escape),
                 Page::Settings => keyed(d, &self.settings, Settings::screen_key, Settings::escape),
                 Page::Import => keyed(d, &self.import, Import::screen_key, Import::escape),
                 Page::Reports => keyed(d, &self.reports, Reports::screen_key, |_, _, _, _| {}),

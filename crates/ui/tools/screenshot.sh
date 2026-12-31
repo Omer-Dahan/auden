@@ -2,7 +2,7 @@
 # Renders the UI on a virtual X server and saves it as a PNG.
 #   crates/ui/tools/screenshot.sh [out.png] [light|dark] [page]
 # The page is launcher (all businesses) or a page id of the open book's workspace (home,
-# customers, documents, receipts, donations, expenses, sales, reports, settings, import).
+# customers, documents, receipts, donations, expenses, sales, reports, settings, import, bank).
 # kit is the gallery of components in their states; AUDEN_SIZE=1024x2400 shows all of it.
 # AUDEN_DEMO=1 fills it with sample data; AUDEN_DB and AUDEN_BOOK show real files.
 # AUDEN_SIZE=<w>x<h> sizes screen and window; AUDEN_DIALOG=add|invalid opens the add dialog,
@@ -19,6 +19,8 @@
 # written to AUDEN_EXPORT_DIR.
 # On card-match, with AUDEN_DEMO=1, empty|difference|balanced|matched|report shows that state
 # of a card.
+# On bank, with AUDEN_DEMO=1, empty|statement|reconciled|report shows an account with no
+# statement, with open rows, fully matched, or the reconciliation report.
 # On donations, with AUDEN_DEMO=1, sample issues a few donations; sample-export writes the CSV.
 # On sales month|customer|item picks the view, with the same -export suffix.
 # On settings changed|saved types a new VAT rate (and saves it), invalid saves refused values and

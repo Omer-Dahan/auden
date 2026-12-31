@@ -35,6 +35,9 @@ const CARDS: u32 = 1030;
 const SALES_SORT: u32 = 100;
 const OUTSIDE_SORT: u32 = 900;
 
+/// The demo's second business, a company, which opens with an empty book.
+pub const COMPANY: &str = "515327120";
+
 /// Creates the sample files in `dir`: two businesses, the first with three customers, a second
 /// supplier, the expense accounts, two unpaid proformas, one unpaid tax invoice
 /// and journal entries written by hand.
@@ -57,7 +60,7 @@ pub fn create(dir: &Path, today: NaiveDate) -> Result<Source, Box<dyn Error>> {
     let kind = BusinessType::Company;
     registry.add_business(&Business {
         name: "לוי ייעוץ בע\"מ".to_owned(),
-        number: "515327120".parse()?,
+        number: COMPANY.parse()?,
         kind,
         address: "דרך מנחם בגין 132, תל אביב".to_owned(),
         phone: String::new(),
