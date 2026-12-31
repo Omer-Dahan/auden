@@ -10,8 +10,8 @@ use auden_store::{
 };
 use chrono::NaiveDateTime;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, FocusHandle, KeyDownEvent, PathPromptOptions,
-    Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Div, EventEmitter, FocusHandle, KeyDownEvent,
+    PathPromptOptions, Window, div, prelude::*, px,
 };
 
 use crate::doc_new::{self, FormKey};
@@ -25,7 +25,7 @@ const WORDS: Wording = Wording {
     failed: "הגיבוי נכשל",
 };
 const KEEP: [u32; 4] = [5, 10, 20, 50];
-const KEYS: &str = "Ctrl+Enter גיבוי עכשיו, ↓ ↑ מעבר בין הגיבויים, Enter מיקום הקובץ";
+const KEYS: &str = "Ctrl+Enter גיבוי עכשיו, ↓ ↑ מעבר בין הגיבויים, Enter שחזור מהשורה";
 
 pub(crate) fn run<T>(
     db: &Path,
@@ -190,10 +190,16 @@ pub struct Backups {
     progress: Option<Progress>,
     /// The second folder did not get the last backup.
     extra_error: Option<String>,
-    /// The file whose place is shown under the list.
-    shown: Option<PathBuf>,
     nav: RowNav,
 }
+
+/// What the page asks of the shell, which holds the restore dialog.
+pub(crate) enum Ask {
+    Restore,
+    RestoreFile(PathBuf),
+}
+
+impl EventEmitter<Ask> for Backups {}
 
 fn size(bytes: u64) -> String {
     match bytes {
@@ -222,7 +228,6 @@ impl Backups {
             loaded: None,
             progress: None,
             extra_error: None,
-            shown: None,
             nav: RowNav::default(),
         }
     }
@@ -233,7 +238,6 @@ impl Backups {
         self.loaded = None;
         self.progress = None;
         self.extra_error = None;
-        self.shown = None;
         self.nav = RowNav::default();
         cx.notify();
     }
@@ -244,7 +248,6 @@ impl Backups {
             self.progress = None;
             self.extra_error = None;
         }
-        self.shown = None;
         self.reload(cx);
     }
 
@@ -396,16 +399,14 @@ impl Backups {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn shows_a_file(&self) -> bool {
-        self.shown.is_some()
-    }
-
     pub fn actions(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.book.as_ref()?;
         let button = kit::button("backup-now", t("גיבוי עכשיו"), Variant::Primary)
             .on_click(cx.listener(|this, _, _, cx| this.backup(cx)));
-        Some(button.into_any_element())
+        let restore = kit::button("backup-restore", t("שחזור מקובץ"), Variant::Quiet)
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(Ask::Restore)));
+        let row = kit::row().gap(px(th::S_8)).child(button).child(restore);
+        Some(row.into_any_element())
     }
 
     pub fn body(&mut self, cx: &mut Context<Self>) -> Div {
@@ -465,22 +466,19 @@ impl Backups {
                 rows,
                 move |id, _, cx| {
                     view.update(cx, |this, cx| {
-                        if let Some(Ok(loaded)) = &this.loaded {
-                            this.shown = loaded.files.get(id as usize).map(|f| f.path.clone());
-                            cx.notify();
+                        if let Some(Ok(loaded)) = &this.loaded
+                            && let Some(file) = loaded.files.get(id as usize)
+                        {
+                            cx.emit(Ask::RestoreFile(file.path.clone()));
                         }
                     })
                 },
             )
             .font_features(th::tabular())
         };
-        let shown = self
-            .shown
-            .as_ref()
-            .map(|path| kit::note(ltr(path.display().to_string()).into()));
         let total: u64 = loaded.files.iter().map(|file| file.bytes).sum();
         let mut facts = format!(
-            "הקבצים אינם מוצפנים. נפח הגיבויים ברשימה: {}. שחזור: בשורת הפקודה, auden backup restore.",
+            "הקבצים אינם מוצפנים. נפח הגיבויים ברשימה: {}.",
             ltr(size(total))
         );
         if loaded.settings.extra.is_none() {
@@ -494,8 +492,7 @@ impl Backups {
             .child(
                 kit::group(t("גיבויים אחרונים"))
                     .child(kit::small(t(&last)))
-                    .child(list)
-                    .children(shown),
+                    .child(list),
             )
             .child(settings)
             .child(kit::note(t(&facts)))

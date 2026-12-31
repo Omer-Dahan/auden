@@ -21,10 +21,13 @@ use crate::ledger::{self, Ledger};
 use crate::menubar::{Menubar, Target};
 use crate::receipts::Receipts;
 use crate::reports::Reports;
+use crate::restore::{self, Restore};
 use crate::sales_reports::SalesReports;
 use crate::settings::Settings;
 use crate::supplier_payments::SupplierPayments;
 use crate::theme as th;
+use std::path::PathBuf;
+
 use auden_store::{BackupWarning, OnClose};
 use chrono::Datelike;
 use gpui::{
@@ -232,6 +235,7 @@ pub struct Shell {
     settings: Entity<Settings>,
     import: Entity<Import>,
     backups: Entity<Backups>,
+    restore: Entity<Restore>,
     /// What the home screen says about the backups of the entered business.
     backup_warning: Option<BackupWarning>,
     /// The demo is thrown away, so closing it backs nothing up.
@@ -263,6 +267,12 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let mut source = source;
+        let demo = std::env::var("AUDEN_DEMO").is_ok_and(|v| v == "1");
+        let restoring = sample_restore(&mut source, dialog, demo);
+        if demo && dialog == "copy" {
+            source.copy = Some(crate::documents::day(chrono::Local::now().date_naive()));
+        }
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let page_focus = cx.focus_handle();
@@ -286,6 +296,8 @@ impl Shell {
         .detach();
         let gallery = (page == "kit").then(|| cx.new(Gallery::new));
         let page = Page::ALL.into_iter().find(|p| p.id() == page);
+        // A copy is opened to look at its book, not at a list of one business.
+        let page = page.or_else(|| source.copy.is_some().then_some(Page::Home));
         let in_launcher = page.is_none() || source.book.is_none();
         let page = page.unwrap_or(Page::Home);
         let launcher = cx.new(|cx| Launcher::new(source.db.clone(), cx));
@@ -331,6 +343,30 @@ impl Shell {
         cx.observe(&import, |_, _, cx| cx.notify()).detach();
         let backups = cx.new(|_| Backups::new(source.db.clone(), source.book.clone()));
         cx.observe(&backups, |_, _, cx| cx.notify()).detach();
+        let restore = cx.new(|cx| Restore::new(source.db.clone(), cx));
+        cx.observe(&restore, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&backups, |this, _, event, cx| {
+            let Some(number) = this.entered().map(str::to_owned) else {
+                return;
+            };
+            this.restore.update(cx, |view, cx| match event {
+                backup::Ask::Restore => view.open(Some(&number), cx),
+                backup::Ask::RestoreFile(file) => view.open_file(&number, file.clone(), cx),
+            });
+        })
+        .detach();
+        cx.subscribe_in(&restore, window, |this, _, event, window, cx| match event {
+            restore::Event::Changed(number) => this.restored(number, cx),
+            restore::Event::Closed => {
+                if this.in_launcher {
+                    this.launcher.update(cx, |view, cx| view.land_again(cx));
+                } else {
+                    window.focus(&this.page_focus, cx);
+                    window.focus_next(cx);
+                }
+            }
+        })
+        .detach();
         let shell = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             // A shell that is gone has nothing left to keep.
@@ -358,44 +394,16 @@ impl Shell {
         })
         .detach();
         cx.subscribe(&launcher, |this, _, event, cx| {
+            if matches!(event, launcher::Event::Restore) {
+                this.restore.update(cx, |view, cx| view.open(None, cx));
+            }
             if let launcher::Event::Selected(number) = event {
                 kit::close_menu();
                 this.in_launcher = false;
                 this.forward = true;
                 this.source.book = Some(number.clone());
                 this.page = Page::Home;
-                this.customers
-                    .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
-                this.journal
-                    .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
-                this.documents
-                    .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
-                this.receipts
-                    .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
-                this.deposits
-                    .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
-                this.donations
-                    .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
-                this.expenses
-                    .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
-                this.payments
-                    .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
-                this.matching
-                    .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
-                this.bank
-                    .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
-                this.reports
-                    .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
-                this.sales
-                    .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
-                this.ledger
-                    .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
-                this.settings
-                    .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
-                this.import
-                    .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
-                this.backups
-                    .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
+                this.open_books(number, cx);
                 this.backup_warning = this.read_warning();
             }
             this.dashboard = load_dashboard(&this.source);
@@ -427,7 +435,6 @@ impl Shell {
         if !in_launcher && page == Page::Journal && dialog == "detail" {
             journal.update(cx, |view, cx| view.show_first(cx));
         }
-        let demo = std::env::var("AUDEN_DEMO").is_ok_and(|v| v == "1");
         if !in_launcher && demo && page == Page::Journal && dialog.starts_with("closed") {
             let detail = dialog == "closed-detail";
             journal.update(cx, |view, cx| view.show_closed(detail, cx));
@@ -499,7 +506,12 @@ impl Shell {
         if !in_launcher && page == Page::Backup {
             backups.update(cx, |view, cx| view.script(dialog, cx));
         }
+        if let Some(folder) = restoring {
+            let book = source.book.as_deref().unwrap_or_default();
+            restore.update(cx, |view, cx| view.script(dialog, &folder, book, cx));
+        }
         let dashboard = load_dashboard(&source);
+        let source_is_real = source.copy.is_none();
         let mut shell = Shell {
             help: None,
             help_close: cx.focus_handle().tab_stop(true),
@@ -525,8 +537,10 @@ impl Shell {
             settings,
             import,
             backups,
+            restore,
             backup_warning: None,
-            close_backup: !demo,
+            // A copy for checking is thrown away, like the demo.
+            close_backup: !demo && source_is_real,
             closing: None,
             close_run: 0,
             close_buttons: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
@@ -554,6 +568,57 @@ impl Shell {
             }
         }
         shell
+    }
+
+    /// Points every page at the book of `number`, dropping what they read before.
+    fn open_books(&mut self, number: &str, cx: &mut Context<Self>) {
+        self.customers
+            .update(cx, |view, cx| view.open_book(Some(number.to_owned()), cx));
+        self.journal
+            .update(cx, |view, cx| view.open_book(Some(number.to_owned()), cx));
+        self.documents
+            .update(cx, |view, cx| view.open_book(Some(number.to_owned()), cx));
+        self.receipts
+            .update(cx, |view, cx| view.open_book(Some(number.to_owned()), cx));
+        self.deposits
+            .update(cx, |view, cx| view.open_book(Some(number.to_owned()), cx));
+        self.donations
+            .update(cx, |view, cx| view.open_book(Some(number.to_owned()), cx));
+        self.expenses
+            .update(cx, |view, cx| view.open_book(Some(number.to_owned()), cx));
+        self.payments
+            .update(cx, |view, cx| view.open_book(Some(number.to_owned()), cx));
+        self.matching
+            .update(cx, |view, cx| view.open_book(Some(number.to_owned()), cx));
+        self.bank
+            .update(cx, |view, cx| view.open_book(Some(number.to_owned()), cx));
+        self.reports
+            .update(cx, |view, cx| view.open_book(Some(number.to_owned()), cx));
+        self.sales
+            .update(cx, |view, cx| view.open_book(Some(number.to_owned()), cx));
+        self.ledger
+            .update(cx, |view, cx| view.open_book(Some(number.to_owned()), cx));
+        self.settings
+            .update(cx, |view, cx| view.open_book(Some(number.to_owned()), cx));
+        self.import
+            .update(cx, |view, cx| view.open_book(Some(number.to_owned()), cx));
+        self.backups
+            .update(cx, |view, cx| view.open_book(Some(number.to_owned()), cx));
+    }
+
+    /// The restore wrote this business: what is on screen may describe the old book.
+    fn restored(&mut self, number: &str, cx: &mut Context<Self>) {
+        self.launcher.update(cx, |view, cx| {
+            view.reload();
+            cx.notify();
+        });
+        if self.entered() == Some(number) {
+            self.open_books(number, cx);
+            self.backups.update(cx, |view, cx| view.visit(cx));
+            self.dashboard = load_dashboard(&self.source);
+            self.backup_warning = self.read_warning();
+        }
+        cx.notify();
     }
 
     /// The open business, unless the launcher is shown.
@@ -790,7 +855,7 @@ impl Shell {
             Page::Backup => &[
                 ("Ctrl+Enter", "גיבוי עכשיו"),
                 ("↓  ·  ↑  ·  Home  ·  End", "מעבר בין הגיבויים"),
-                ("Enter", "מיקום הקובץ של השורה"),
+                ("Enter", "שחזור מהגיבוי של השורה"),
             ],
             _ => &[],
         };
@@ -1018,6 +1083,26 @@ fn title_strip(entered: Option<(&str, &str)>) -> Div {
         .child(caption("close", kit::Icon::Close, WindowControlArea::Close))
 }
 
+/// The demo states of a restore. Returns the folder of backups they read, and for a new
+/// computer points `source` at a registry with nothing in it.
+fn sample_restore(source: &mut home::Source, dialog: &str, demo: bool) -> Option<PathBuf> {
+    let new = matches!(
+        dialog,
+        "new-computer" | "restore" | "restore-folder" | "restored"
+    );
+    if !demo || !(new || matches!(dialog, "summary" | "replace")) {
+        return None;
+    }
+    let dir = source.db.parent()?.to_owned();
+    let folder = restore::sample_folder(&source.db, &dir).ok()?;
+    if new {
+        source.db = dir.join("new-computer").join("auden.db");
+        source.book = None;
+        std::fs::create_dir_all(source.db.parent()?).ok()?;
+    }
+    Some(folder)
+}
+
 fn load_dashboard(source: &home::Source) -> Result<dashboard::Data, String> {
     let today = chrono::Local::now().date_naive();
     dashboard::load(&source.db, source.book.as_deref(), today)
@@ -1031,6 +1116,21 @@ impl Shell {
             let found = self.launcher.read(cx).find(number);
             let name = found.map_or_else(|| number.to_owned(), |b| b.name.clone());
             (name, number.to_owned())
+        });
+        let copy = self.source.copy.as_ref().map(|date| {
+            let line = format!(
+                "עותק לבדיקה: שוחזר מגיבוי מ-{}, לא הספר הפעיל",
+                kit::ltr(date)
+            );
+            div()
+                .flex_none()
+                .w_full()
+                .px(px(th::S_16))
+                .py(px(th::S_8))
+                .bg(kit::tone_fill(kit::Tone::Warn))
+                .border_b_1()
+                .border_color(kit::tone_color(kit::Tone::Warn))
+                .child(kit::fill(kit::strong(t(&line))))
         });
         div()
             .flex()
@@ -1054,6 +1154,7 @@ impl Shell {
             .child(title_strip(
                 entered.as_ref().map(|(n, b)| (n.as_str(), b.as_str())),
             ))
+            .children(copy)
     }
 
     /// What is under the title strip; dialogs cover it and leave the strip usable.
@@ -1069,7 +1170,7 @@ impl Shell {
 
     fn launcher_screen(&self, cx: &mut Context<Self>) -> Div {
         let (add, body, dialog) = self.launcher.update(cx, |view, cx| {
-            let add = (!view.is_empty()).then(|| view.add_button(cx).into_any_element());
+            let add = (!view.is_empty()).then(|| view.actions(cx).into_any_element());
             (add, view.body(cx), view.dialog(cx))
         });
         let page = div()
@@ -1081,13 +1182,22 @@ impl Shell {
         let page = keyed(page, &self.launcher, Launcher::screen_key, Launcher::escape);
         let page = kit::enter_page("launcher-enter", page, self.forward);
         let help = self.help(cx);
-        self.root(cx)
-            .child(Self::content().child(page).children(dialog).children(help))
+        let restore = self.restore.update(cx, |view, cx| view.dialog(cx));
+        self.root(cx).child(
+            Self::content()
+                .child(page)
+                .children(dialog)
+                .children(restore)
+                .children(help),
+        )
     }
 }
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(land) = self.restore.update(cx, |view, _| view.take_land()) {
+            cx.defer_in(window, move |_, window, cx| window.focus(&land, cx));
+        }
         if std::mem::take(&mut self.landing) {
             // Deferred until this frame is drawn: only then are the page's controls known.
             cx.defer_in(window, |_, window, cx| window.focus_next(cx));
@@ -1097,7 +1207,9 @@ impl Render for Shell {
             return self.root(cx).child(Self::content().child(gallery));
         }
         if self.in_launcher {
-            if let Some(land) = self.launcher.update(cx, |view, cx| view.take_land(cx)) {
+            if !self.restore.read(cx).is_open()
+                && let Some(land) = self.launcher.update(cx, |view, cx| view.take_land(cx))
+            {
                 cx.defer_in(window, move |_, window, cx| window.focus(&land, cx));
             }
             return self.launcher_screen(cx);
@@ -1382,11 +1494,13 @@ impl Render for Shell {
         };
         let help = self.help(cx);
         let closing = self.close_question(cx);
+        let restore = self.restore.update(cx, |view, cx| view.dialog(cx));
         self.root(cx).child(
             Self::content()
                 .child(bar)
                 .child(card)
                 .children(dialog)
+                .children(restore)
                 .children(help)
                 .children(closing),
         )
@@ -2202,14 +2316,166 @@ mod tests {
         cx.run_until_parked();
         let written = std::fs::read_dir(dir.path().join("backups")).unwrap();
         assert_eq!(written.count(), 1);
-        // From the button to the list's one tab stop, then Enter shows where the file is.
-        let shown = |cx: &mut VisualTestContext| {
-            let backups = shell.read_with(cx, |shell, _| shell.backups.clone());
-            backups.read_with(cx, |view, _| view.shows_a_file())
-        };
-        press(cx, "tab");
+        // Past the restore button to the list's one tab stop; Enter asks about that file.
+        press(cx, "tab tab");
         press(cx, "enter");
-        assert!(shown(cx));
+        cx.run_until_parked();
+        assert_eq!(restore_step(&shell, cx), "summary");
+        press(cx, "escape");
+        assert_eq!(restore_step(&shell, cx), "closed");
+    }
+
+    fn restore_step(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> &'static str {
+        cx.run_until_parked();
+        let restore = shell.read_with(cx, |shell, _| shell.restore.clone());
+        restore.read_with(cx, |view, _| view.step_name())
+    }
+
+    /// A shell on the launcher of an empty registry, with a folder of three businesses' backups.
+    fn new_computer<'a>(
+        cx: &'a mut TestAppContext,
+        dir: &std::path::Path,
+    ) -> (Entity<Shell>, &'a mut VisualTestContext, PathBuf) {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+        let mut source = crate::demo::create(dir, today).unwrap();
+        let folder = restore::sample_folder(&source.db, dir).unwrap();
+        source.db = dir.join("new").join("auden.db");
+        source.book = None;
+        std::fs::create_dir_all(dir.join("new")).unwrap();
+        cx.update(kit::bind_keys);
+        let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(source, "", "", window, cx));
+        cx.run_until_parked();
+        (shell, cx, folder)
+    }
+
+    fn answer(shell: &Entity<Shell>, cx: &mut VisualTestContext, path: PathBuf) {
+        let restore = shell.read_with(cx, |shell, _| shell.restore.clone());
+        restore.update(cx, |view, _| view.answer = Some(path));
+    }
+
+    fn businesses(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> usize {
+        let launcher = shell.read_with(cx, |shell, _| shell.launcher.clone());
+        launcher.read_with(cx, |view, _| view.taken().len())
+    }
+
+    #[gpui::test]
+    fn an_empty_registry_is_rebuilt_from_a_folder_with_keys_only(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (shell, cx, folder) = new_computer(cx, dir.path());
+        answer(&shell, cx, folder);
+        assert_eq!(businesses(&shell, cx), 0);
+        // From "add the first business" to "restore".
+        press(cx, "tab enter");
+        assert_eq!(restore_step(&shell, cx), "pick");
+        press(cx, "enter");
+        assert_eq!(restore_step(&shell, cx), "folder");
+        press(cx, "enter");
+        assert_eq!(restore_step(&shell, cx), "done");
+        assert_eq!(businesses(&shell, cx), 3);
+        press(cx, "enter");
+        assert_eq!(restore_step(&shell, cx), "closed");
+    }
+
+    #[gpui::test]
+    fn one_file_adds_its_business_with_keys_only(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (shell, cx, folder) = new_computer(cx, dir.path());
+        let file = std::fs::read_dir(folder).unwrap().next().unwrap().unwrap();
+        answer(&shell, cx, file.path());
+        press(cx, "tab enter");
+        // Past the folder button to the file one.
+        press(cx, "tab enter");
+        assert_eq!(restore_step(&shell, cx), "summary");
+        press(cx, "enter");
+        assert_eq!(restore_step(&shell, cx), "done");
+        assert_eq!(businesses(&shell, cx), 1);
+    }
+
+    #[gpui::test]
+    fn enter_alone_never_replaces_a_book(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (shell, cx) = open(cx, dir.path(), "");
+        let (db, number) = shell.read_with(cx, |shell, _| {
+            (shell.source.db.clone(), shell.source.book.clone().unwrap())
+        });
+        let taken = backup::run(&db, &number, |db, number| db.backup_now(number)).unwrap();
+        let customers = || {
+            let book = crate::reports::open_book(&db, &number).unwrap();
+            book.list_customers().unwrap().len()
+        };
+        let before = customers();
+        let book = crate::reports::open_book(&db, &number).unwrap();
+        let mut added = book.list_customers().unwrap()[0].customer.clone();
+        added.name = "נוסף אחרי הגיבוי".to_owned();
+        added.tax_id = None;
+        book.add_customer(&added).unwrap();
+
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let restore = shell.read_with(cx, |shell, _| shell.restore.clone());
+        let seen = opened.clone();
+        restore.update(cx, |view, cx| {
+            view.set_spawn(std::rc::Rc::new(move |command| {
+                let args = command.get_args().map(|a| a.to_string_lossy().into_owned());
+                seen.borrow_mut().push(args.collect::<Vec<_>>());
+                Ok(())
+            }));
+            view.open_file(&number, taken.file.clone(), cx);
+        });
+        assert_eq!(restore_step(&shell, cx), "summary");
+
+        // The first button opens a copy.
+        press(cx, "enter");
+        assert_eq!(restore_step(&shell, cx), "done");
+        assert_eq!(customers(), before + 1);
+        let args = opened.borrow()[0].clone();
+        let copy = home::Source::parse(args, |_| None).unwrap();
+        assert!(copy.copy.is_some() && copy.db != db);
+        assert_eq!(copy.book.as_deref(), Some(number.as_str()));
+        assert!(copy.db.exists());
+        std::fs::remove_dir_all(copy.db.parent().unwrap()).unwrap();
+
+        restore.update(cx, |view, cx| {
+            view.open_file(&number, taken.file.clone(), cx)
+        });
+        assert_eq!(restore_step(&shell, cx), "summary");
+        // Past the first button to "replace": it only asks.
+        press(cx, "tab enter");
+        assert_eq!(restore_step(&shell, cx), "replace");
+        // Enter on the button that has the focus goes back.
+        press(cx, "enter");
+        assert_eq!(restore_step(&shell, cx), "summary");
+        assert_eq!(customers(), before + 1);
+    }
+
+    #[gpui::test]
+    fn a_book_is_replaced_after_its_number_is_typed(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (shell, cx) = open(cx, dir.path(), "");
+        let (db, number) = shell.read_with(cx, |shell, _| {
+            (shell.source.db.clone(), shell.source.book.clone().unwrap())
+        });
+        let taken = backup::run(&db, &number, |db, number| db.backup_now(number)).unwrap();
+        let book = crate::reports::open_book(&db, &number).unwrap();
+        let before = book.list_customers().unwrap().len();
+        let mut added = book.list_customers().unwrap()[0].customer.clone();
+        added.name = "נוסף אחרי הגיבוי".to_owned();
+        added.tax_id = None;
+        book.add_customer(&added).unwrap();
+        let restore = shell.read_with(cx, |shell, _| shell.restore.clone());
+        restore.update(cx, |view, cx| {
+            view.open_file(&number, taken.file.clone(), cx)
+        });
+        assert_eq!(restore_step(&shell, cx), "summary");
+        // Cancel, then the first row's button.
+        press(cx, "tab enter");
+        assert_eq!(restore_step(&shell, cx), "replace");
+        // The disabled button is no stop: from Cancel to the number box.
+        press(cx, "tab");
+        cx.simulate_input(&number);
+        cx.run_until_parked();
+        press(cx, "shift-tab enter");
+        assert_eq!(restore_step(&shell, cx), "done");
+        assert_eq!(book.list_customers().unwrap().len(), before);
     }
 
     #[gpui::test]

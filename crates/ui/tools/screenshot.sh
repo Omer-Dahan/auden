@@ -30,8 +30,11 @@
 # that panel of a row.
 # On donations, with AUDEN_DEMO=1, sample issues a few donations; sample-export writes the CSV.
 # On backup, with AUDEN_DEMO=1, empty|list|damaged|failed shows the page with no backups, a few,
-# an unreadable one or a failed run, and closing|close-ask|close-failed the question of a closing
-# window. On home backup-old shows the strip of an old backup.
+# an unreadable one or a failed run, summary|replace the restore of a backup, and
+# closing|close-ask|close-failed the question of a closing
+# window. On home backup-old shows the strip of an old backup, and copy the strip of a window
+# opened for checking. On the launcher new-computer shows an empty registry, and
+# restore|restore-folder|restored the restore dialog over it.
 # On sales month|customer|item picks the view, with the same -export suffix.
 # On settings changed|saved types a new VAT rate (and saves it), invalid saves refused values and
 # month opens the fiscal month list; with AUDEN_DEMO=1 donation saves a public institution.

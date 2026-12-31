@@ -8,6 +8,8 @@ pub struct Source {
     pub book: Option<String>,
     /// The `--data-dir` flag, which stands in for `AUDEN_DATA_DIR`.
     pub data_dir: Option<PathBuf>,
+    /// The window shows a copy restored for checking, taken on this date.
+    pub copy: Option<String>,
 }
 
 impl Source {
@@ -18,7 +20,7 @@ impl Source {
         env: impl Fn(&str) -> Option<String>,
     ) -> Result<Self, String> {
         let (mut db, mut book) = (env("AUDEN_DB"), env("AUDEN_BOOK"));
-        let (mut db_flag, mut data_dir) = (None, None);
+        let (mut db_flag, mut data_dir, mut copy) = (None, None, None);
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             let (flag, inline) = match arg.split_once('=') {
@@ -29,6 +31,7 @@ impl Source {
                 "--db" => &mut db_flag,
                 "--data-dir" => &mut data_dir,
                 "--book" => &mut book,
+                "--copy" => &mut copy,
                 _ => return Err(format!("אפשרות לא מוכרת: {arg}")),
             };
             match inline.or_else(|| args.next()) {
@@ -47,6 +50,7 @@ impl Source {
                 None => auden_store::default_registry(),
             }),
             data_dir,
+            copy,
             book: book.filter(|v| !v.is_empty()),
         })
     }

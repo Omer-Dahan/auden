@@ -26,7 +26,11 @@
 //! statement, with open rows, fully matched, or the reconciliation report.
 //! On backup, with `AUDEN_DEMO=1`, `empty|list|damaged|failed` shows the page with no backups,
 //! a few, an unreadable one or a failed run, and `closing|close-ask|close-failed` the question of
-//! a closing window. On home `backup-old` shows the strip of an old backup.
+//! a closing window, and `summary|replace` the restore of the newest backup. On the launcher
+//! `new-computer` shows an empty registry, and `restore|restore-folder|restored` the restore dialog
+//! over it with three businesses to bring back. `AUDEN_DIALOG=copy` marks the window as a copy
+//! opened for checking, as `--copy <date>` does.
+//! On home `backup-old` shows the strip of an old backup.
 //! On sales `month|customer|item` picks the view, with the same `-export` suffix.
 //! On settings `changed|saved` types a new VAT rate (and saves it), `invalid` saves refused
 //! values and `month` opens the fiscal month list; `home-changed|home-saved` edits the home screen
@@ -69,6 +73,7 @@ mod menubar;
 mod print_action;
 mod receipts;
 mod reports;
+mod restore;
 mod sales_reports;
 mod settings;
 mod shell;

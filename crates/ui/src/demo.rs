@@ -77,6 +77,7 @@ pub fn create(dir: &Path, today: NaiveDate) -> Result<Source, Box<dyn Error>> {
             db,
             book: Some(NUMBER.to_owned()),
             data_dir: None,
+            copy: None,
         });
     }
     let customer = book.add_customer(&Customer {
@@ -254,6 +255,7 @@ pub fn create(dir: &Path, today: NaiveDate) -> Result<Source, Box<dyn Error>> {
         db,
         book: Some(NUMBER.to_owned()),
         data_dir: None,
+        copy: None,
     })
 }
 

@@ -24,6 +24,8 @@ pub enum Event {
     Selected(String),
     /// The registry changed.
     Changed,
+    /// The user asked to restore from a backup.
+    Restore,
 }
 
 /// What a card says about a book.
@@ -221,8 +223,27 @@ impl Launcher {
         self.list.as_ref().is_ok_and(|list| list.is_empty())
     }
 
+    /// Back from a dialog of the shell: the focus returns to the screen.
+    pub fn land_again(&mut self, cx: &mut Context<Self>) {
+        self.landing = true;
+        cx.notify();
+    }
+
+    fn restore_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        kit::button("launcher-restore", t("שחזור מגיבוי"), Variant::Quiet)
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Restore)))
+    }
+
+    /// The header's buttons once there are businesses.
+    pub fn actions(&self, cx: &mut Context<Self>) -> Div {
+        kit::row()
+            .gap(px(th::S_8))
+            .child(self.add_button(cx))
+            .child(self.restore_button(cx))
+    }
+
     /// The screen's one filled button.
-    pub fn add_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn add_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         kit::button("add-business-open", t("עוסק חדש"), Variant::Primary)
             .on_click(cx.listener(|this, _, window, cx| this.open_form(window, cx)))
     }
@@ -317,7 +338,12 @@ impl Launcher {
             .child(kit::icon(Icon::Server, 28., th::subtle()))
             .child(kit::strong(t("עדיין אין עוסקים רשומים")))
             .child(kit::para(t(why)))
-            .child(add)
+            .child(
+                kit::row()
+                    .gap(px(th::S_8))
+                    .child(add)
+                    .child(self.restore_button(cx)),
+            )
     }
 }
 
