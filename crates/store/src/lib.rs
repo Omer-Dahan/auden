@@ -131,6 +131,7 @@ pub use settings::{
 pub use shared::{
     create_data_dirs, create_data_file, default_registry, set_data_dir, share_with_group,
 };
+pub use tax_allocation::{AllocationEntry, AllocationError};
 pub use user::{NewUser, Role, SecurityAuditRow, User};
 pub use withholding::{WithholdingAccounts, WithholdingLine, WithholdingSide};
 
@@ -198,6 +199,8 @@ pub enum StoreError {
     BookAsRegistry(PathBuf),
     #[error("אפשר להדפיס רק מסמך שהופק ויש לו מספר")]
     PrintDraft,
+    #[error(transparent)]
+    Allocation(#[from] AllocationError),
     #[error("אי אפשר להדפיס מקור: {0}. אפשר להדפיס העתק")]
     AllocationMissing(&'static str),
     #[error("לא נמצא זיכוי מספר {0}")]

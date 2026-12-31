@@ -9,7 +9,8 @@ use auden_core::document::{DocumentKind, format_quantity};
 use auden_core::money::format_agorot;
 pub(crate) use auden_core::money::format_ils as ils;
 use auden_core::print::Mark;
-use auden_store::{BookDb, BusinessDb, Document, PrintSource, StoreError};
+use auden_core::tax_allocation::{AllocationStatus, ConfirmationNumber};
+use auden_store::{AllocationEntry, BookDb, BusinessDb, Document, PrintSource, StoreError};
 use chrono::NaiveDate;
 use gpui::{AnyElement, ClipboardItem, Context, Div, Entity, div, prelude::*, px};
 
@@ -65,6 +66,8 @@ pub(crate) fn find(
 struct Loaded {
     documents: Vec<Document>,
     customers: HashMap<i64, String>,
+    /// By document id.
+    allocations: HashMap<i64, AllocationEntry>,
 }
 
 impl Loaded {
@@ -86,6 +89,10 @@ pub struct Documents {
     rows: kit::RowNav,
     /// The outcome of saving the shown document for printing.
     printed: Option<Progress>,
+    /// The allocation number being typed for the shown document.
+    allocation: Entity<Field>,
+    /// Why the typed number was not saved.
+    refused: Option<String>,
     /// The invoice being written.
     form: Option<Entity<NewDocument>>,
 }
@@ -109,6 +116,8 @@ impl Documents {
             shown: None,
             rows: Default::default(),
             printed: None,
+            allocation: new_field(cx),
+            refused: None,
             form: None,
         };
         this.reload();
@@ -119,6 +128,7 @@ impl Documents {
         let mut loaded = Loaded {
             documents: Vec::new(),
             customers: HashMap::new(),
+            allocations: HashMap::new(),
         };
         let Some(number) = self.book.as_deref() else {
             return Ok(loaded);
@@ -129,6 +139,11 @@ impl Documents {
             .list_customers()?
             .into_iter()
             .map(|card| (card.id, card.customer.name))
+            .collect();
+        loaded.allocations = book
+            .allocations()?
+            .into_iter()
+            .map(|entry| (entry.allocation.document, entry))
             .collect();
         Ok(loaded)
     }
@@ -142,6 +157,7 @@ impl Documents {
         self.shown = None;
         self.printed = None;
         self.form = None;
+        self.clear_entry(cx);
         self.reload();
         cx.notify();
     }
@@ -156,6 +172,7 @@ impl Documents {
 
     pub fn show(&mut self, id: i64, cx: &mut Context<Self>) {
         self.shown = Some(id);
+        self.clear_entry(cx);
         cx.notify();
     }
 
@@ -302,8 +319,12 @@ impl Documents {
             .shown
             .and_then(|id| loaded.documents.iter().find(|d| d.id == id));
         match shown {
-            Some(document) => detail(document, loaded.customer(document.content.customer))
-                .child(self.print_card(document, cx)),
+            Some(document) => {
+                let customer = loaded.customer(document.content.customer);
+                let allocation = loaded.allocations.get(&document.id);
+                let card = self.allocation_card(document, allocation, cx);
+                detail(document, customer, card).child(self.print_card(document, cx))
+            }
             None if loaded.documents.is_empty() => kit::empty_state(
                 Icon::Page,
                 t("עדיין לא הופקו מסמכים"),
@@ -314,6 +335,89 @@ impl Documents {
             ),
             None => self.list(loaded, cx),
         }
+    }
+
+    fn clear_entry(&mut self, cx: &mut Context<Self>) {
+        self.refused = None;
+        self.allocation.update(cx, |f, cx| f.set("", cx));
+    }
+
+    fn save_number(&mut self, id: i64, cx: &mut Context<Self>) {
+        let Some(book) = &self.book else {
+            return;
+        };
+        let typed = self.allocation.read(cx).text().to_owned();
+        let saved = ConfirmationNumber::parse(&typed)
+            .map_err(|error| error.to_string())
+            .and_then(|number| {
+                book.parse()
+                    .map_err(StoreError::from)
+                    .and_then(|book| BusinessDb::open(&self.db)?.open_book(&book))
+                    .and_then(|book| book.set_allocation_number(id, &number))
+                    .map_err(|error| error.to_string())
+            });
+        match saved {
+            Ok(()) => {
+                self.clear_entry(cx);
+                self.printed = None;
+                self.reload();
+            }
+            Err(error) => self.refused = Some(error),
+        }
+        cx.notify();
+    }
+
+    /// The allocation state of a tax invoice, with the box for a number received by hand.
+    /// `None` for other documents.
+    fn allocation_card(
+        &self,
+        document: &Document,
+        entry: Option<&AllocationEntry>,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if !matches!(
+            document.content.kind,
+            DocumentKind::TaxInvoice | DocumentKind::InvoiceReceipt
+        ) {
+            return None;
+        }
+        let state = match entry {
+            Some(entry) => state_tag(entry.allocation.status),
+            None => kit::status(t("לא נבדק"), Tone::Neutral),
+        };
+        let mut rows = vec![kit::setting(t("מספר הקצאה")).end(div().child(state))];
+        let number = entry.and_then(|e| e.allocation.confirmation_number.as_ref());
+        if let Some(number) = number {
+            let value =
+                kit::para(gpui::SharedString::from(ltr(number.as_str()))).text_color(th::ink());
+            rows.push(kit::setting(t("המספר שהתקבל")).end(value));
+        }
+        let locked = entry.is_some_and(|e| e.locked);
+        if !locked && !document.is_cancelled() {
+            let id = document.id;
+            let label = if number.is_some() {
+                "תיקון המספר"
+            } else {
+                "שמירת המספר"
+            };
+            let save = kit::button("allocation-save", t(label), Variant::Standard)
+                .on_click(cx.listener(move |this, _, _, cx| this.save_number(id, cx)));
+            let entry = kit::row()
+                .items_center()
+                .gap(px(th::S_8))
+                .child(div().w(px(260.)).child(self.allocation.clone()))
+                .child(save);
+            rows.push(
+                kit::setting(t("הזנה ידנית"))
+                    .sub(t("9 עד 30 ספרות, כפי שהתקבלו מרשות המסים"))
+                    .end(entry),
+            );
+        }
+        let refused = self
+            .refused
+            .as_ref()
+            .map(|error| kit::banner(Tone::Bad, t("המספר לא נשמר"), Some(t(error))));
+        Some(kit::groups().children(refused).child(kit::stack(rows)))
     }
 
     /// Saving the document and its credit notes for printing, as the original or as a copy.
@@ -410,7 +514,8 @@ impl Documents {
             .zip(listed)
             .map(|(nav, d)| {
                 let customer = loaded.customer(d.content.customer);
-                let cells = self.row(d, customer, nav.is_current(), cx);
+                let state = loaded.allocations.get(&d.id);
+                let cells = self.row(d, customer, state, nav.is_current(), cx);
                 (nav, cells)
             })
             .collect();
@@ -442,6 +547,7 @@ impl Documents {
         kit::close_menu();
         self.shown = Some(id);
         self.printed = None;
+        self.clear_entry(cx);
         cx.notify();
     }
 
@@ -449,6 +555,7 @@ impl Documents {
         &self,
         document: &Document,
         customer: &str,
+        allocation: Option<&AllocationEntry>,
         current: bool,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -458,6 +565,13 @@ impl Documents {
             document
                 .is_cancelled()
                 .then(|| kit::status(t("מבוטל"), Tone::Neutral)),
+        );
+        let kind = kind.children(
+            allocation
+                .map(|entry| entry.allocation.status)
+                .filter(|&status| status != AllocationStatus::NotRequired)
+                .filter(|_| !document.is_cancelled())
+                .map(state_tag),
         );
         let view = kit::button(("document-view", id as u64), t("צפייה"), Variant::Subtle)
             .tab_stop(current)
@@ -485,8 +599,21 @@ impl Documents {
     }
 }
 
-/// One document: header, lines and the totals block.
-fn detail(document: &Document, customer: &str) -> Div {
+fn state_tag(status: AllocationStatus) -> Div {
+    let tone = match status {
+        AllocationStatus::Approved => Tone::Ok,
+        AllocationStatus::NotRequired | AllocationStatus::DecisionSent => Tone::Neutral,
+        AllocationStatus::Refused | AllocationStatus::Error => Tone::Bad,
+        AllocationStatus::NeedsDetails
+        | AllocationStatus::Pending
+        | AllocationStatus::Unknown
+        | AllocationStatus::DecisionPending => Tone::Warn,
+    };
+    kit::status(t(status.label()), tone)
+}
+
+/// One document: header, allocation state, lines and the totals block.
+fn detail(document: &Document, customer: &str, allocation: Option<Div>) -> Div {
     let number = document.number.unwrap_or_default().to_string();
     let title = format!("{} {}", document.content.kind.label(), ltr(number));
     let state = document
@@ -550,6 +677,7 @@ fn detail(document: &Document, customer: &str) -> Div {
 
     kit::groups()
         .child(kit::stack(header))
+        .children(allocation)
         .child(lines)
         .child(totals)
 }

@@ -1,6 +1,7 @@
 //! The `auden` command line, as a library so `auden-mcp` can run and describe it.
 
 mod account;
+mod allocation;
 mod backup;
 mod bank;
 mod book;
@@ -241,6 +242,13 @@ enum Command {
         override_usage = "auden --book <מספר עסק> receipt <פקודה>"
     )]
     Receipt(receipt::ReceiptCommand),
+    /// מספרי הקצאה (חשבוניות ישראל)
+    #[command(
+        subcommand,
+        help_template = HELP_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> allocation <פקודה>"
+    )]
+    Allocation(allocation::AllocationCommand),
     /// חשבונות בנק ודפי בנק
     #[command(
         subcommand,
@@ -408,6 +416,10 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
         },
         Command::Receipt(command) => match cli.book.as_deref() {
             Some(number) => receipt::run(command, &cli.db, number),
+            None => return report_usage(clap::Error::new(ErrorKind::MissingRequiredArgument)),
+        },
+        Command::Allocation(command) => match cli.book.as_deref() {
+            Some(number) => allocation::run(command, &cli.db, number),
             None => return report_usage(clap::Error::new(ErrorKind::MissingRequiredArgument)),
         },
         Command::Bank(command) => match cli.book.as_deref() {

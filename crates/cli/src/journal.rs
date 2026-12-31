@@ -291,6 +291,8 @@ pub enum CliError {
     ExpenseLine(String),
     #[error("שורת סגירה לא תקינה: {0} (בתבנית סוג|מספר|סכום)")]
     ClosingLine(String),
+    #[error(transparent)]
+    TaxAllocation(#[from] auden_core::tax_allocation::TaxAllocationError),
     #[error("תא לא תקין: {0} (בתבנית מספרי כרטיסים|שדה|ערך)")]
     Cell(String),
 }

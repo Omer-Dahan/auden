@@ -210,6 +210,21 @@ impl BookDb {
             return Err(AdminError::EmptyReason.into());
         }
         let tx = self.write()?;
+        self.cancel_within(&tx, kind, number, date, user, reason)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The work of [`Self::cancel_document`] inside a transaction of the caller.
+    pub(crate) fn cancel_within(
+        &self,
+        tx: &Connection,
+        kind: DocumentKind,
+        number: u32,
+        date: NaiveDate,
+        user: &str,
+        reason: &str,
+    ) -> Result<(), StoreError> {
         let document = self.find_document(kind, number)?;
         if document.cancelled_on.is_some() {
             return Err(AdminError::Cancelled.into());
@@ -229,7 +244,7 @@ impl BookDb {
         };
         // The invoice of a deferred payment lets its receipt go, which frees the money again.
         if let Some(receipt) = self.payment_receipt(&document)? {
-            release_payment(&tx, &document, receipt, user, reason)?;
+            release_payment(tx, &document, receipt, user, reason)?;
         }
         if exists("SELECT EXISTS (SELECT 1 FROM document_closing WHERE document_id = ?1)")? {
             return Err(AdminError::Closed.into());
@@ -241,7 +256,7 @@ impl BookDb {
             return Err(AdminError::Referenced.into());
         }
         if document.posted {
-            reverse_entry(&tx, kind.label(), number, date, reason)?;
+            reverse_entry(tx, kind.label(), number, date, reason)?;
         }
         tx.execute(
             "INSERT INTO document_cancellation (document_id, date, reason) VALUES (?1, ?2, ?3)",
@@ -254,8 +269,7 @@ impl BookDb {
             number,
             reason,
         };
-        audit(&tx, &act, None)?;
-        tx.commit()?;
+        audit(tx, &act, None)?;
         Ok(())
     }
 
@@ -456,7 +470,7 @@ pub(crate) fn reversed(lines: Vec<JournalLine>) -> Vec<JournalLine> {
         .collect()
 }
 
-fn require_signed(user: &str, reason: &str) -> Result<(), AdminError> {
+pub(crate) fn require_signed(user: &str, reason: &str) -> Result<(), AdminError> {
     if reason.trim().is_empty() {
         return Err(AdminError::EmptyReason);
     }
