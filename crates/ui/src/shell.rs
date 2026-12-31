@@ -1063,7 +1063,9 @@ impl Render for Shell {
         let land = match self.page {
             Page::Documents => self.documents.update(cx, |view, cx| view.take_land(cx)),
             Page::Receipts => self.receipts.update(cx, |view, _| view.take_land()),
-            Page::Deposits => self.deposits.update(cx, |view, _| view.take_land()),
+            Page::Deposits => self
+                .deposits
+                .update(cx, |view, cx| view.take_land(window, cx)),
             _ => None,
         };
         if let Some(land) = land {
@@ -1872,5 +1874,60 @@ mod tests {
         assert!(accounts.cash.is_some() && accounts.cheque.is_some() && accounts.bank.is_some());
         let banks = book.list_bank_accounts().unwrap();
         assert_eq!(Some(banks[0].ledger), accounts.bank);
+    }
+
+    #[gpui::test]
+    fn a_due_date_is_corrected_with_the_keys_only(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (shell, cx) = open(cx, dir.path(), "");
+        let (deposits, source) = shell.read_with(cx, |shell, _| {
+            (
+                shell.deposits.clone(),
+                (shell.source.db.clone(), shell.source.book.clone()),
+            )
+        });
+        let keys = |cx: &mut VisualTestContext, keys: &'static str| {
+            press(cx, keys);
+            cx.run_until_parked();
+        };
+        let state = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            deposits.read_with(cx, |view, cx| view.cheque_state(cx))
+        };
+        let today = chrono::Local::now().date_naive();
+        deposits.update(cx, |view, cx| view.sample(today, cx));
+        let book = crate::reports::open_book(&source.0, &source.1.unwrap()).unwrap();
+        let go = |cx: &mut VisualTestContext| {
+            shell.update(cx, |shell, cx| {
+                shell.go(Target::Deposits(crate::deposits::Tab::Cheques), cx)
+            });
+            cx.run_until_parked();
+        };
+
+        go(cx);
+        // The overdue cheques lead the list.
+        assert_eq!(state(cx).0[..2], [50_101, 50_102]);
+        keys(cx, "down enter");
+        assert_eq!(state(cx).1, Some(false));
+        keys(cx, "escape");
+        assert_eq!(state(cx).1, None);
+        // The focus is back on the row that was open.
+        keys(cx, "enter");
+        let later = today + chrono::Days::new(40);
+        cx.simulate_input(&crate::documents::day(later));
+        keys(cx, "enter");
+        assert_eq!(state(cx).1, None);
+        let audit = book.cheque_audit_log().unwrap();
+        assert_eq!((audit[0].number, audit[0].new_due), (50_102, later));
+        assert_eq!(state(cx).0.last(), Some(&50_102));
+
+        // A deposited cheque is warned about.
+        keys(cx, "f9");
+        keys(cx, "space ctrl-enter");
+        go(cx);
+        deposits.update(cx, |view, cx| view.list_every_state(cx));
+        cx.run_until_parked();
+        keys(cx, "home enter");
+        assert_eq!(state(cx).1, Some(true));
     }
 }

@@ -259,7 +259,7 @@ fn target(category: &str, command: &str) -> Option<Target> {
         ("קופה", "העתקת הפקדות" | "ביטול הפקדות") | ("קופה" | "דוחות", "דוח הפקדות") => {
             Target::Deposits(deposits::Tab::Report)
         }
-        ("הנהלת חשבונות" | "דוחות", "דוח שיקים") => {
+        ("הנהלת חשבונות" | "דוחות", "דוח שיקים") | (_, "תיקון תאריכי פרעון") => {
             Target::Deposits(deposits::Tab::Cheques)
         }
         ("דוחות", "דוח מע\"מ") => Target::Report("vat"),

@@ -294,7 +294,9 @@ Both screenshots come from the demo data of `crates/ui/tools/screenshot.sh`.
 - The window opens on a launcher of all businesses: cards with the open balance and open documents count, search, "עוסק חדש", and a "…" menu per card for edit and delete.
 - Entering a business opens its workspace on the dashboard: open balance, overdue, income this month, VAT to pay, and quick actions for a new invoice or receipt.
 - One horizontal category bar runs across the top, in the traditional menu order. A category drops down its commands; built pages open, unbuilt ones stay dimmed "בקרוב".
-- Screens so far: launcher, dashboard, customers, documents and the new-invoice form, receipts, expenses, sales reports, reports, bank and settings.
+- Screens so far: launcher, dashboard, customers, documents and the new-invoice form, receipts, expenses, sales reports, reports, the ledger, the deposit book, bank and settings.
+- The ledger (כרטסת) shows one account or a range of accounts for a period, opens the journal entry behind a line, exports to CSV and prints.
+- The deposit book (הפקדות) records deposits of the cheques and cash that wait, cancels and re-creates them, and lists the cheques with the overdue ones first; a due date is corrected from the keyboard, with a warning when the cheque was already deposited.
 - The bank page shows a statement beside the ledger balance: statement files are read from the window, proposed matches are approved with Enter, a row is matched by hand or gets a journal entry of its own, a match is undone with a reason, and the reconciliation report exports to CSV. A bank account is still defined with `auden bank add`.
 - Everything is Hebrew and right-to-left; `AUDEN_THEME=dark` switches the palette and `AUDEN_DIR=ltr` flips the direction for layout tests.
 - Printing a document to HTML and PDF lives only in the window; the CLI has no print command. The window also exports four reports and three sales views as CSV.
@@ -349,7 +351,7 @@ The product is built around one book per business. This is where it stands and w
 - Retainers and projects with a per-project report
 - Users, roles and audit tables
 - Backup and restore with VACUUM INTO, CSV export
-- Desktop UI: launcher, dashboard, customers, documents and the new-invoice form, receipts, expenses, sales reports, reports, settings, bank statements and reconciliation
+- Desktop UI: launcher, dashboard, customers, documents and the new-invoice form, receipts, expenses, sales reports, reports, the ledger, the deposit book and cheques, settings, bank statements and reconciliation
 - PDF and HTML document printing from the desktop app
 
 </td>
@@ -361,7 +363,7 @@ The product is built around one book per business. This is where it stands and w
 - Exchange rates: intake and update
 - Initialization lists and company data: companies, periods, currencies, countries
 - Maintenance: import and export with other programs, moving data between computers, year transfer, card import from text files
-- Desktop UI for the remaining command groups: deposits and cheques, cash register, retainers, projects, items, users and roles, backup, export, document administration
+- Desktop UI for the remaining command groups: cash register, retainers, projects, items, users and roles, backup, export, document administration
 - Windows build, rendering and input verification
 - Login and permission enforcement; audit rows for opening-balance edits and for settings changes made in the window
 

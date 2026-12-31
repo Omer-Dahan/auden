@@ -18,9 +18,9 @@
 # On expenses new|new-filled|new-saved opens the invoice form, fills it, and saves it.
 # On ledger empty|account|drafts|account-export picks an account with no movements, the bank
 # account, one a draft touches, or writes the bank account's CSV file.
-# On deposits, with AUDEN_DEMO=1, new|new-marked|new-saved|cheques|list|cancel shows the cheques
-# that wait, two marked, a stored deposit, the cheques, the deposits and the cancellation question;
-# setup shows the accounts form.
+# On deposits, with AUDEN_DEMO=1, new|new-marked|new-saved|cheques|due|list|cancel shows the
+# cheques that wait, two marked, a stored deposit, the cheques, a due date correction, the deposits
+# and the cancellation question; setup shows the accounts form.
 # On reports trial-balance|pnl|vat|aging picks the report; with an -export suffix its CSV file is
 # written to AUDEN_EXPORT_DIR.
 # On card-match, with AUDEN_DEMO=1, empty|difference|balanced|matched|report shows that state

@@ -1,5 +1,5 @@
 //! The deposits page (הפקדות וצ'קים): what waits to be taken to the bank, the cheques by due
-//! date, and the deposits of a period. A book that lacks the accounts a deposit posts to is asked
+//! date with the correction of one, and the deposits of a period. A book that lacks the accounts a deposit posts to is asked
 //! for them here.
 
 use std::collections::{HashMap, HashSet};
@@ -23,11 +23,13 @@ use crate::doc_new::{self, FormKey};
 use crate::documents::{day, ils, parse_day};
 use crate::field::{AccountPicker, Field, Picked};
 use crate::journal;
-use crate::kit::{self, Icon, Tone, Variant, ltr, t};
+use crate::kit::{self, Icon, RowNav, Tone, Variant, ltr, t};
 use crate::reports::open_book;
 use crate::theme as th;
 
 const KEYS: &str = "רווח לסימון שורה, חצים בין השורות, Ctrl+Enter לרישום ההפקדה, Esc לניקוי הסימון";
+
+const CHEQUE_KEYS: &str = "חצים בין הצ'קים, Enter לתיקון תאריך הפירעון";
 
 const KINDS: [DepositKind; 2] = [DepositKind::Cheque, DepositKind::Cash];
 
@@ -38,6 +40,21 @@ const ROLES: [(&str, &str, u32); 3] = [
     ("חשבון צ'קים", "צ'קים לפרעון", 1030),
     ("חשבון בנק בהנהלת החשבונות", "בנק", 1020),
 ];
+/// The state filter of the cheques; the first is the default.
+const STATES: [(&str, Option<ChequeState>); 6] = [
+    ("פתוחים", Some(ChequeState::Open)),
+    ("כל המצבים", None),
+    ("הופקדו", Some(ChequeState::Deposited)),
+    ("נפרעו", Some(ChequeState::Paid)),
+    ("חזרו", Some(ChequeState::Bounced)),
+    ("בוטלו", Some(ChequeState::Cancelled)),
+];
+const DIRECTIONS: [(&str, Option<ChequeDirection>); 3] = [
+    ("נכנסים ויוצאים", None),
+    ("נכנסים", Some(ChequeDirection::Received)),
+    ("יוצאים", Some(ChequeDirection::Issued)),
+];
+
 const CASH: usize = 0;
 const CHEQUE: usize = 1;
 const BANK: usize = 2;
@@ -99,6 +116,18 @@ struct Cancel {
     failed: Option<String>,
 }
 
+/// The correction of one due date, while its dialog is open.
+struct Due {
+    key: ChequeKey,
+    id: i64,
+    name: String,
+    old: NaiveDate,
+    /// A received cheque that a deposit already took to the bank.
+    deposited: bool,
+    date: Entity<Field>,
+    failed: Option<String>,
+}
+
 pub struct Deposits {
     db: PathBuf,
     book: Option<String>,
@@ -114,7 +143,16 @@ pub struct Deposits {
     checks: HashMap<i64, FocusHandle>,
     /// The focus goes to the first box, once it is drawn.
     landing: bool,
-    every_cheque: bool,
+    /// Places in `STATES` and `DIRECTIONS`.
+    state: usize,
+    direction: usize,
+    /// The last due date listed, and part of a number or a name. Both may be empty.
+    until: Entity<Field>,
+    search: Entity<Field>,
+    nav: RowNav,
+    /// The cheque row the focus returns to.
+    row: Option<i64>,
+    due: Option<Due>,
     from: Entity<Field>,
     to: Entity<Field>,
     listed: Result<Vec<Deposit>, String>,
@@ -162,6 +200,14 @@ fn read(book: &BookDb) -> Result<Loaded, StoreError> {
     })
 }
 
+/// The id of a cheque row, the same as the deposit line for a received one.
+fn row_id(cheque: ChequeKey) -> i64 {
+    match cheque {
+        ChequeKey::Received { receipt, line } => key(ReceiptLineRef { receipt, line }),
+        ChequeKey::Issued(id) => -id,
+    }
+}
+
 /// The received cheques still in the till.
 fn waiting_cheques(rows: &[ChequeRow]) -> impl Iterator<Item = Item> {
     rows.iter().filter_map(|row| {
@@ -186,8 +232,9 @@ fn cheque_name(number: u64, bank: u32, branch: u32) -> String {
     ltr(format!("{number} ({bank}-{branch})"))
 }
 
-fn state_name(row: &ChequeRow) -> (&'static str, Tone) {
+fn state_name(row: &ChequeRow, today: NaiveDate) -> (&'static str, Tone) {
     match row.state {
+        ChequeState::Open if row.cheque.due < today => ("פתוח, המועד עבר", Tone::Warn),
         ChequeState::Open => ("פתוח", Tone::Neutral),
         ChequeState::Deposited => ("הופקד", Tone::Ok),
         ChequeState::Paid => ("נפרע", Tone::Ok),
@@ -211,6 +258,11 @@ impl Deposits {
             field
         });
         let [date, from, to] = dates;
+        let [until, search] = [true, false].map(|latin| {
+            let field = cx.new(|cx| Field::new(latin, cx));
+            cx.observe(&field, |_, _, cx| cx.notify()).detach();
+            field
+        });
         let pickers: [Entity<AccountPicker>; 3] = std::array::from_fn(|role| {
             let picker = cx.new(|cx| AccountPicker::new("חשבון חדש", cx));
             cx.subscribe(&picker, move |this: &mut Self, _, &Picked(code), cx| {
@@ -233,7 +285,13 @@ impl Deposits {
             marked: HashSet::new(),
             checks: HashMap::new(),
             landing: false,
-            every_cheque: false,
+            state: 0,
+            direction: 0,
+            until,
+            search,
+            nav: RowNav::default(),
+            row: None,
+            due: None,
             from,
             to,
             listed: Ok(Vec::new()),
@@ -257,7 +315,13 @@ impl Deposits {
         self.kind = 0;
         self.bank = 0;
         self.deferred = false;
-        self.every_cheque = false;
+        self.state = 0;
+        self.direction = 0;
+        self.nav = RowNav::default();
+        self.row = None;
+        for field in [&self.until, &self.search] {
+            field.update(cx, |f, cx| f.set("", cx));
+        }
         self.marked.clear();
         self.chosen = [None; 3];
         for field in &self.numbers {
@@ -274,15 +338,17 @@ impl Deposits {
     /// The book may have changed since the last visit.
     pub fn visit(&mut self, cx: &mut Context<Self>) {
         self.cancel = None;
+        self.due = None;
         self.failed = None;
         self.done = None;
         self.reload(cx);
     }
 
-    /// Arrive on `tab` from elsewhere: the deposit form starts on its first line.
+    /// Arrive on `tab` from elsewhere: the deposit form and the cheques start on their first line.
     pub fn enter(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.show_tab(tab, cx);
-        self.landing = tab == Tab::New;
+        self.row = None;
+        self.landing = tab != Tab::Report;
     }
 
     fn show_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
@@ -351,19 +417,38 @@ impl Deposits {
         cx.notify();
     }
 
-    /// The first box of the form, once after it was entered or a deposit was stored.
-    pub fn take_land(&mut self) -> Option<FocusHandle> {
-        if !std::mem::take(&mut self.landing) || self.tab != Tab::New {
+    /// The first box of the form, or the cheque row, once after it was entered or changed.
+    pub fn take_land(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<FocusHandle> {
+        if !std::mem::take(&mut self.landing) {
             return None;
         }
         let Some(Ok(data)) = &self.data else {
             return None;
         };
-        if !data.ready() {
-            return None;
+        match self.tab {
+            Tab::New if data.ready() => {
+                let offered = self.offered(data);
+                let marked = offered.iter().find(|item| self.marked.contains(&item.id));
+                let first = marked.or_else(|| offered.first())?.id;
+                self.checks.get(&first).cloned()
+            }
+            Tab::Cheques => {
+                let shown = self.listed_cheques(data, cx);
+                let ids: Vec<i64> = shown.iter().map(|row| row_id(row.key)).collect();
+                let back = self.row.take().filter(|id| ids.contains(id));
+                let id = back.or_else(|| ids.first().copied())?;
+                // After the frame: by then the rows are drawn.
+                cx.defer_in(window, move |this, window, cx| {
+                    this.nav.focus(id, window, cx)
+                });
+                None
+            }
+            _ => None,
         }
-        let first = self.offered(data).first()?.id;
-        self.checks.get(&first).cloned()
     }
 
     fn toggle(&mut self, id: i64, cx: &mut Context<Self>) {
@@ -665,9 +750,10 @@ impl Deposits {
         }
     }
 
-    /// `AUDEN_DIALOG=setup|new|new-marked|new-saved|cheques|list|cancel` with `AUDEN_DEMO=1`: the
-    /// accounts form, cheques that wait, two of them marked, a stored deposit, the cheques, the
-    /// deposits of the year, and the question that cancels one.
+    /// `AUDEN_DIALOG=setup|new|new-marked|new-saved|cheques|due|list|cancel` with `AUDEN_DEMO=1`:
+    /// the accounts form, cheques that wait, two of them marked, a stored deposit, the cheques, the
+    /// due date correction of a deposited one, the deposits of the year, and the question that
+    /// cancels one.
     pub fn script(&mut self, step: &str, window: &mut Window, cx: &mut Context<Self>) {
         let demo = std::env::var("AUDEN_DEMO").is_ok_and(|v| v == "1");
         let known = [
@@ -675,6 +761,7 @@ impl Deposits {
             "new-marked",
             "new-saved",
             "cheques",
+            "due",
             "list",
             "cancel",
         ];
@@ -689,7 +776,7 @@ impl Deposits {
         }
         self.reload(cx);
         let tab = match step {
-            "cheques" => Tab::Cheques,
+            "cheques" | "due" => Tab::Cheques,
             "list" | "cancel" => Tab::Report,
             _ => Tab::New,
         };
@@ -700,14 +787,21 @@ impl Deposits {
         let first_two: Vec<i64> = self.offered(data).iter().take(2).map(|i| i.id).collect();
         match step {
             "new-marked" => self.marked = first_two.into_iter().collect(),
-            "new-saved" | "list" | "cancel" => {
-                self.marked = first_two.into_iter().collect();
+            "new-saved" | "due" | "list" | "cancel" => {
+                self.marked = first_two.iter().copied().collect();
                 self.save(cx);
                 if step == "cancel" {
                     self.ask(DepositKind::Cheque, 1, window, cx);
                 }
                 if step != "new-saved" {
                     self.done = None;
+                }
+                if step == "due" {
+                    // Every state, so the deposited cheque stays behind the dialog.
+                    self.state = 1;
+                    if let Some(&id) = first_two.first() {
+                        self.ask_due(id, window, cx);
+                    }
                 }
             }
             _ => {}
@@ -935,26 +1029,77 @@ impl Deposits {
             .into_any_element()
     }
 
-    fn cheques(&self, data: &Loaded, cx: &mut Context<Self>) -> Div {
-        let switch = kit::toggle("deposit-every-cheque", self.every_cheque).on_click(cx.listener(
-            |this, _, _, cx| {
-                this.every_cheque = !this.every_cheque;
-                cx.notify();
-            },
-        ));
-        let controls = kit::card().child(
-            kit::filter_bar().child(kit::labelled("להציג גם צ'קים שנסגרו", div().child(switch))),
-        );
-        let shown: Vec<&ChequeRow> = data
-            .cheques
+    /// The cheques the filters leave, the earliest due first, so that overdue ones lead.
+    fn listed_cheques<'a>(&self, data: &'a Loaded, cx: &gpui::App) -> Vec<&'a ChequeRow> {
+        let state = STATES[self.state].1;
+        let direction = DIRECTIONS[self.direction].1;
+        // A date that does not read limits nothing; the filter says why.
+        let until = parse_day(self.until.read(cx).text()).ok().flatten();
+        let search = self.search.read(cx).text().trim();
+        data.cheques
             .iter()
-            .filter(|row| self.every_cheque || row.state == ChequeState::Open)
-            .collect();
+            .filter(|row| {
+                let cheque = &row.cheque;
+                state.is_none_or(|s| row.state == s)
+                    && direction.is_none_or(|d| cheque.direction == d)
+                    && until.is_none_or(|date| cheque.due <= date)
+                    && (cheque.party.contains(search) || cheque.number.to_string().contains(search))
+            })
+            .collect()
+    }
+
+    fn cheque_filters(&self, cx: &mut Context<Self>) -> Div {
+        let view = cx.entity();
+        let states = kit::combo(
+            "cheque-state",
+            kit::choices(STATES.map(|s| t(s.0))),
+            self.state,
+            move |i, _, cx| {
+                view.update(cx, |this, cx| {
+                    this.state = i;
+                    cx.notify();
+                })
+            },
+        );
+        let view = cx.entity();
+        let directions = kit::combo(
+            "cheque-direction",
+            kit::choices(DIRECTIONS.map(|d| t(d.0))),
+            self.direction,
+            move |i, _, cx| {
+                view.update(cx, |this, cx| {
+                    this.direction = i;
+                    cx.notify();
+                })
+            },
+        );
+        let row = kit::filter_bar()
+            .child(kit::labelled("מצב", div().w(px(150.)).child(states)))
+            .child(kit::labelled("כיוון", div().w(px(170.)).child(directions)))
+            .child(kit::labelled(
+                "פירעון עד",
+                div().w(px(140.)).child(self.until.clone()),
+            ))
+            .child(kit::labelled(
+                "מספר או שם",
+                div().w(px(220.)).child(self.search.clone()),
+            ));
+        let error = parse_day(self.until.read(cx).text()).err();
+        kit::card()
+            .child(row)
+            .children(error.map(|e| kit::small(t(&e)).text_color(th::danger())))
+    }
+
+    fn cheques(&self, data: &Loaded, cx: &mut Context<Self>) -> Div {
+        let page = kit::groups().child(self.cheque_filters(cx));
+        let shown = self.listed_cheques(data, cx);
         if shown.is_empty() {
-            let why = "אין צ'קים פתוחים. צ'ק שיירשם בקבלה יופיע כאן";
-            return kit::groups()
-                .child(controls)
-                .child(kit::empty_state(Icon::Book, t(why), None));
+            let why = if data.cheques.is_empty() {
+                "אין עדיין צ'קים. צ'ק שיירשם בקבלה יופיע כאן"
+            } else {
+                "אין צ'קים שמתאימים לסינון"
+            };
+            return page.child(kit::empty_state(Icon::Book, t(why), None));
         }
         let sum = |direction| {
             let of = shown.iter().filter(|r| r.cheque.direction == direction);
@@ -965,27 +1110,51 @@ impl Deposits {
             ltr(ils(sum(ChequeDirection::Received))),
             ltr(ils(sum(ChequeDirection::Issued)))
         );
-        let rows = shown
-            .iter()
-            .map(|row| {
+        let today = chrono::Local::now().date_naive();
+        let ids: Vec<i64> = shown.iter().map(|row| row_id(row.key)).collect();
+        let rows = self
+            .nav
+            .rows(&ids, cx)
+            .into_iter()
+            .zip(&shown)
+            .map(|(nav, row)| {
                 let cheque = &row.cheque;
                 let number = cheque_name(cheque.number, cheque.bank, cheque.branch);
                 let direction = match cheque.direction {
                     ChequeDirection::Received => "נכנס",
                     ChequeDirection::Issued => "יוצא",
                 };
-                let (state, tone) = state_name(row);
-                vec![
+                let (state, tone) = state_name(row, today);
+                let id = nav.id();
+                let mut actions = vec![t("תיקון תאריך פירעון")];
+                if cheque.direction == ChequeDirection::Received && row.state == ChequeState::Open {
+                    actions.push(t("מעבר להפקדה"));
+                }
+                let view = cx.entity();
+                let more = kit::more_in_row(
+                    format!("cheque-more-{id}").into(),
+                    nav.is_current(),
+                    kit::choices(actions),
+                    move |i, window, cx| {
+                        view.update(cx, |this, cx| match i {
+                            0 => this.ask_due(id, window, cx),
+                            _ => this.mark_for_deposit(id, cx),
+                        })
+                    },
+                );
+                let cells = vec![
                     kit::date(cheque.due).into_any_element(),
                     div().child(t(&number)).into_any_element(),
                     div().child(t(direction)).into_any_element(),
                     div().child(t(&cheque.party)).into_any_element(),
                     kit::money(cheque.amount).into_any_element(),
                     kit::status(t(state), tone).into_any_element(),
-                ]
+                    more.into_any_element(),
+                ];
+                (nav, cells)
             })
             .collect();
-        let headers = [
+        let mut headers = [
             "פירעון",
             "צ'ק (בנק-סניף)",
             "כיוון",
@@ -995,12 +1164,99 @@ impl Deposits {
         ]
         .map(t)
         .to_vec();
-        let table = kit::table(headers, &[1.1, 1.6, 0.7, 1.8, 1.1, 1.0], &[0, 4], rows)
-            .font_features(th::tabular());
-        kit::groups()
-            .child(controls)
-            .child(kit::strong(t(&sums)))
+        headers.push("".into());
+        let view = cx.entity();
+        let table = kit::table_nav(
+            headers,
+            &[1.1, 1.6, 0.6, 1.6, 1.1, 1.6, 0.4],
+            &[0, 4],
+            rows,
+            move |id, window, cx| view.update(cx, |this, cx| this.ask_due(id, window, cx)),
+        )
+        .font_features(th::tabular());
+        page.child(kit::strong(t(&sums)))
             .child(table)
+            .child(kit::note(t(CHEQUE_KEYS)))
+    }
+
+    /// Opens the due date correction of the cheque row `id`.
+    fn ask_due(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        kit::close_menu();
+        let Some(Ok(data)) = &self.data else {
+            return;
+        };
+        let Some(row) = data.cheques.iter().find(|row| row_id(row.key) == id) else {
+            return;
+        };
+        let cheque = &row.cheque;
+        let date = cx.new(|cx| Field::new(true, cx));
+        let focus = date.focus_handle(cx);
+        self.due = Some(Due {
+            key: row.key,
+            id,
+            name: cheque_name(cheque.number, cheque.bank, cheque.branch),
+            old: cheque.due,
+            deposited: cheque.direction == ChequeDirection::Received
+                && matches!(row.state, ChequeState::Deposited | ChequeState::Paid),
+            date,
+            failed: None,
+        });
+        self.done = None;
+        cx.defer_in(window, move |_, window, cx| window.focus(&focus, cx));
+        cx.notify();
+    }
+
+    fn close_due(&mut self, cx: &mut Context<Self>) {
+        if let Some(due) = self.due.take() {
+            self.row = Some(due.id);
+            self.landing = true;
+            cx.notify();
+        }
+    }
+
+    fn save_due(&mut self, cx: &mut Context<Self>) {
+        let Some(due) = &self.due else {
+            return;
+        };
+        let saved = parse_day(due.date.read(cx).text())
+            .and_then(|date| date.ok_or_else(|| "יש למלא את התאריך".to_owned()))
+            .and_then(|date| {
+                let book = self.open()?;
+                book.set_cheque_due_date(due.key, date, &journal::user())
+                    .map_err(|e| e.to_string())
+            });
+        match saved {
+            Ok(cheque) => {
+                self.done = Some(format!(
+                    "תאריך הפירעון של צ'ק {} תוקן ל-{}",
+                    due.name,
+                    ltr(day(cheque.due))
+                ));
+                self.close_due(cx);
+                self.reload(cx);
+            }
+            Err(e) => {
+                if let Some(due) = &mut self.due {
+                    due.failed = Some(e);
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    /// To the deposit form with this cheque marked.
+    fn mark_for_deposit(&mut self, id: i64, cx: &mut Context<Self>) {
+        kit::close_menu();
+        self.show_tab(Tab::New, cx);
+        self.kind = 0;
+        self.marked = HashSet::from([id]);
+        // A cheque that falls due after the deposit date is listed only with the switch.
+        if let (Ok(date), Some(Ok(data))) = (self.day_of(0), &self.data) {
+            let later = waiting_cheques(&data.cheques).any(|i| i.id == id && i.date > date);
+            self.deferred |= later;
+        }
+        self.reload(cx);
+        self.landing = true;
     }
 
     fn report(&self, data: &Loaded, cx: &mut Context<Self>) -> Div {
@@ -1090,8 +1346,62 @@ impl Deposits {
             .child(table)
     }
 
-    /// The cancellation question, while it is open.
+    fn due_dialog(&self, due: &Due, cx: &mut Context<Self>) -> Div {
+        let confirm = kit::button("cheque-due-save", t("שמירת התאריך"), Variant::Primary)
+            .on_click(cx.listener(|this, _, _, cx| this.save_due(cx)));
+        let back = kit::button("cheque-due-back", t("חזרה"), Variant::Standard)
+            .on_click(cx.listener(|this, _, _, cx| this.close_due(cx)));
+        let now = format!("תאריך הפירעון הרשום: {}", ltr(day(due.old)));
+        let boxed = div().w(px(140.)).child(due.date.clone());
+        let mut rows = vec![
+            div().px(px(th::S_16)).child(kit::note(t(&now))),
+            div()
+                .px(px(th::S_16))
+                .child(kit::labelled("תאריך פירעון חדש", boxed)),
+        ];
+        if due.deposited {
+            let warning = "הצ'ק כבר הופקד. התיקון לא משנה את ההפקדה ואת פקודת היומן";
+            rows.push(
+                div()
+                    .px(px(th::S_16))
+                    .child(kit::status(t(warning), Tone::Warn)),
+            );
+        }
+        let title = format!("תיקון פירעון, צ'ק {}", due.name);
+        let view = cx.entity();
+        let dialog = kit::form_dialog(
+            "cheque-due",
+            &self.dialog_focus,
+            t(&title),
+            [back, confirm],
+            due.failed.as_deref().map(t),
+            rows,
+            move |cx| view.update(cx, |this, cx| this.close_due(cx)),
+        );
+        dialog.capture_key_down(cx.listener(|this, event, window, cx| {
+            let typing = this
+                .due
+                .as_ref()
+                .is_some_and(|due| due.date.focus_handle(cx).is_focused(window));
+            let taken = match doc_new::form_key(event, cx) {
+                Some(FormKey::Save) => true,
+                // Enter on a button is the button's.
+                Some(FormKey::Next) => typing,
+                _ => false,
+            };
+            if taken {
+                this.save_due(cx);
+                cx.stop_propagation();
+                window.prevent_default();
+            }
+        }))
+    }
+
+    /// The due date correction or the cancellation question, while one is open.
     pub fn dialog(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+        if let Some(due) = &self.due {
+            return Some(self.due_dialog(due, cx));
+        }
         let ask = self.cancel.as_ref()?;
         let confirm = kit::button("deposit-confirm", t("ביטול ההפקדה"), Variant::Primary)
             .on_click(cx.listener(|this, _, _, cx| this.confirm(cx)));
@@ -1221,6 +1531,21 @@ impl Deposits {
     pub fn state(&self) -> (usize, bool) {
         let ready = matches!(&self.data, Some(Ok(data)) if data.ready());
         (self.marked.len(), !ready)
+    }
+
+    /// The cheques listed, by number, and whether an open due date dialog warns.
+    pub fn cheque_state(&self, cx: &gpui::App) -> (Vec<u64>, Option<bool>) {
+        let Some(Ok(data)) = &self.data else {
+            return (Vec::new(), None);
+        };
+        let shown = self.listed_cheques(data, cx);
+        let numbers = shown.iter().map(|row| row.cheque.number).collect();
+        (numbers, self.due.as_ref().map(|due| due.deposited))
+    }
+
+    pub fn list_every_state(&mut self, cx: &mut Context<Self>) {
+        self.state = 1;
+        cx.notify();
     }
 
     pub fn type_bank(&mut self, numbers: [&str; 3], cx: &mut Context<Self>) {
