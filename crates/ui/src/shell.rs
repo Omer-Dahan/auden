@@ -802,7 +802,15 @@ impl Render for Shell {
                 let all = cx.listener(|this, _, _, cx| this.show(Page::Documents, cx));
                 let first = cx.listener(|this, _, _, cx| this.act("new_invoice", cx));
                 let settings = cx.listener(|this, _, _, cx| this.show(Page::Settings, cx));
-                dashboard::body(&self.dashboard, all, first, settings)
+                let waiting = cx.listener(|this, _, _, cx| {
+                    this.show(Page::Documents, cx);
+                    this.documents.update(cx, |view, cx| view.show_pending(cx));
+                });
+                let missing = cx.listener(|this, _, _, cx| {
+                    this.show(Page::Expenses, cx);
+                    this.expenses.update(cx, |view, cx| view.show_missing(cx));
+                });
+                dashboard::body(&self.dashboard, waiting, missing, all, first, settings)
             }
             Page::Customers => {
                 let (buttons, body) = self.customers.update(cx, |view, cx| {

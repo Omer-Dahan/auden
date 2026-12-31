@@ -62,6 +62,20 @@ pub(crate) fn find(
     Ok(found)
 }
 
+/// Whether the customer of this document still waits for its allocation number: one is needed,
+/// or may be, and none arrived. A refusal is a decision to take, not a wait.
+pub(crate) fn waits_for_number(document: &Document, allocation: Option<&AllocationEntry>) -> bool {
+    use AllocationStatus::{Error, NeedsDetails, Pending, Unknown};
+
+    !document.is_cancelled()
+        && allocation.is_some_and(|entry| {
+            matches!(
+                entry.allocation.status,
+                NeedsDetails | Pending | Unknown | Error
+            )
+        })
+}
+
 /// Every issued document and the customers' names, as read from the book.
 struct Loaded {
     documents: Vec<Document>,
@@ -82,6 +96,8 @@ pub struct Documents {
     loaded: Result<Loaded, String>,
     /// 0 is every type, then `DocumentKind::ALL` in order.
     kind: usize,
+    /// Only the documents waiting for an allocation number.
+    pending: bool,
     from: Entity<Field>,
     to: Entity<Field>,
     /// The document being looked at; `None` shows the list.
@@ -111,6 +127,7 @@ impl Documents {
             book,
             loaded: Err(String::new()),
             kind: 0,
+            pending: false,
             from: new_field(cx),
             to: new_field(cx),
             shown: None,
@@ -164,10 +181,23 @@ impl Documents {
 
     pub fn open_book(&mut self, book: Option<String>, cx: &mut Context<Self>) {
         self.book = book;
-        self.kind = 0;
-        self.from.update(cx, |f, cx| f.set("", cx));
-        self.to.update(cx, |f, cx| f.set("", cx));
+        self.reset_filters(cx);
         self.visit(cx);
+    }
+
+    fn reset_filters(&mut self, cx: &mut Context<Self>) {
+        self.kind = 0;
+        self.pending = false;
+        for field in [&self.from, &self.to] {
+            field.update(cx, |f, cx| f.set("", cx));
+        }
+        cx.notify();
+    }
+
+    /// The list of the documents waiting for an allocation number, whatever their type and date.
+    pub fn show_pending(&mut self, cx: &mut Context<Self>) {
+        self.reset_filters(cx);
+        self.pending = true;
     }
 
     pub fn show(&mut self, id: i64, cx: &mut Context<Self>) {
@@ -480,12 +510,25 @@ impl Documents {
                 })
             },
         );
+        let view = cx.entity();
+        let waiting = kit::combo(
+            "document-allocation",
+            kit::choices(vec![t("כל המסמכים"), t("ממתינים למספר")]),
+            usize::from(self.pending),
+            move |i, _, cx| {
+                view.update(cx, |this, cx| {
+                    this.pending = i == 1;
+                    cx.notify();
+                })
+            },
+        );
         let date = |label: &str, error: Option<String>, field: &Entity<Field>| {
             let error = error.map(|e| kit::small(t(&e)).text_color(th::danger()));
             kit::labelled(label, div().w(px(140.)).child(field.clone())).children(error)
         };
         let row = kit::filter_bar()
             .child(kit::labelled("סוג מסמך", div().child(kind)))
+            .child(kit::labelled("הקצאה", div().child(waiting)))
             .child(date("מתאריך", from_error, &self.from))
             .child(date("עד תאריך", to_error, &self.to));
         kit::card()
@@ -504,6 +547,7 @@ impl Documents {
             .documents
             .iter()
             .filter(|d| kind.is_none_or(|k| d.content.kind == k))
+            .filter(|d| !self.pending || waits_for_number(d, loaded.allocations.get(&d.id)))
             .filter(|d| from.is_none_or(|day| d.content.date >= day))
             .filter(|d| to.is_none_or(|day| d.content.date <= day))
             .collect();
@@ -520,14 +564,8 @@ impl Documents {
             })
             .collect();
         let found = if rows.is_empty() {
-            let clear =
-                kit::clear_filter("documents-clear").on_click(cx.listener(|this, _, _, cx| {
-                    this.kind = 0;
-                    for field in [&this.from, &this.to] {
-                        field.update(cx, |f, cx| f.set("", cx));
-                    }
-                    cx.notify();
-                }));
+            let clear = kit::clear_filter("documents-clear")
+                .on_click(cx.listener(|this, _, _, cx| this.reset_filters(cx)));
             kit::no_results(t("אין מסמכים שמתאימים לסינון"), clear)
         } else {
             let headers = ["סוג", "מספר", "תאריך", "לקוח", "סה\"כ"].map(t);

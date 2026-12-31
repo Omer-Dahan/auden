@@ -584,6 +584,9 @@ fn grid(kind: Kind, table: &ReportTable) -> Div {
     };
     // The last total is the bottom line: net profit, VAT to pay, the balance.
     let bottom = table.rows.iter().rposition(|row| row.summary);
+    // The VAT table puts the input VAT without an allocation number right under its bottom line,
+    // and only when there is some.
+    let warned = bottom.filter(|_| kind == Kind::Vat).map(|n| n + 1);
     let rows = table
         .rows
         .iter()
@@ -591,9 +594,12 @@ fn grid(kind: Kind, table: &ReportTable) -> Div {
         .map(|(n, row)| {
             row.cells
                 .iter()
-                .map(|cell| {
+                .enumerate()
+                .map(|(column, cell)| {
                     let text = cell_text(cell);
-                    if row.summary {
+                    if Some(n) == warned && column == 0 {
+                        kit::status(text.into(), Tone::Warn).into_any_element()
+                    } else if row.summary {
                         kit::strong(text)
                             .font_features(th::tabular())
                             .when(Some(n) == bottom, |d| d.text_size(px(th::FS_16)))

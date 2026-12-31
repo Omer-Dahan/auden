@@ -238,10 +238,24 @@ fn read_choices(book: &BookDb) -> Result<Choices, StoreError> {
     })
 }
 
-/// The invoices of the period and supplier, and their sums.
+/// Every stored invoice. The store compares ISO text, so the ends keep four digit years.
+fn every_invoice(book: &BookDb) -> Result<Vec<ExpenseInvoice>, StoreError> {
+    let day = |year, month, day| NaiveDate::from_ymd_opt(year, month, day).unwrap_or_default();
+    book.list_expense_invoices(day(0, 1, 1), day(9999, 12, 31))
+}
+
+/// Whether the input VAT of the invoice waits for an allocation number from the supplier.
+fn missing_number(book: &BookDb, invoice: &ExpenseInvoice) -> Result<bool, StoreError> {
+    Ok(invoice.allocation.is_none()
+        && book.expense_needs_allocation(invoice.content.date, &invoice.totals)?)
+}
+
+/// The invoices of the period and supplier, and their sums; `missing` keeps only those without
+/// a required allocation number.
 fn listed(
     book: &BookDb,
     supplier: Option<i64>,
+    missing: bool,
     from: &str,
     to: &str,
 ) -> Result<(Vec<ExpenseInvoice>, ExpenseTotals), String> {
@@ -250,6 +264,15 @@ fn listed(
         .list_expense_invoices(typed(from)?, typed(to)?)
         .map_err(|e| e.to_string())?;
     invoices.retain(|i| supplier.is_none_or(|s| i.content.supplier == s));
+    if missing {
+        let mut waiting = Vec::new();
+        for invoice in invoices {
+            if missing_number(book, &invoice).map_err(|e| e.to_string())? {
+                waiting.push(invoice);
+            }
+        }
+        invoices = waiting;
+    }
     let sum = |of: fn(&ExpenseTotals) -> i64| {
         invoices
             .iter()
@@ -343,6 +366,8 @@ pub struct Expenses {
     choices: Result<Choices, String>,
     /// The supplier the list is narrowed to.
     supplier: Option<i64>,
+    /// Only the invoices missing an allocation number.
+    missing: bool,
     from: Entity<Field>,
     to: Entity<Field>,
     form: Option<Form>,
@@ -372,6 +397,7 @@ impl Expenses {
             book,
             choices: Err(String::new()),
             supplier: None,
+            missing: false,
             from: new_field(true, &day(new_year), cx),
             to: new_field(true, &day(today), cx),
             form: None,
@@ -407,6 +433,7 @@ impl Expenses {
     pub fn open_book(&mut self, book: Option<String>, cx: &mut Context<Self>) {
         self.book = book;
         self.supplier = None;
+        self.missing = false;
         self.visit(cx);
     }
 
@@ -420,25 +447,39 @@ impl Expenses {
 
     /// The book holds no expense invoice at all, whatever the filter says.
     fn stored_none(&self) -> bool {
-        self.open().is_ok_and(|book| {
-            book.list_expense_invoices(NaiveDate::MIN, NaiveDate::MAX)
-                .is_ok_and(|all| all.is_empty())
-        })
+        self.open()
+            .is_ok_and(|book| every_invoice(&book).is_ok_and(|all| all.is_empty()))
     }
 
     /// Every supplier, from the first stored invoice to the last: the list asks for both dates.
     fn clear_filter(&mut self, cx: &mut Context<Self>) {
         self.supplier = None;
-        let all = self.open().ok().and_then(|book| {
-            book.list_expense_invoices(NaiveDate::MIN, NaiveDate::MAX)
-                .ok()
-        });
-        let dates = || all.iter().flatten().map(|i| i.content.date);
-        if let (Some(first), Some(last)) = (dates().min(), dates().max()) {
+        self.missing = false;
+        let all = self.open().ok().and_then(|book| every_invoice(&book).ok());
+        self.span(all.iter().flatten().map(|i| i.content.date).collect(), cx);
+    }
+
+    /// Sets the period to run from the first of `dates` to the last.
+    fn span(&mut self, dates: Vec<NaiveDate>, cx: &mut Context<Self>) {
+        if let (Some(&first), Some(&last)) = (dates.iter().min(), dates.iter().max()) {
             self.from.update(cx, |f, cx| f.set(&day(first), cx));
             self.to.update(cx, |f, cx| f.set(&day(last), cx));
         }
         cx.notify();
+    }
+
+    /// The list of the invoices missing an allocation number, of any supplier and date.
+    pub fn show_missing(&mut self, cx: &mut Context<Self>) {
+        self.supplier = None;
+        self.missing = true;
+        let dates = self.open().ok().and_then(|book| {
+            let all = every_invoice(&book).ok()?;
+            let waiting = all
+                .iter()
+                .filter(|i| missing_number(&book, i).is_ok_and(|missing| missing));
+            Some(waiting.map(|i| i.content.date).collect())
+        });
+        self.span(dates.unwrap_or_default(), cx);
     }
 
     pub fn start_new(&mut self, cx: &mut Context<Self>) {
@@ -668,6 +709,7 @@ impl Expenses {
 
     /// Widens the filters so that an invoice of this supplier and date is listed.
     fn reveal(&mut self, supplier: i64, date: NaiveDate, cx: &mut Context<Self>) {
+        self.missing = false;
         if self.supplier.is_some_and(|s| s != supplier) {
             self.supplier = None;
         }
@@ -777,11 +819,25 @@ impl Expenses {
                 })
             },
         );
+        let view = cx.entity();
+        let waiting = kit::combo(
+            "expense-allocation-filter",
+            kit::choices(vec![t("כל החשבוניות"), t("חסר מספר")]),
+            usize::from(self.missing),
+            move |i, _, cx| {
+                view.update(cx, |this, cx| {
+                    this.missing = i == 1;
+                    this.saved = None;
+                    cx.notify();
+                })
+            },
+        );
         let dated = |label: &str, field: &Entity<Field>| {
             kit::labelled(label, div().w(px(140.)).child(field.clone()))
         };
         let filters = kit::filter_bar()
             .child(kit::labelled("ספק", div().child(supplier)))
+            .child(kit::labelled("הקצאה", div().child(waiting)))
             .child(dated("מתאריך", &self.from))
             .child(dated("עד תאריך", &self.to));
         let saved = self.saved.map(|number| {
@@ -800,6 +856,7 @@ impl Expenses {
             listed(
                 &book,
                 self.supplier,
+                self.missing,
                 self.from.read(cx).text(),
                 self.to.read(cx).text(),
             )
@@ -1198,13 +1255,21 @@ mod tests {
         };
         let content = draft.check(&choices).ok().unwrap();
         let added = book.add_expense_invoice(&content).unwrap();
-        let (invoices, totals) = listed(&book, Some(supplier), "01/01/2026", "28/12/2026").unwrap();
+        let (invoices, totals) =
+            listed(&book, Some(supplier), false, "01/01/2026", "28/12/2026").unwrap();
         assert_eq!(invoices, [added]);
         assert_eq!(
             (totals.subtotal, totals.vat, totals.total),
             (135_000, 22_500, 157_500)
         );
-        let (none, _) = listed(&book, Some(supplier + 100), "01/01/2026", "28/12/2026").unwrap();
+        let (none, _) = listed(
+            &book,
+            Some(supplier + 100),
+            false,
+            "01/01/2026",
+            "28/12/2026",
+        )
+        .unwrap();
         assert!(none.is_empty());
     }
 }

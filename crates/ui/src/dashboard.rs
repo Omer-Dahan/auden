@@ -37,6 +37,8 @@ const CHEQUE_DAYS: u64 = 30;
 pub struct Data {
     today: NaiveDate,
     pub layout: HomeLayout,
+    /// What waits for an allocation number.
+    waiting: Figure<Waiting>,
     /// The customers owing most, largest first: name and agorot.
     debtors: Figure<Vec<(String, i64)>>,
     /// Active received cheques falling due soon: how many and their sum.
@@ -52,6 +54,14 @@ pub struct Data {
     vat: Figure<Option<i64>>,
     /// The newest documents, newest first.
     recent: Figure<Vec<Recent>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Waiting {
+    /// Documents whose customer waits for a number.
+    documents: usize,
+    /// Supplier invoices without the number their input VAT depends on.
+    inputs: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -121,6 +131,7 @@ fn read(db: &Path, book: Option<&str>, today: NaiveDate) -> Result<Data, Box<dyn
     let business = registry.find_business(&number)?;
     let book = registry.open_book(&number)?;
     let month = vat_period(today.year(), Some(today.month()))?;
+    let waiting = waiting(&book).map_err(|error| error.to_string());
     let entries = book
         .open_entries(None, Some(today))
         .map_err(|error| error.to_string());
@@ -178,6 +189,25 @@ fn read(db: &Path, book: Option<&str>, today: NaiveDate) -> Result<Data, Box<dyn
         income,
         vat,
         recent,
+        waiting,
+    })
+}
+
+fn waiting(book: &BookDb) -> Result<Waiting, Box<dyn Error>> {
+    let allocations: HashMap<i64, _> = book
+        .allocations()?
+        .into_iter()
+        .map(|entry| (entry.allocation.document, entry))
+        .collect();
+    let documents = documents::find(book, None, None, None)?
+        .iter()
+        .filter(|d| documents::waits_for_number(d, allocations.get(&d.id)))
+        .count();
+    let day = |year, month, day| NaiveDate::from_ymd_opt(year, month, day).unwrap_or_default();
+    let ever = Period::new(day(0, 1, 1), day(9999, 12, 31))?;
+    Ok(Waiting {
+        documents,
+        inputs: book.unallocated_inputs(ever)?.count,
     })
 }
 
@@ -514,6 +544,54 @@ fn kpi_card(kpi: Kpi) -> Div {
         .children(kpi.more.iter().map(|text| line(text)))
 }
 
+/// A line of the waiting card: what waits, and the way to its list.
+fn waiting_row(
+    id: &'static str,
+    text: String,
+    open: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    kit::row()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(th::S_12))
+        .child(kit::status(t(&text), Tone::Warn))
+        .child(kit::link(id, t("לרשימה")).on_click(open))
+}
+
+/// What waits for an allocation number; nothing when nothing does. It is no part of the chosen
+/// cards: a customer who waits is shown whatever the layout says.
+fn waiting_card(
+    waiting: &Figure<Waiting>,
+    documents: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    inputs: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Option<Div> {
+    let waiting = match waiting {
+        Ok(waiting) => *waiting,
+        Err(why) => {
+            let title = t("לא הצלחנו לבדוק את מספרי ההקצאה");
+            return Some(kit::banner(Tone::Bad, title, Some(t(why))));
+        }
+    };
+    if waiting.documents == 0 && waiting.inputs == 0 {
+        return None;
+    }
+    let head = kit::row()
+        .items_center()
+        .gap(px(th::S_8))
+        .child(kit::icon(Icon::Clock, 16., th::muted()))
+        .child(kit::strong(t("מספרי הקצאה חסרים")));
+    let documents = (waiting.documents > 0).then(|| {
+        let text = format!("מסמכים שממתינים למספר הקצאה: {}", waiting.documents);
+        waiting_row("home-waiting-documents", text, documents)
+    });
+    let inputs = (waiting.inputs > 0).then(|| {
+        let text = format!("חשבוניות ספקים בלי מספר הקצאה: {}", waiting.inputs);
+        waiting_row("home-waiting-inputs", text, inputs)
+    });
+    Some(kit::card().child(head).children(documents).children(inputs))
+}
+
 /// The cards of `layout` in order; an empty state when it shows neither a card nor an action, and
 /// nothing when it shows actions only.
 pub fn cards(data: &Data, layout: &HomeLayout, enable: Option<Stateful<Div>>) -> Option<Div> {
@@ -611,9 +689,12 @@ fn recent_section(
         .child(list)
 }
 
-/// The chosen cards over the latest documents; `all` goes to the documents page.
+/// What waits for a number and the chosen cards over the latest documents; `all` goes to the
+/// documents page, `waiting` and `missing` to the lists of what waits.
 pub fn body(
     data: &Figure<Data>,
+    waiting: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    missing: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     all: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     first: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     settings: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -630,6 +711,7 @@ pub fn body(
         }
     };
     kit::groups()
+        .children(waiting_card(&data.waiting, waiting, missing))
         .children(cards(
             data,
             &data.layout,
@@ -711,6 +793,29 @@ mod tests {
         assert_eq!(
             shown,
             ["cheques_due", "open_collect", "vat_due", "income_month"]
+        );
+    }
+
+    #[test]
+    fn what_waits_for_a_number_is_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            demo(dir.path()).waiting.unwrap(),
+            Waiting {
+                documents: 0,
+                inputs: 0
+            }
+        );
+        let other = tempfile::tempdir().unwrap();
+        let source = crate::demo::create(other.path(), today()).unwrap();
+        crate::demo::waiting(&source.db, source.book.as_deref().unwrap(), today()).unwrap();
+        let data = load(&source.db, source.book.as_deref(), today()).unwrap();
+        assert_eq!(
+            data.waiting.unwrap(),
+            Waiting {
+                documents: 1,
+                inputs: 1
+            }
         );
     }
 

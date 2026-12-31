@@ -254,6 +254,61 @@ pub fn create(dir: &Path, today: NaiveDate) -> Result<Source, Box<dyn Error>> {
     })
 }
 
+/// A tax invoice to a dealer and a supplier invoice, both above the threshold and without an
+/// allocation number.
+#[cfg(test)]
+pub fn waiting(db: &Path, business: &str, today: NaiveDate) -> Result<(), Box<dyn Error>> {
+    use auden_core::expense::{ExpenseContent, ExpenseLine, ExpenseTarget};
+
+    let book = BusinessDb::open(db)?.open_book(&business.parse()?)?;
+    let card = |name: &str, kind, tax_id: &str| -> Result<i64, Box<dyn Error>> {
+        Ok(book.add_customer(&Customer {
+            name: name.to_owned(),
+            kind,
+            tax_id: Some(tax_id.parse()?),
+            address: String::new(),
+            city: "חולון".to_owned(),
+            contact: String::new(),
+            phone: String::new(),
+            email: String::new(),
+            payment_days: 30,
+            withholding: Default::default(),
+            active: true,
+            vat_dealer: Some(true),
+        })?)
+    };
+    book.add_issued(&DocumentContent {
+        kind: DocumentKind::TaxInvoice,
+        date: today,
+        due: None,
+        customer: card("אולמי הדקל", CardKind::Customer, "512345679")?,
+        notes: String::new(),
+        lines: vec![DocumentLine {
+            project: None,
+            item: None,
+            description: "ריהוט לאולם".to_owned(),
+            quantity: 1_000,
+            unit_price: 4_800_000,
+            sort_code: None,
+        }],
+    })?;
+    book.add_expense_invoice(&ExpenseContent {
+        supplier: card("נסרי אלון", CardKind::Supplier, "514000009")?,
+        supplier_number: "5521".to_owned(),
+        date: today,
+        due: None,
+        scan_path: None,
+        lines: vec![ExpenseLine {
+            target: ExpenseTarget::Account(MATERIALS),
+            description: "לוחות אלון".to_owned(),
+            amount: 3_200_000,
+            vat_rate: 1800,
+            vat: 576_000,
+        }],
+    })?;
+    Ok(())
+}
+
 /// A two-line entry, one with two accounts on each side, and a draft. None of them touches the
 /// income or VAT accounts, so the dashboard figures are those of the documents.
 fn sample_entries(book: &BookDb, today: NaiveDate) -> Result<(), Box<dyn Error>> {
