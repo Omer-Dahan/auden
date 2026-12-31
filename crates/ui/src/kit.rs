@@ -212,6 +212,7 @@ pub enum Command {
     Expenses,
     Bank,
     Ledger,
+    Deposits,
     Reports,
     Settings,
     Invoice,
@@ -223,11 +224,12 @@ pub enum Command {
 pub struct Run(pub Command);
 
 /// The global shortcuts: the bindings and the help sheet are both made from this list. F2, F3, F8
-/// and Ctrl+F1 are the original software's; F4, F5 and F9 wait for their screens.
-const SHORTCUTS: [(Command, &[&str], &str); 14] = [
+/// and Ctrl+F1 are the original software's; F4 and F5 wait for their screens.
+const SHORTCUTS: [(Command, &[&str], &str); 15] = [
     (Command::Invoice, &["f2"], "חשבונית מס חדשה"),
     (Command::InvoiceReceipt, &["f3"], "חשבונית מס קבלה חדשה"),
     (Command::Receipts, &["f8", "ctrl-3"], "קבלות"),
+    (Command::Deposits, &["f9"], "הפקדות"),
     (Command::Home, &["ctrl-0"], "בית"),
     (Command::Journal, &["ctrl-1"], "פקודות יומן"),
     (Command::Documents, &["ctrl-2"], "מסמכים"),

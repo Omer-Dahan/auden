@@ -294,3 +294,22 @@ fn a_line_is_deposited_again_after_its_deposit_is_cancelled() {
 
     assert_eq!(add().unwrap().number, first + 1);
 }
+
+#[test]
+fn the_cash_that_waits_is_what_no_live_deposit_took() {
+    let (_dir, book, receipt) = book_with_receipt();
+    let waiting = || -> Vec<ReceiptLineRef> {
+        let lines = book.cash_to_deposit().unwrap();
+        lines.into_iter().map(|line| line.source).collect()
+    };
+    assert_eq!(waiting(), refs(receipt, &[1, 5]));
+
+    book.add_deposit(DepositKind::Cash, date(6), BANK, &refs(receipt, &[1]))
+        .unwrap();
+    assert_eq!(waiting(), refs(receipt, &[5]));
+    assert!(!book.deposit_matched(DepositKind::Cash, 1).unwrap());
+
+    book.cancel_deposit(DepositKind::Cash, 1, date(6), "omer", "טעות")
+        .unwrap();
+    assert_eq!(waiting(), refs(receipt, &[1, 5]));
+}

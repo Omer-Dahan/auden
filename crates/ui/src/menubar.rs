@@ -8,6 +8,7 @@
 
 use crate::bank;
 use crate::card_match::Tab;
+use crate::deposits;
 use crate::kit::{self, Command, Icon, t};
 use crate::theme::{self as th, is_rtl};
 use std::ops::Range;
@@ -42,6 +43,8 @@ pub enum Target {
     Sales(&'static str),
     Settings,
     Ledger,
+    /// The deposits page on this tab.
+    Deposits(deposits::Tab),
     Import,
 }
 
@@ -252,6 +255,13 @@ fn target(category: &str, command: &str) -> Option<Target> {
             Target::Receipts
         }
         ("קופה", "ריכוז תרומות") => Target::Donations,
+        ("קופה", "הפקדות") => Target::Deposits(deposits::Tab::New),
+        ("קופה", "העתקת הפקדות" | "ביטול הפקדות") | ("קופה" | "דוחות", "דוח הפקדות") => {
+            Target::Deposits(deposits::Tab::Report)
+        }
+        ("הנהלת חשבונות" | "דוחות", "דוח שיקים") => {
+            Target::Deposits(deposits::Tab::Cheques)
+        }
         ("דוחות", "דוח מע\"מ") => Target::Report("vat"),
         ("דוחות", "מאזן בוחן") => Target::Report("trial-balance"),
         ("דוחות", "כרטסת הנהלת חשבונות") => Target::Ledger,
@@ -286,6 +296,7 @@ fn hint(target: Target) -> Option<String> {
         Target::Bank(bank::Tab::Statement) => Command::Bank,
         Target::Settings => Command::Settings,
         Target::Ledger => Command::Ledger,
+        Target::Deposits(deposits::Tab::New) => Command::Deposits,
         _ => return None,
     })
 }
@@ -709,6 +720,9 @@ mod tests {
             Target::Report("vat"),
             Target::Report("aging"),
             Target::Ledger,
+            Target::Deposits(deposits::Tab::New),
+            Target::Deposits(deposits::Tab::Cheques),
+            Target::Deposits(deposits::Tab::Report),
             Target::Sales("month"),
             Target::Settings,
         ] {

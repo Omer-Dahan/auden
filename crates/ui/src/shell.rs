@@ -6,6 +6,7 @@ use crate::brand;
 use crate::card_match::CardMatching;
 use crate::customers::Customers;
 use crate::dashboard;
+use crate::deposits::{self, Deposits};
 use crate::documents::Documents;
 use crate::donor_summary::DonorSummaries;
 use crate::expenses::Expenses;
@@ -36,6 +37,7 @@ enum Page {
     Journal,
     Documents,
     Receipts,
+    Deposits,
     Donations,
     Expenses,
     SupplierPayment,
@@ -49,12 +51,13 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 15] = [
+    const ALL: [Page; 16] = [
         Page::Home,
         Page::Customers,
         Page::Journal,
         Page::Documents,
         Page::Receipts,
+        Page::Deposits,
         Page::Donations,
         Page::Expenses,
         Page::SupplierPayment,
@@ -74,6 +77,7 @@ impl Page {
             Page::Journal => "פקודות יומן",
             Page::Documents => "מסמכים",
             Page::Receipts => "קבלות",
+            Page::Deposits => "הפקדות וצ'קים",
             Page::Donations => "ריכוז תרומות",
             Page::Expenses => "חשבוניות הוצאה",
             Page::SupplierPayment => "תשלום לספק",
@@ -96,6 +100,7 @@ impl Page {
             Page::Documents => "חשבוניות ושאר המסמכים שהופקו".to_owned(),
             Page::Donations => "תרומות לפי תורם ושנת מס, ומכתב לתורם".to_owned(),
             Page::Receipts => "תקבולים מלקוחות וסגירת מסמכים".to_owned(),
+            Page::Deposits => "מה שבקופה בדרך לבנק".to_owned(),
             Page::Expenses => "חשבוניות שהתקבלו מספקים".to_owned(),
             Page::SupplierPayment => "רישום תשלום לספק".to_owned(),
             Page::CardMatch => "סגירת חובה מול זכות באותו חשבון".to_owned(),
@@ -119,7 +124,7 @@ impl Page {
             | Page::CardMatch
             | Page::Bank => Some(0),
             Page::Documents | Page::Sales => Some(1),
-            Page::Receipts | Page::Donations => Some(2),
+            Page::Receipts | Page::Deposits | Page::Donations => Some(2),
             Page::Reports | Page::Ledger => Some(3),
             Page::Settings => Some(4),
             Page::Import => Some(5),
@@ -146,7 +151,12 @@ impl Page {
             Page::Settings => Target::Settings,
             Page::Import => Target::Import,
             Page::Ledger => Target::Ledger,
-            Page::Home | Page::CardMatch | Page::Bank | Page::Reports | Page::Sales => {
+            Page::Home
+            | Page::CardMatch
+            | Page::Bank
+            | Page::Reports
+            | Page::Sales
+            | Page::Deposits => {
                 return None;
             }
         })
@@ -160,6 +170,7 @@ impl Page {
             Page::Journal => "journal",
             Page::Documents => "documents",
             Page::Receipts => "receipts",
+            Page::Deposits => "deposits",
             Page::Donations => "donations",
             Page::Expenses => "expenses",
             Page::SupplierPayment => "supplier-payment",
@@ -201,6 +212,7 @@ pub struct Shell {
     journal: Entity<Journal>,
     documents: Entity<Documents>,
     receipts: Entity<Receipts>,
+    deposits: Entity<Deposits>,
     donations: Entity<DonorSummaries>,
     expenses: Entity<Expenses>,
     payments: Entity<SupplierPayments>,
@@ -270,6 +282,8 @@ impl Shell {
         cx.observe(&documents, |_, _, cx| cx.notify()).detach();
         let receipts = cx.new(|_| Receipts::new(source.db.clone(), source.book.clone()));
         cx.observe(&receipts, |_, _, cx| cx.notify()).detach();
+        let deposits = cx.new(|cx| Deposits::new(source.db.clone(), source.book.clone(), cx));
+        cx.observe(&deposits, |_, _, cx| cx.notify()).detach();
         let donations =
             cx.new(|cx| DonorSummaries::new(source.db.clone(), source.book.clone(), cx));
         cx.observe(&donations, |_, _, cx| cx.notify()).detach();
@@ -330,6 +344,8 @@ impl Shell {
                 this.documents
                     .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
                 this.receipts
+                    .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
+                this.deposits
                     .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
                 this.donations
                     .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
@@ -420,6 +436,9 @@ impl Shell {
                 _ => {}
             });
         }
+        if !in_launcher && page == Page::Deposits {
+            deposits.update(cx, |view, cx| view.script(dialog, window, cx));
+        }
         if !in_launcher && demo && page == Page::Donations {
             donations.update(cx, |view, cx| view.script(dialog, cx));
         }
@@ -461,6 +480,7 @@ impl Shell {
             journal,
             documents,
             receipts,
+            deposits,
             donations,
             expenses,
             payments,
@@ -500,6 +520,7 @@ impl Shell {
             Command::Reports => Target::Report(""),
             Command::Settings => Target::Settings,
             Command::Ledger => Target::Ledger,
+            Command::Deposits => Target::Deposits(deposits::Tab::New),
             Command::Invoice => Target::NewDocument(0),
             Command::InvoiceReceipt => Target::NewDocument(1),
         };
@@ -574,6 +595,12 @@ impl Shell {
                 ("Ctrl+Enter", "שמירה"),
                 ("Esc", "ביטול השינויים"),
             ],
+            Page::Deposits => &[
+                ("Space", "סימון שורה להפקדה"),
+                ("↓  ·  ↑  ·  Home  ·  End", "מעבר בין השורות"),
+                ("Ctrl+Enter", "רישום ההפקדה"),
+                ("Esc", "ניקוי הסימון"),
+            ],
             Page::Ledger => &[
                 ("F11", "בחירת חשבון"),
                 ("↓  ·  ↑  ·  Home  ·  End", "מעבר בין השורות"),
@@ -611,6 +638,7 @@ impl Shell {
             Page::Journal => self.journal.update(cx, |view, cx| view.visit(cx)),
             Page::Documents => self.documents.update(cx, |view, cx| view.visit(cx)),
             Page::Receipts => self.receipts.update(cx, |view, cx| view.visit(cx)),
+            Page::Deposits => self.deposits.update(cx, |view, cx| view.visit(cx)),
             Page::Donations => self.donations.update(cx, |view, cx| view.visit(cx)),
             Page::Expenses => self.expenses.update(cx, |view, cx| view.visit(cx)),
             Page::SupplierPayment => self.payments.update(cx, |view, cx| view.visit(cx)),
@@ -647,6 +675,10 @@ impl Shell {
             }
             Target::Receipts => self.show(Page::Receipts, cx),
             Target::Donations => self.show(Page::Donations, cx),
+            Target::Deposits(tab) => {
+                self.show(Page::Deposits, cx);
+                self.deposits.update(cx, |view, cx| view.enter(tab, cx));
+            }
             Target::Expenses => self.show(Page::Expenses, cx),
             Target::SupplierPayment => self.show(Page::SupplierPayment, cx),
             Target::CardMatch(tab) => {
@@ -730,6 +762,7 @@ impl Shell {
                 self.show(Page::Receipts, cx);
                 self.receipts.update(cx, |view, cx| view.start_new(cx));
             }
+            "new_deposit" => self.go(Target::Deposits(deposits::Tab::New), cx),
             "new_expense" => {
                 self.show(Page::Expenses, cx);
                 self.expenses.update(cx, |view, cx| view.start_new(cx));
@@ -943,6 +976,10 @@ impl Render for Shell {
                 actions = buttons;
                 body
             }
+            Page::Deposits => {
+                actions = None;
+                self.deposits.update(cx, |view, cx| view.body(cx))
+            }
             Page::Donations => {
                 let (buttons, body) = self
                     .donations
@@ -1026,6 +1063,7 @@ impl Render for Shell {
         let land = match self.page {
             Page::Documents => self.documents.update(cx, |view, cx| view.take_land(cx)),
             Page::Receipts => self.receipts.update(cx, |view, _| view.take_land()),
+            Page::Deposits => self.deposits.update(cx, |view, _| view.take_land()),
             _ => None,
         };
         if let Some(land) = land {
@@ -1120,6 +1158,7 @@ impl Render for Shell {
                     CardMatching::escape,
                 ),
                 Page::Bank => keyed(d, &self.bank, Banking::screen_key, Banking::escape),
+                Page::Deposits => keyed(d, &self.deposits, Deposits::screen_key, Deposits::escape),
                 Page::Settings => keyed(d, &self.settings, Settings::screen_key, Settings::escape),
                 Page::Import => keyed(d, &self.import, Import::screen_key, Import::escape),
                 Page::Reports => keyed(d, &self.reports, Reports::screen_key, |_, _, _, _| {}),
@@ -1131,6 +1170,7 @@ impl Render for Shell {
         let dialog = match self.page {
             Page::Customers => self.customers.update(cx, |view, cx| view.dialog(cx)),
             Page::Journal => self.journal.update(cx, |view, cx| view.dialog(cx)),
+            Page::Deposits => self.deposits.update(cx, |view, cx| view.dialog(cx)),
             _ => None,
         };
         let help = self.help(cx);
@@ -1148,6 +1188,7 @@ impl Render for Shell {
 mod tests {
     use super::*;
     use crate::kit::keys::press;
+    use auden_core::deposit::DepositKind;
     use gpui::{TestAppContext, VisualTestContext};
 
     fn open<'a>(
@@ -1234,6 +1275,7 @@ mod tests {
             ("ctrl-6", "reports"),
             ("ctrl-7", "settings"),
             ("ctrl-9", "ledger"),
+            ("f9", "deposits"),
             ("ctrl-0", "home"),
             ("f8", "receipts"),
             ("ctrl-f1", "customers"),
@@ -1727,5 +1769,108 @@ mod tests {
         keys(cx, "down enter");
         assert!(!shell.read_with(cx, |shell, _| shell.in_launcher));
         assert_eq!(state(cx).0, None);
+    }
+
+    #[gpui::test]
+    fn two_cheques_are_deposited_with_the_keys_only(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (shell, cx) = open(cx, dir.path(), "");
+        let (deposits, source) = shell.read_with(cx, |shell, _| {
+            (
+                shell.deposits.clone(),
+                (shell.source.db.clone(), shell.source.book.clone()),
+            )
+        });
+        let keys = |cx: &mut VisualTestContext, keys: &'static str| {
+            press(cx, keys);
+            cx.run_until_parked();
+        };
+        let state = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            deposits.read_with(cx, |view, _| view.state())
+        };
+        let today = chrono::Local::now().date_naive();
+        deposits.update(cx, |view, cx| view.sample(today, cx));
+        let book = crate::reports::open_book(&source.0, &source.1.unwrap()).unwrap();
+
+        keys(cx, "f9");
+        assert_eq!(page(&shell, cx), "deposits");
+        keys(cx, "space down space");
+        assert_eq!(state(cx), (2, false));
+        keys(cx, "ctrl-enter");
+        assert_eq!(state(cx).0, 0);
+        let stored = book.list_deposits(today, today).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].total, 358_000);
+        let entries = book.list_entries(today, today).unwrap();
+        assert!(entries.iter().any(|e| e.reference == "הפקדת צ'קים"));
+        // The focus is on the first line that still waits.
+        keys(cx, "space");
+        assert_eq!(state(cx).0, 1);
+        keys(cx, "escape");
+        assert_eq!(state(cx).0, 0);
+    }
+
+    #[gpui::test]
+    fn a_deposit_is_cancelled_and_made_again(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (shell, cx) = open(cx, dir.path(), "");
+        let (deposits, source) = shell.read_with(cx, |shell, _| {
+            (
+                shell.deposits.clone(),
+                (shell.source.db.clone(), shell.source.book.clone()),
+            )
+        });
+        let keys = |cx: &mut VisualTestContext, keys: &'static str| {
+            press(cx, keys);
+            cx.run_until_parked();
+        };
+        let today = chrono::Local::now().date_naive();
+        deposits.update(cx, |view, cx| view.sample(today, cx));
+        let book = crate::reports::open_book(&source.0, &source.1.unwrap()).unwrap();
+        keys(cx, "f9");
+        keys(cx, "space ctrl-enter");
+
+        cx.update(|window, cx| {
+            deposits.update(cx, |view, cx| view.ask(DepositKind::Cheque, 1, window, cx))
+        });
+        cx.run_until_parked();
+        // The focus is in the reason box.
+        cx.simulate_input("טעות");
+        keys(cx, "ctrl-enter");
+        let cancelled = book.deposit(DepositKind::Cheque, 1).unwrap();
+        assert_eq!(cancelled.cancelled_on, Some(today));
+
+        deposits.update(cx, |view, cx| view.redeposit(DepositKind::Cheque, 1, cx));
+        cx.run_until_parked();
+        assert_eq!(deposits.read_with(cx, |view, _| view.state().0), 1);
+        keys(cx, "ctrl-enter");
+        let again = book.deposit(DepositKind::Cheque, 2).unwrap();
+        assert_eq!(again.total, cancelled.total);
+    }
+
+    #[gpui::test]
+    fn a_book_without_settings_reaches_a_deposit_from_the_screen(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (shell, cx) = open(cx, dir.path(), "");
+        let (deposits, source) = shell.read_with(cx, |shell, _| {
+            (
+                shell.deposits.clone(),
+                (shell.source.db.clone(), shell.source.book.clone()),
+            )
+        });
+        let book = crate::reports::open_book(&source.0, &source.1.unwrap()).unwrap();
+        book.save_payment_accounts(&Default::default()).unwrap();
+        press(cx, "f9");
+        cx.run_until_parked();
+        assert!(deposits.read_with(cx, |view, _| view.state().1));
+        deposits.update(cx, |view, cx| view.type_bank(["12", "600", "4455"], cx));
+        press(cx, "ctrl-enter");
+        cx.run_until_parked();
+        assert!(!deposits.read_with(cx, |view, _| view.state().1));
+        let accounts = book.payment_accounts().unwrap();
+        assert!(accounts.cash.is_some() && accounts.cheque.is_some() && accounts.bank.is_some());
+        let banks = book.list_bank_accounts().unwrap();
+        assert_eq!(Some(banks[0].ledger), accounts.bank);
     }
 }

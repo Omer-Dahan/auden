@@ -349,7 +349,7 @@ pub fn action_name(id: &str) -> &'static str {
 
 /// Whether the screen an action leads to is built.
 pub fn action_built(id: &str) -> bool {
-    !matches!(id, "new_quote" | "new_deposit")
+    id != "new_quote"
 }
 
 fn enabled(items: &[HomeItem]) -> impl Iterator<Item = &'static str> {

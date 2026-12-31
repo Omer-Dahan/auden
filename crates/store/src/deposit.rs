@@ -31,6 +31,15 @@ pub struct DepositLine {
     pub amount: i64,
 }
 
+/// A cash payment line that still waits to be deposited.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CashLine {
+    pub source: ReceiptLineRef,
+    pub received: NaiveDate,
+    pub customer: String,
+    pub amount: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Deposit {
     pub kind: DepositKind,
@@ -158,6 +167,43 @@ impl BookDb {
         let deposit = read_deposit(&tx, kind, number)?;
         tx.commit()?;
         Ok(deposit)
+    }
+
+    /// The cash of live receipts that no live deposit took, the oldest first.
+    pub fn cash_to_deposit(&self) -> Result<Vec<CashLine>, StoreError> {
+        let mut statement = self.connection().prepare(
+            "SELECT l.receipt_number, l.line_no, r.date, c.name, l.amount \
+             FROM receipt_line l JOIN receipt r ON r.number = l.receipt_number \
+             JOIN customer c ON c.id = r.customer \
+             WHERE l.method = 'cash' \
+             AND r.number NOT IN (SELECT receipt_number FROM receipt_cancellation) \
+             AND NOT EXISTS (SELECT 1 FROM deposit_line d WHERE d.receipt_number = \
+             l.receipt_number AND d.line_no = l.line_no AND d.cancelled = 0) \
+             ORDER BY r.date, l.receipt_number, l.line_no",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(CashLine {
+                source: ReceiptLineRef {
+                    receipt: row.get(0)?,
+                    line: row.get(1)?,
+                },
+                received: parse_date(&row.get::<_, String>(2)?)
+                    .map_err(|err| conversion(2, err))?,
+                customer: row.get(3)?,
+                amount: row.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Whether the journal entry of a deposit is matched to a line of a bank statement.
+    pub fn deposit_matched(&self, kind: DepositKind, number: u32) -> Result<bool, StoreError> {
+        Ok(self.connection().query_row(
+            "SELECT EXISTS (SELECT 1 FROM journal_entry e JOIN bank_match m ON m.entry_id = e.id \
+             WHERE e.reference = ?1 AND e.number = ?2)",
+            params![format!("הפקדת {}", kind.label()), number],
+            |row| row.get(0),
+        )?)
     }
 
     pub fn deposit(&self, kind: DepositKind, number: u32) -> Result<Deposit, StoreError> {

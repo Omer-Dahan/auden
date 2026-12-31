@@ -93,7 +93,7 @@ pub use cheque::{
 };
 pub use credit_note::{CreditNote, CreditScope};
 pub use customer::CustomerCard;
-pub use deposit::{BankAccount, Deposit, DepositLine, ReceiptLineRef};
+pub use deposit::{BankAccount, CashLine, Deposit, DepositLine, ReceiptLineRef};
 pub use doc_admin::{AdminError, AuditAction, AuditRow, CloseSource};
 pub use document::{BookSettings, Document, DocumentReportRow, ImportedDocument, ImportedEntry};
 pub use document_type::DocumentType;
