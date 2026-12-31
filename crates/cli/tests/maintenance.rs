@@ -145,8 +145,8 @@ fn foreign_export_and_import_round_trip() {
 fn moving_to_another_computer_round_trips() {
     let dir = with_data();
     let out = maintain(dir.path(), BOOK, &["pc-export", "--to", "moved"]);
-    assert!(out.contains("auden.db"));
-    let stamp = std::fs::read_dir(dir.path().join("moved"))
+    assert!(out.contains(".auden-backup"));
+    let file = std::fs::read_dir(dir.path().join("moved"))
         .unwrap()
         .next()
         .unwrap()
@@ -154,7 +154,7 @@ fn moving_to_another_computer_round_trips() {
         .path();
 
     let other = TempDir::new().unwrap();
-    let from = stamp.to_str().unwrap();
+    let from = file.to_str().unwrap();
     maintain(other.path(), BOOK, &["pc-import", "--from", from]);
     let cards = in_book(other.path(), BOOK, &["customer", "list"]);
     assert!(cards.contains("דנה"), "{cards}");

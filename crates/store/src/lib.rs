@@ -81,7 +81,10 @@ use auden_core::user::UserError;
 use auden_core::vat::VatError;
 use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior};
 
-pub use backup::{Backup, create_backup, restore_backup};
+pub use backup::{
+    BackupContents, ListedBackup, Restored, create_backup, is_backup_file, list_backups,
+    restore_backup, restore_business, verify_backup,
+};
 pub use bank::{BankAccountCard, BankOpening, ImportReport, RejectedLine, StatementRow};
 pub use bank_recon::{BankEntry, BankMatch, BankProposal, MatchAuditRow};
 pub use book::{BookDb, MonthAuditRow};
@@ -194,6 +197,11 @@ pub enum StoreError {
     BackupCorrupt(PathBuf),
     #[error("הקובץ אינו גיבוי של אודן: {}", .0.display())]
     NotABackup(PathBuf),
+    #[error("הגיבוי שייך לעסק {found} ולא לעסק {expected}")]
+    WrongBusiness {
+        found: BusinessNumber,
+        expected: BusinessNumber,
+    },
     #[error("מבנה הקובץ {} אינו תואם את גרסת הסכמה שלו. {difference}", file.display())]
     SchemaMismatch { file: PathBuf, difference: String },
     #[error("הקובץ הוא רשימת העוסקים ולא ספר חשבונות: {}", .0.display())]

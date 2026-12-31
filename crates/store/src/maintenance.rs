@@ -19,7 +19,7 @@ use auden_core::report::Period;
 use auden_core::text_file::{self, Record, Table};
 use chrono::NaiveDate;
 
-use crate::backup::{FileKind, open_checked, restore};
+use crate::backup::{FileKind, open_checked, restore, restore_business};
 use crate::document::Pricing;
 use crate::private_file::create_private;
 use crate::{BookDb, BusinessDb, PostOutcome, StoreError, journal};
@@ -770,9 +770,14 @@ impl BookDb {
 }
 
 impl BusinessDb {
-    /// Brings a business from the directory another computer exported: its registry line,
-    /// when the business is new here, and its book. An existing book is never written over.
+    /// Brings a business from what another computer exported, a backup file or a folder of the
+    /// old form: its registry line, when the business is new here, and its book. An existing
+    /// book is never written over.
     pub fn import_business(&self, dir: &Path, number: &BusinessNumber) -> Result<(), StoreError> {
+        if dir.is_file() {
+            restore_business(dir, &self.path, Some(number), None)?;
+            return Ok(());
+        }
         let registry = dir.join("auden.db");
         if !registry.is_file() {
             return Err(StoreError::FileNotFound(registry));

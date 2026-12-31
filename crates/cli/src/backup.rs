@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 
 use auden_core::money::format_agorot;
 use auden_store::{
-    BookDb, BusinessDb, Imported, OptionScreen, StoreError, create_backup, restore_backup,
+    BackupContents, BookDb, BusinessDb, Imported, OptionScreen, StoreError, create_backup,
+    is_backup_file, list_backups, restore_backup, restore_business, verify_backup,
 };
 use clap::{Args, Subcommand};
 
@@ -18,7 +19,7 @@ const GROUP_TEMPLATE: &str =
 
 #[derive(Subcommand)]
 pub enum BackupCommand {
-    /// גיבוי רשימת העוסקים וספר של עסק אחד
+    /// גיבוי עסק אחד לקובץ אחד
     #[command(
         help_template = "{about}\n\nשימוש: {usage}\n\nאפשרויות:\n{options}",
         override_usage = "auden --book <מספר עסק> backup create --to <תיקייה>"
@@ -28,18 +29,35 @@ pub enum BackupCommand {
         #[arg(long, value_name = "תיקייה")]
         to: PathBuf,
     },
-    /// שחזור קובץ גיבוי לנתיב חדש
+    /// שחזור קובץ גיבוי: עסק אל רשימת עוסקים, או קובץ מתיקיית גיבוי ישנה לנתיב חדש
     #[command(
         help_template = "{about}\n\nשימוש: {usage}\n\nארגומנטים:\n{positionals}\n\nאפשרויות:\n{options}",
-        override_usage = "auden backup restore <קובץ> --to <נתיב>"
+        override_usage = "auden [--book <מספר עסק>] backup restore <קובץ> --to <נתיב> [--as <מספר עסק>]"
     )]
     Restore {
         /// קובץ הגיבוי
         #[arg(value_name = "קובץ")]
         file: PathBuf,
-        /// נתיב היעד, שאינו קיים עדיין
+        /// בגיבוי של עסק: קובץ רשימת העוסקים. אחרת: נתיב שאינו קיים עדיין
         #[arg(long, value_name = "נתיב")]
         to: PathBuf,
+        /// שחזור תחת מספר עסק אחר
+        #[arg(long = "as", value_name = "מספר")]
+        as_number: Option<String>,
+    },
+    /// הגיבויים שבתיקייה
+    #[command(help_template = ARGS_TEMPLATE)]
+    List {
+        /// תיקיית הגיבויים
+        #[arg(value_name = "תיקייה")]
+        dir: PathBuf,
+    },
+    /// בדיקה שאפשר לשחזר גיבוי
+    #[command(help_template = ARGS_TEMPLATE)]
+    Verify {
+        /// קובץ גיבוי או תיקיית גיבוי ישנה
+        #[arg(value_name = "נתיב")]
+        path: PathBuf,
     },
 }
 
@@ -51,17 +69,65 @@ pub fn run(
 ) -> Option<Result<(), StoreError>> {
     match command {
         BackupCommand::Create { to } => business.map(|business| create(db_path, business, &to)),
-        BackupCommand::Restore { file, to } => {
-            Some(restore_backup(&file, &to).map(|()| println!("הגיבוי שוחזר אל {}", to.display())))
-        }
+        BackupCommand::Restore {
+            file,
+            to,
+            as_number,
+        } => Some(restore(&file, &to, business, as_number.as_deref())),
+        BackupCommand::List { dir } => Some(list(&dir)),
+        BackupCommand::Verify { path } => Some(verify_backup(&path).map(|contents| {
+            println!("הגיבוי תקין: {}", describe(&contents));
+        })),
+    }
+}
+
+fn restore(
+    file: &Path,
+    to: &Path,
+    business: Option<&str>,
+    as_number: Option<&str>,
+) -> Result<(), StoreError> {
+    if !is_backup_file(file) {
+        restore_backup(file, to)?;
+        println!("הגיבוי שוחזר אל {}", to.display());
+        return Ok(());
+    }
+    let business = business.map(str::parse).transpose()?;
+    let as_number = as_number.map(str::parse).transpose()?;
+    let done = restore_business(file, to, business.as_ref(), as_number.as_ref())?;
+    if done.number != done.backed_up {
+        eprintln!(
+            "אזהרה: הגיבוי נלקח מעסק {} ושוחזר תחת המספר {}. יש לבדוק את פרטי ההדפסה",
+            done.backed_up, done.number
+        );
+    }
+    println!("הגיבוי שוחזר אל {}", done.book.display());
+    Ok(())
+}
+
+fn list(dir: &Path) -> Result<(), StoreError> {
+    for backup in list_backups(dir)? {
+        let contents = match &backup.contents {
+            Ok(contents) => describe(contents),
+            Err(err) => format!("לא תקין: {err}"),
+        };
+        println!("{}\t{contents}", backup.path.display());
+    }
+    Ok(())
+}
+
+fn describe(contents: &BackupContents) -> String {
+    match contents {
+        BackupContents::Business(business) => format!("{} {}", business.number, business.name),
+        BackupContents::Folder(numbers) if numbers.is_empty() => "קובץ נתונים".to_owned(),
+        BackupContents::Folder(numbers) => format!("תיקייה ישנה: {}", numbers.join(", ")),
     }
 }
 
 fn create(db_path: &Path, business: &str, to: &Path) -> Result<(), StoreError> {
     let backup = create_backup(db_path, &business.parse()?, to)?;
     println!("הגיבוי נוצר:");
-    println!("{}", backup.registry.display());
-    println!("{}", backup.book.display());
+    println!("{}", backup.display());
     Ok(())
 }
 
@@ -74,8 +140,8 @@ pub struct Directory {
 
 #[derive(Args)]
 pub struct SourceDirectory {
-    /// התיקייה שיוצאה
-    #[arg(long, value_name = "תיקייה")]
+    /// קובץ הגיבוי שיוצא, או תיקייה ישנה
+    #[arg(long, value_name = "נתיב")]
     from: PathBuf,
 }
 

@@ -179,7 +179,7 @@ fn is_empty_book(conn: &Connection) -> Result<bool, StoreError> {
     Ok(!changed)
 }
 
-fn from_row(row: &Row<'_>) -> rusqlite::Result<Business> {
+pub(crate) fn from_row(row: &Row<'_>) -> rusqlite::Result<Business> {
     Ok(Business {
         name: row.get(0)?,
         number: parsed(row, 1)?,

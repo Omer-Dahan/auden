@@ -92,9 +92,9 @@ fn exports_and_backups_are_private() {
     let written = String::from_utf8(backup.stdout).unwrap();
     let files: Vec<_> = written
         .lines()
-        .filter(|line| line.ends_with(".db"))
+        .filter(|line| line.ends_with(".auden-backup"))
         .collect();
-    assert_eq!(files.len(), 2, "{written}");
+    assert_eq!(files.len(), 1, "{written}");
     for file in files {
         assert_eq!(mode(&dir.path().join(file)), 0o600, "{file}");
     }

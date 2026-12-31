@@ -1,16 +1,26 @@
-//! Backup and restore of the database files. A copy is always taken with `VACUUM INTO`, which
-//! reads one consistent snapshot, including what is still only in the WAL.
+//! Backup and restore. A backup is one file per business: a copy of its book, plus its own line
+//! of the registry. A copy is always taken with `VACUUM INTO`, which reads one consistent
+//! snapshot, including what is still only in the WAL. Older backups are folders holding the
+//! whole registry and a book, and are still read.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use auden_core::business::BusinessNumber;
-use rusqlite::{Connection, ErrorCode, OpenFlags};
+use auden_core::business::{Business, BusinessNumber};
+use rusqlite::{Connection, ErrorCode, OpenFlags, params};
 
 use crate::private_file::create_private;
 use crate::{
-    BusinessDb, MIGRATIONS, Migrations, StoreError, book, connect, legacy, migrate, read_version,
+    BusinessDb, MIGRATIONS, Migrations, StoreError, book, business, connect, create_data_dirs,
+    legacy, migrate, read_version,
 };
+
+const EXTENSION: &str = "auden-backup";
+
+/// The table that makes a book copy a backup file: the registry line of its business.
+const BUSINESS_TABLE: &str = "CREATE TABLE backup_business (name TEXT NOT NULL, \
+     number TEXT NOT NULL, type TEXT NOT NULL, address TEXT NOT NULL, phone TEXT NOT NULL, \
+     email TEXT NOT NULL, start_year INTEGER, active INTEGER NOT NULL, vat_status TEXT NOT NULL)";
 
 /// The two kinds of database file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,21 +50,40 @@ impl FileKind {
     }
 }
 
-/// The files written by one backup.
+/// What a backup holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Backup {
-    pub registry: PathBuf,
+pub enum BackupContents {
+    /// One backup file, and the business it belongs to.
+    Business(Box<Business>),
+    /// A folder of the old form, and the numbers of the businesses whose books are in it.
+    Folder(Vec<String>),
+}
+
+/// A backup found in a directory. `contents` is the reason when it cannot be restored.
+#[derive(Debug)]
+pub struct ListedBackup {
+    pub path: PathBuf,
+    pub contents: Result<BackupContents, StoreError>,
+}
+
+/// A business restored from a backup file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Restored {
+    /// The number the backup was taken under.
+    pub backed_up: BusinessNumber,
+    /// The number it was restored under.
+    pub number: BusinessNumber,
     pub book: PathBuf,
 }
 
-/// Copies the registry at `registry` and the book of `number` into a new directory under `into`,
-/// named after the local date and time and the business. The source is only read: it is not
-/// migrated, and a program that is writing to it does not stop the backup.
+/// Writes the business `number` of the registry at `registry` into one new file in `into`, named
+/// after the local date and time and the business. The source is only read: it is not migrated,
+/// and a program that is writing to it does not stop the backup.
 pub fn create_backup(
     registry: &Path,
     number: &BusinessNumber,
     into: &Path,
-) -> Result<Backup, StoreError> {
+) -> Result<PathBuf, StoreError> {
     let registry = legacy::registry_path(registry);
     require_file(&registry)?;
     let db = BusinessDb {
@@ -62,6 +91,7 @@ pub fn create_backup(
         path: registry,
     };
     refuse_newer(db.connection(), MIGRATIONS)?;
+    let business = db.find_business(number)?;
     let book_path = db.book_path(number)?;
     require_file(&book_path)?;
     let book = open_source(&book_path)?;
@@ -74,18 +104,188 @@ pub fn create_backup(
     )?;
     std::fs::create_dir_all(into)?;
     // Two businesses may be backed up within the same second.
-    let dir = into.join(format!("{stamp}_{number}"));
-    // Fails on an existing directory, so an earlier backup is never written over.
-    std::fs::create_dir(&dir)?;
-    // The layout matches the live one, so the backup directory can be opened as it is.
-    std::fs::create_dir(dir.join("books"))?;
-    let backup = Backup {
-        registry: dir.join("auden.db"),
-        book: dir.join("books").join(format!("{number}.auden.db")),
+    let target = into.join(format!("{stamp}_{number}.{EXTENSION}"));
+    write_new(&target, |partial| {
+        snapshot(&book, partial)?;
+        add_business_line(partial, &business)
+    })?;
+    Ok(target)
+}
+
+/// Builds `target`, which must not exist, under another name, so that a failure leaves no file
+/// and an unfinished one is never taken for complete.
+fn write_new(
+    target: &Path,
+    build: impl FnOnce(&Path) -> Result<(), StoreError>,
+) -> Result<(), StoreError> {
+    refuse_existing(target)?;
+    let mut partial = target.as_os_str().to_owned();
+    partial.push(".partial");
+    let partial = PathBuf::from(partial);
+    refuse_existing(&partial)?;
+    let written = build(&partial).and_then(|()| Ok(std::fs::rename(&partial, target)?));
+    if written.is_err() {
+        // The first error is the one to report.
+        let _ = std::fs::remove_file(&partial);
+    }
+    written
+}
+
+fn add_business_line(file: &Path, business: &Business) -> Result<(), StoreError> {
+    let conn = connect(file, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    // A backup is a single file, with no journal of its own beside it.
+    conn.query_row("PRAGMA journal_mode = DELETE", [], |_| Ok(()))?;
+    conn.execute_batch(&format!("BEGIN; {BUSINESS_TABLE}"))?;
+    conn.execute(
+        "INSERT INTO backup_business VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            business.name,
+            business.number.as_str(),
+            business.kind.code(),
+            business.address,
+            business.phone,
+            business.email,
+            business.start_year,
+            business.active,
+            business.vat_status.code(),
+        ],
+    )?;
+    conn.execute_batch("COMMIT")?;
+    Ok(())
+}
+
+/// Whether `file` reads as a one-business backup. A damaged one may not, so its name counts too.
+pub fn is_backup_file(file: &Path) -> bool {
+    file.extension().is_some_and(|found| found == EXTENSION)
+        || file.is_file()
+            && open_source(file).is_ok_and(|conn| has_table(&conn, "backup_business") == Ok(true))
+}
+
+/// Opens a backup file that has passed every check, with the business it belongs to.
+fn open_backup(file: &Path) -> Result<(Connection, Business), StoreError> {
+    require_file(file)?;
+    let conn = open_source(file)?;
+    check_integrity(&conn, file)?;
+    // SQLite reads a last page that was cut short as if it ended in zeros.
+    let page: u32 = conn.query_row("PRAGMA page_size", [], |row| row.get(0))?;
+    if file.metadata()?.len() % u64::from(page) != 0 {
+        return Err(StoreError::BackupCorrupt(file.to_owned()));
+    }
+    let not_a_backup = || StoreError::NotABackup(file.to_owned());
+    if !has_table(&conn, "backup_business")? {
+        return Err(not_a_backup());
+    }
+    let version = checked_version(&conn, file, book::MIGRATIONS)?;
+    check_schema(&conn, file, book::MIGRATIONS, version, Some(BUSINESS_TABLE))?;
+    let business = conn
+        .query_row("SELECT * FROM backup_business", [], business::from_row)
+        .map_err(|_| not_a_backup())?;
+    Ok((conn, business))
+}
+
+/// Checks a backup file, a folder of the old form, or one database file of such a folder.
+pub fn verify_backup(path: &Path) -> Result<BackupContents, StoreError> {
+    if path.is_dir() {
+        return verify_folder(path);
+    }
+    if is_backup_file(path) {
+        let (_, business) = open_backup(path)?;
+        return Ok(BackupContents::Business(Box::new(business)));
+    }
+    open_checked(path, FileKind::of_target(path))?;
+    Ok(BackupContents::Folder(Vec::new()))
+}
+
+fn verify_folder(dir: &Path) -> Result<BackupContents, StoreError> {
+    let registry = legacy::registry_path(&dir.join("auden.db"));
+    open_checked(&registry, Some(FileKind::Registry))?;
+    let mut numbers = Vec::new();
+    for entry in std::fs::read_dir(dir.join("books"))? {
+        let path = entry?.path();
+        let name = path.file_name().and_then(|name| name.to_str());
+        let Some((number, "db")) = name.and_then(|name| name.rsplit_once('.')) else {
+            continue;
+        };
+        open_checked(&path, Some(FileKind::Book))?;
+        numbers.extend(number.split('.').next().map(str::to_owned));
+    }
+    if numbers.is_empty() {
+        return Err(StoreError::NotABackup(dir.to_owned()));
+    }
+    numbers.sort();
+    Ok(BackupContents::Folder(numbers))
+}
+
+/// The backups directly inside `dir`, by name, which starts with the time they were taken.
+pub fn list_backups(dir: &Path) -> Result<Vec<ListedBackup>, StoreError> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        let is_folder = path.is_dir() && legacy::registry_path(&path.join("auden.db")).is_file();
+        if is_folder || path.is_file() && path.extension().is_some_and(|e| e == EXTENSION) {
+            let contents = verify_backup(&path);
+            found.push(ListedBackup { path, contents });
+        }
+    }
+    found.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(found)
+}
+
+/// Restores a backup file into the registry at `registry`, which is created if missing, and
+/// writes the book next to it. A registry line already there is kept, and an existing book is
+/// never written over. A file of another business than `expected` is refused. `as_number`
+/// restores under another number than the one backed up.
+pub fn restore_business(
+    file: &Path,
+    registry: &Path,
+    expected: Option<&BusinessNumber>,
+    as_number: Option<&BusinessNumber>,
+) -> Result<Restored, StoreError> {
+    // Checked before the registry is opened, so that a refused file leaves nothing behind.
+    let (source, mut business) = open_backup(file)?;
+    let backed_up = business.number.clone();
+    if let Some(expected) = expected
+        && *expected != backed_up
+    {
+        return Err(StoreError::WrongBusiness {
+            found: backed_up,
+            expected: expected.clone(),
+        });
+    }
+    if let Some(number) = as_number {
+        business.number = number.clone();
+    }
+    let number = business.number.clone();
+
+    let db = BusinessDb::open(registry)?;
+    let known = match db.find_business(&number) {
+        Ok(_) => true,
+        Err(StoreError::BusinessNotFound(_)) => false,
+        Err(err) => return Err(err),
     };
-    snapshot(db.connection(), &backup.registry)?;
-    snapshot(&book, &backup.book)?;
-    Ok(backup)
+    let books = db.path.parent().unwrap_or(&db.path).join("books");
+    let target = if known {
+        db.book_path(&number)?
+    } else {
+        books.join(format!("{number}.auden.db"))
+    };
+    create_data_dirs(&books)?;
+    refuse_leftovers(&target)?;
+    write_new(&target, |partial| {
+        snapshot(&source, partial)?;
+        let conn = connect(partial, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        conn.execute_batch("DROP TABLE backup_business")?;
+        Ok(())
+    })?;
+    if !known && let Err(err) = db.add_business(&business) {
+        std::fs::remove_file(&target)?;
+        return Err(err);
+    }
+    Ok(Restored {
+        backed_up,
+        number,
+        book: target,
+    })
 }
 
 /// Restores a registry or book backup to `target`, which must not exist yet. The backup is
@@ -101,16 +301,26 @@ pub(crate) fn restore(
     expected: Option<FileKind>,
 ) -> Result<(), StoreError> {
     require_file(file)?;
-    // A leftover journal next to the target would be replayed into the restored database.
+    refuse_leftovers(target)?;
+    let source = open_checked(file, expected)?;
+    snapshot(&source, target)
+}
+
+fn refuse_existing(path: &Path) -> Result<(), StoreError> {
+    if path.exists() {
+        return Err(StoreError::TargetExists(path.to_owned()));
+    }
+    Ok(())
+}
+
+/// A leftover journal next to a target would be replayed into the restored database.
+fn refuse_leftovers(target: &Path) -> Result<(), StoreError> {
     for suffix in ["", "-wal", "-shm", "-journal"] {
         let mut path = target.as_os_str().to_owned();
         path.push(suffix);
-        if Path::new(&path).exists() {
-            return Err(StoreError::TargetExists(path.into()));
-        }
+        refuse_existing(Path::new(&path))?;
     }
-    let source = open_checked(file, expected)?;
-    snapshot(&source, target)
+    Ok(())
 }
 
 /// Opens `file` for reading once it has passed every check of an incoming database.
@@ -179,7 +389,7 @@ fn refuse_newer(conn: &Connection, migrations: Migrations) -> Result<(), StoreEr
     Ok(())
 }
 
-fn check(conn: &Connection, file: &Path, expected: Option<FileKind>) -> Result<(), StoreError> {
+fn check_integrity(conn: &Connection, file: &Path) -> Result<(), StoreError> {
     let corrupt = || StoreError::BackupCorrupt(file.to_owned());
     let verdict: String = conn
         .query_row("PRAGMA integrity_check", [], |row| row.get(0))
@@ -187,14 +397,38 @@ fn check(conn: &Connection, file: &Path, expected: Option<FileKind>) -> Result<(
     if verdict != "ok" {
         return Err(corrupt());
     }
-    let found = read_version(conn).map_err(|_| StoreError::NotABackup(file.to_owned()))?;
-    // Only the registry has a list of businesses; each kind has a migration chain of its own.
-    let is_registry: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'business')",
-        [],
+    Ok(())
+}
+
+fn has_table(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+        [name],
         |row| row.get(0),
-    )?;
-    let kind = if is_registry {
+    )
+}
+
+/// The schema version of `conn`, if it is one that `migrations` can produce.
+fn checked_version(
+    conn: &Connection,
+    file: &Path,
+    migrations: Migrations,
+) -> Result<u32, StoreError> {
+    let found = read_version(conn).map_err(|_| StoreError::NotABackup(file.to_owned()))?;
+    if found == 0 {
+        return Err(StoreError::NotABackup(file.to_owned()));
+    }
+    let supported = migrations.last().map_or(0, |&(version, _)| version);
+    if found > supported {
+        return Err(StoreError::SchemaTooNew { found, supported });
+    }
+    Ok(found)
+}
+
+fn check(conn: &Connection, file: &Path, expected: Option<FileKind>) -> Result<(), StoreError> {
+    check_integrity(conn, file)?;
+    // Only the registry has a list of businesses; each kind has a migration chain of its own.
+    let kind = if has_table(conn, "business")? {
         FileKind::Registry
     } else {
         FileKind::Book
@@ -206,27 +440,25 @@ fn check(conn: &Connection, file: &Path, expected: Option<FileKind>) -> Result<(
         });
     }
     let migrations = kind.migrations();
-    let supported = migrations.last().map_or(0, |&(version, _)| version);
-    if found == 0 {
-        return Err(StoreError::NotABackup(file.to_owned()));
-    }
-    if found > supported {
-        return Err(StoreError::SchemaTooNew { found, supported });
-    }
-    check_schema(conn, file, migrations, found)
+    let version = checked_version(conn, file, migrations)?;
+    check_schema(conn, file, migrations, version, None)
 }
 
 /// Compares the tables, triggers and views of `conn` with what the migrations up to `version`
-/// produce, so that a file cannot drop the append-only triggers or bring triggers of its own.
+/// produce, plus `extra`, so that a file cannot drop the append-only triggers or bring triggers of its own.
 fn check_schema(
     conn: &Connection,
     file: &Path,
     migrations: Migrations,
     version: u32,
+    extra: Option<&str>,
 ) -> Result<(), StoreError> {
     let mut reference = Connection::open_in_memory()?;
     let steps = migrations.partition_point(|&(step, _)| step <= version);
     migrate(&mut reference, &migrations[..steps])?;
+    if let Some(extra) = extra {
+        reference.execute_batch(extra)?;
+    }
     let expected = schema(&reference)?;
     let found = schema(conn)?;
 

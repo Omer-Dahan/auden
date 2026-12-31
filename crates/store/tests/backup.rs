@@ -1,9 +1,12 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use auden_core::business::{Business, BusinessNumber, BusinessType};
 use auden_core::customer::{CardKind, Customer, WithholdingRate};
 use auden_core::report::Period;
-use auden_store::{Backup, BookDb, BusinessDb, StoreError, create_backup, restore_backup};
+use auden_store::{
+    BackupContents, BookDb, BusinessDb, StoreError, create_backup, list_backups, restore_backup,
+    restore_business, verify_backup,
+};
 use chrono::NaiveDate;
 use rusqlite::Connection;
 use tempfile::TempDir;
@@ -53,13 +56,61 @@ fn live() -> (TempDir, BusinessDb, BookDb) {
     (dir, db, book)
 }
 
-fn backup(dir: &TempDir) -> Backup {
+/// A backup of the old form: a folder with the whole registry and one book.
+struct Folder {
+    registry: PathBuf,
+    book: PathBuf,
+}
+
+fn backup(dir: &TempDir) -> Folder {
+    let root = dir.path().join("old");
+    std::fs::create_dir_all(root.join("books")).unwrap();
+    let folder = Folder {
+        registry: root.join("auden.db"),
+        book: root.join("books").join(format!("{BUSINESS}.auden.db")),
+    };
+    let live_book = dir
+        .path()
+        .join("books")
+        .join(format!("{BUSINESS}.auden.db"));
+    for (source, target) in [
+        (dir.path().join("auden.db"), &folder.registry),
+        (live_book, &folder.book),
+    ] {
+        Connection::open(source)
+            .unwrap()
+            .execute("VACUUM INTO ?1", [target.to_str().unwrap()])
+            .unwrap();
+    }
+    folder
+}
+
+fn backup_file(dir: &TempDir, number: &str) -> PathBuf {
     create_backup(
         &dir.path().join("auden.db"),
-        &BUSINESS.parse().unwrap(),
+        &number.parse().unwrap(),
         &dir.path().join("backups"),
     )
     .unwrap()
+}
+
+/// Adds another business, with a book of one card.
+fn add(db: &BusinessDb, number: &str, name: &str) {
+    let mut business = db.find_business(&BUSINESS.parse().unwrap()).unwrap();
+    business.number = number.parse().unwrap();
+    business.name = name.to_owned();
+    db.add_business(&business).unwrap();
+    db.open_book(&business.number)
+        .unwrap()
+        .add_customer(&customer("כרטיס"))
+        .unwrap();
+}
+
+fn contains(file: &Path, text: &str) -> bool {
+    std::fs::read(file)
+        .unwrap()
+        .windows(text.len())
+        .any(|window| window == text.as_bytes())
 }
 
 fn row_counts(path: &Path) -> Vec<(String, i64)> {
@@ -234,7 +285,7 @@ fn registry_and_book_are_not_interchangeable() {
     ));
 }
 
-fn files(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
@@ -291,10 +342,11 @@ fn backup_does_not_migrate_the_source() {
     drop(book);
     downgrade_book(&source);
 
-    let backup = backup(&dir);
+    let file = backup_file(&dir, BUSINESS);
 
     assert_eq!(version(&source), 50);
-    assert_eq!(version(&backup.book), 50);
+    assert_eq!(version(&file), 50);
+    verify_backup(&file).unwrap();
 }
 
 #[test]
@@ -305,9 +357,9 @@ fn backup_succeeds_while_the_source_is_locked_for_writing() {
             .unwrap();
     }
 
-    let backup = backup(&dir);
+    let file = backup_file(&dir, BUSINESS);
 
-    assert!(row_counts(&backup.book).contains(&("customer".to_owned(), 300)));
+    assert!(row_counts(&file).contains(&("customer".to_owned(), 300)));
 }
 
 #[cfg(unix)]
@@ -349,31 +401,173 @@ fn import_from_a_read_only_folder_leaves_it_untouched() {
     );
 }
 
+const NUMBERS: [(&str, &str); 3] = [
+    (BUSINESS, "סטודיו"),
+    ("510000003", "מאפיית הגליל"),
+    ("520000001", "נגריית השרון"),
+];
+
+fn three() -> (TempDir, BusinessDb, Vec<PathBuf>) {
+    let (dir, db, _book) = live();
+    for (number, name) in &NUMBERS[1..] {
+        add(&db, number, name);
+    }
+    let files = NUMBERS
+        .iter()
+        .map(|(number, _)| backup_file(&dir, number))
+        .collect();
+    (dir, db, files)
+}
+
+#[test]
+fn a_backup_file_never_names_another_business() {
+    let (_dir, _db, files) = three();
+    for (file, (number, name)) in files.iter().zip(NUMBERS) {
+        assert!(contains(file, name));
+        for (other_number, other_name) in NUMBERS.iter().filter(|(other, _)| *other != number) {
+            assert!(!contains(file, other_name), "{other_name} in {name}");
+            assert!(!contains(file, other_number));
+        }
+    }
+}
+
+#[test]
+fn an_empty_registry_is_rebuilt_from_the_three_files() {
+    let (dir, db, files) = three();
+    let other = tempfile::tempdir().unwrap();
+    let registry = other.path().join("auden.db");
+    for file in &files {
+        restore_business(file, &registry, None, None).unwrap();
+    }
+
+    let rebuilt = BusinessDb::open(&registry).unwrap();
+    assert_eq!(
+        rebuilt.list_businesses().unwrap(),
+        db.list_businesses().unwrap()
+    );
+    for (number, _) in NUMBERS {
+        let number: BusinessNumber = number.parse().unwrap();
+        let book = rebuilt.book_path(&number).unwrap();
+        assert_eq!(
+            row_counts(&book),
+            row_counts(&db.book_path(&number).unwrap())
+        );
+        rebuilt.open_book(&number).unwrap();
+        create_backup(&registry, &number, &dir.path().join("again")).unwrap();
+    }
+    assert!(matches!(
+        restore_business(&files[0], &registry, None, None),
+        Err(StoreError::TargetExists(_))
+    ));
+}
+
+#[test]
+fn trimmed_and_wrong_business_files_are_refused() {
+    let (dir, _db, files) = three();
+    let other = tempfile::tempdir().unwrap();
+    let registry = other.path().join("auden.db");
+
+    assert!(matches!(
+        restore_business(
+            &files[0],
+            &registry,
+            Some(&"510000003".parse().unwrap()),
+            None
+        ),
+        Err(StoreError::WrongBusiness { .. })
+    ));
+    let whole = std::fs::read(&files[0]).unwrap();
+    let trimmed = dir.path().join("trimmed.auden-backup");
+    for length in [whole.len() - 1, whole.len() - 4096, whole.len() / 2, 50] {
+        std::fs::write(&trimmed, &whole[..length]).unwrap();
+        assert!(
+            restore_business(&trimmed, &registry, None, None).is_err(),
+            "{length}"
+        );
+        assert!(verify_backup(&trimmed).is_err(), "{length}");
+    }
+    assert_eq!(std::fs::read_dir(other.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn another_number_is_reported() {
+    let (_dir, _db, _book) = live();
+    let file = backup_file(&_dir, BUSINESS);
+    let other = tempfile::tempdir().unwrap();
+    let registry = other.path().join("auden.db");
+    let number: BusinessNumber = "510000003".parse().unwrap();
+
+    let done = restore_business(&file, &registry, None, Some(&number)).unwrap();
+
+    assert_eq!(done.backed_up, BUSINESS.parse().unwrap());
+    assert_eq!(done.number, number);
+    assert!(done.book.is_file());
+}
+
+#[test]
+fn a_failed_write_leaves_no_file() {
+    let (dir, db, book) = live();
+    let source = db.book_path(&BUSINESS.parse().unwrap()).unwrap();
+    drop(book);
+    let mut bytes = std::fs::read(&source).unwrap();
+    let end = bytes.len();
+    bytes[end / 2..end].fill(0xA5);
+    std::fs::write(&source, bytes).unwrap();
+    let into = dir.path().join("backups");
+
+    let result = create_backup(
+        &dir.path().join("auden.db"),
+        &BUSINESS.parse().unwrap(),
+        &into,
+    );
+
+    assert!(result.is_err());
+    assert_eq!(std::fs::read_dir(into).map_or(0, Iterator::count), 0);
+}
+
+#[test]
+fn the_old_folder_form_still_reads() {
+    let (dir, _db, _book) = live();
+    let folder = backup(&dir);
+    let root = folder.registry.parent().unwrap();
+    let numbers = BackupContents::Folder(vec![BUSINESS.to_owned()]);
+    assert_eq!(verify_backup(root).unwrap(), numbers);
+    let listed = list_backups(dir.path()).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].path, root);
+
+    let other = tempfile::tempdir().unwrap();
+    let target = BusinessDb::open(other.path().join("auden.db")).unwrap();
+    let number: BusinessNumber = BUSINESS.parse().unwrap();
+    target.import_business(root, &number).unwrap();
+    assert!(
+        row_counts(&target.book_path(&number).unwrap()).contains(&("customer".to_owned(), 300))
+    );
+}
+
 #[test]
 fn two_businesses_backed_up_in_the_same_second_both_get_their_file() {
     let (dir, db, _book) = live();
-    let second: BusinessNumber = "510000003".parse().unwrap();
-    let mut business = db.find_business(&BUSINESS.parse().unwrap()).unwrap();
-    business.number = second.clone();
-    db.add_business(&business).unwrap();
-    db.open_book(&second).unwrap();
+    add(&db, "510000003", "שני");
 
     // Retried until both fall within one second of the clock.
     let (first, other) = loop {
         let into = tempfile::tempdir_in(dir.path()).unwrap().keep();
-        let run = |number: &BusinessNumber| {
-            create_backup(&dir.path().join("auden.db"), number, &into).unwrap()
+        let run = |number: &str| {
+            create_backup(
+                &dir.path().join("auden.db"),
+                &number.parse().unwrap(),
+                &into,
+            )
+            .unwrap()
         };
-        let pair = (run(&BUSINESS.parse().unwrap()), run(&second));
-        let stamp = |backup: &Backup| {
-            let name = backup.book.ancestors().nth(2).unwrap().file_name().unwrap();
-            name.to_str().unwrap()[..17].to_owned()
-        };
+        let pair = (run(BUSINESS), run("510000003"));
+        let stamp = |file: &Path| file.file_name().unwrap().to_str().unwrap()[..17].to_owned();
         if stamp(&pair.0) == stamp(&pair.1) {
             break pair;
         }
     };
 
-    assert!(first.book.is_file());
-    assert!(other.book.is_file());
+    assert!(first.is_file());
+    assert!(other.is_file());
 }

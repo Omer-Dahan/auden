@@ -320,7 +320,7 @@ The `auden` binary covers accounting, reports and exports. `auden --help` lists 
 - `auden item add`, `item group` and `item show` keep item cards, groups, prices and cost.
 - `auden retainer run --year 2026 --month 12` generates that month's recurring invoices.
 - `auden report vat --year 2026 --month 12` prints the VAT report; `export pnl --from 2026-01-01 --to 2026-12-31 --csv <file>` writes a report as CSV.
-- `auden backup create --to <dir>` copies the registry and one business book with `VACUUM INTO`, and `backup restore` writes a backup to a new path.
+- `auden backup create --to <dir>` writes one business to one file with `VACUUM INTO`; `backup restore` adds it to a registry, and `backup list` and `backup verify` check what is there. Older folder backups are still read.
 
 CLI help, prompts and error messages are Hebrew, like the window. The document type flag accepts the Hebrew names and the ASCII aliases (`invoice`, `invoice-receipt`, `proforma`, `delivery`, `return`, `quote`, `order`).
 
@@ -438,7 +438,7 @@ When `AUDEN_DATA_DIR` is unset, the per-user default stays as it was.
 - **One SQLite file per business, WAL enforced.** The registry and each book have separate migration chains; opening a file runs the chain inside an immediate transaction, refuses a file newer than the binary, and fails if WAL cannot be enabled. Foreign keys are on.
 - **A document number is never reused.** `doc cancel` keeps the document and its number in the book, writes who cancelled it and why into `audit_log` and, when the document was posted, posts a reversing journal entry. A partial or full credit note is a separate command, `doc credit`.
 - **These corrections are audited.** Cash register edits, cheque due-date changes, bank match and unmatch, document cancellations and manual document closing and reopening each write an audit row. Opening-balance edits and settings changes made in the window are not audited.
-- **Backups are consistent.** `backup create` uses `VACUUM INTO`, which reads one snapshot including what is still only in the WAL; restore writes to a new path and never touches the source.
+- **Backups are consistent.** `backup create` uses `VACUUM INTO`, which reads one snapshot including what is still only in the WAL; restore never writes over an existing book and never touches the source.
 - **Passwords are stored with a scheme prefix.** PBKDF2-HMAC-SHA256 at 600,000 rounds (the OWASP minimum for this construction), a per-password random salt, stored as `pbkdf2-sha256$rounds$salt$hash`, compared over every byte so timing does not leak.
 - **Hebrew print is laid out here.** The PDF writer wraps lines, splits each line into runs in visual order with `unicode-bidi`, shapes with `rustybuzz` and embeds the Assistant font, so the PDF does not depend on fonts installed on the reader's machine.
 - **Earlier data files are opened where they are.** Files written under the product's previous name are detected next to the requested path and opened in place, never renamed or copied.
