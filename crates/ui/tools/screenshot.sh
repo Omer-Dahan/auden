@@ -20,7 +20,8 @@
 # On card-match, with AUDEN_DEMO=1, empty|difference|balanced|matched|report shows that state
 # of a card.
 # On bank, with AUDEN_DEMO=1, empty|statement|reconciled|report shows an account with no
-# statement, with open rows, fully matched, or the reconciliation report.
+# statement, with open rows, fully matched, or the reconciliation report; match|entry|undo opens
+# that panel of a row.
 # On donations, with AUDEN_DEMO=1, sample issues a few donations; sample-export writes the CSV.
 # On sales month|customer|item picks the view, with the same -export suffix.
 # On settings changed|saved types a new VAT rate (and saves it), invalid saves refused values and

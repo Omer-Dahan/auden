@@ -10,11 +10,13 @@ use auden_core::bank_recon::{BookLine, BookLineId, DEFAULT_WINDOW_DAYS, Reconcil
 use auden_core::business::BusinessType;
 use auden_core::journal::{EntryStatus, JournalEntry, JournalLine};
 use auden_store::{
-    BankAccount, BankAccountCard, BankMatch, BookDb, BusinessDb, ReportTable, StatementRow,
+    BankAccount, BankAccountCard, BankMatch, BankProposal, BookDb, BusinessDb, ReportTable,
+    StatementRow,
 };
 use chrono::{Datelike, NaiveDate};
 use gpui::{
-    Context, Div, Entity, EventEmitter, KeyDownEvent, Stateful, Window, div, prelude::*, px,
+    Context, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, Stateful, Window,
+    div, prelude::*, px,
 };
 
 use crate::card_match::report_text;
@@ -103,6 +105,8 @@ struct Loaded {
     /// Every open book line, whatever its date: the candidates of a match.
     open_book: Vec<BookLine>,
     matches: Vec<BankMatch>,
+    /// The pairs of the period that need no choice, in the order of the rows.
+    proposals: Vec<BankProposal>,
     proposed: HashSet<i64>,
     report: ReportTable,
 }
@@ -128,18 +132,20 @@ fn read(
         .map_err(text)?
         .unmatched_book;
     open_book.retain(|line| !matches.iter().any(|m| m.book_line == line.id));
-    let proposed = book
+    let mut proposals = book
         .bank_proposals(account, DEFAULT_WINDOW_DAYS)
-        .map_err(text)?
-        .into_iter()
-        .map(|p| p.statement_row)
-        .collect();
+        .map_err(text)?;
+    let place = |id: i64| rows.iter().position(|r| r.id == id);
+    proposals.retain(|p| place(p.statement_row).is_some());
+    proposals.sort_by_key(|p| place(p.statement_row));
+    let proposed = proposals.iter().map(|p| p.statement_row).collect();
     Ok(Loaded {
         rows,
         any_rows,
         state: book.bank_reconciliation(account, to).map_err(text)?,
         open_book,
         matches,
+        proposals,
         proposed,
         report: book.bank_recon_table(account, to).map_err(text)?,
     })
@@ -187,12 +193,18 @@ pub struct Banking {
     /// Why a match is undone.
     reason: Entity<Field>,
     nav: RowNav,
+    proposal_nav: RowNav,
+    /// The book lines offered in the match panel, by their place in the list.
+    candidate_nav: RowNav,
+    /// Where the match panel puts the focus when it has no line to offer.
+    close_focus: FocusHandle,
     failed: Option<(&'static str, String)>,
     done: Option<String>,
     exported: Option<Progress>,
 }
 
-const KEYS: &str = "חצים בין השורות, Enter לפעולה על השורה, Esc לסגירת החלונית";
+const KEYS: &str = "חצים בין השורות, Enter לאישור הצעה או לפעולה על השורה, \
+                    Ctrl+Enter לשמירה בחלונית, Esc לסגירתה";
 
 impl EventEmitter<Event> for Banking {}
 
@@ -242,6 +254,9 @@ impl Banking {
             description,
             reason,
             nav: RowNav::default(),
+            proposal_nav: RowNav::default(),
+            candidate_nav: RowNav::default(),
+            close_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             failed: None,
             done: None,
             exported: None,
@@ -359,7 +374,7 @@ impl Banking {
         }
     }
 
-    fn open_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
+    fn open_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
         kit::close_menu();
         self.forget();
         self.panel = Some(panel);
@@ -376,10 +391,55 @@ impl Banking {
             Panel::Match(_) => {}
         }
         cx.notify();
+        // After the menu it may have been picked from has let go of the focus.
+        cx.defer_in(window, |this, window, cx| this.enter_panel(window, cx));
+    }
+
+    /// The focus goes to the first thing the open panel asks for.
+    fn enter_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.panel {
+            Some(Panel::Match(id)) => {
+                if self.candidate_lines(id).is_empty() {
+                    doc_new::focus_on(&self.close_focus, window, cx);
+                } else {
+                    self.candidate_nav.focus(0, window, cx);
+                }
+            }
+            Some(Panel::Entry(_)) => {
+                doc_new::focus_on(&self.contra.focus_handle(cx), window, cx);
+            }
+            Some(Panel::Undo(_)) => {
+                doc_new::focus_on(&self.reason.focus_handle(cx), window, cx);
+            }
+            None => {}
+        }
+    }
+
+    /// Closes the panel and goes back to the row it was opened for.
+    fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Panel::Match(id) | Panel::Entry(id) | Panel::Undo(id)) = self.panel else {
+            return;
+        };
+        self.forget();
+        self.nav.focus(id, window, cx);
+        cx.notify();
+    }
+
+    /// The rows the table of the open tab shows.
+    fn shown_ids(&self) -> Vec<i64> {
+        let Some(Ok(data)) = &self.data else {
+            return Vec::new();
+        };
+        let matched_only = self.tab == Tab::Matched;
+        data.rows
+            .iter()
+            .filter(|r| r.matched || !matched_only)
+            .map(|r| r.id)
+            .collect()
     }
 
     /// What Enter on a row does.
-    fn act(&mut self, id: i64, cx: &mut Context<Self>) {
+    fn act(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(matched) = self.row(id).map(|r| r.matched) else {
             return;
         };
@@ -388,11 +448,16 @@ impl Banking {
         } else {
             Panel::Match(id)
         };
-        self.open_panel(panel, cx);
+        self.open_panel(panel, window, cx);
     }
 
-    /// The panel closes, the message stays and the data is read again.
-    fn settle(&mut self, outcome: Result<String, (&'static str, String)>, cx: &mut Context<Self>) {
+    /// The panel closes, the message stays and the data is read again. True when it was done.
+    fn settle(
+        &mut self,
+        outcome: Result<String, (&'static str, String)>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let made = outcome.is_ok();
         match outcome {
             Ok(done) => {
                 self.forget();
@@ -404,24 +469,93 @@ impl Banking {
             }
         }
         self.reload(cx);
+        made
     }
 
-    fn match_line(&mut self, row: i64, line: BookLineId, window: u32, cx: &mut Context<Self>) {
-        kit::close_menu();
-        let Some(account) = self.card().map(|c| c.account) else {
+    /// `settle` for the panel of `row`: once done, the focus goes back to that row, or to the one
+    /// that took its place.
+    fn settle_row(
+        &mut self,
+        row: i64,
+        outcome: Result<String, (&'static str, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = self.shown_ids().iter().position(|&id| id == row);
+        if !self.settle(outcome, cx) {
             return;
+        }
+        let ids = self.shown_ids();
+        let beside = || {
+            let last = ids.len().checked_sub(1)?;
+            ids.get(at.unwrap_or(0).min(last)).copied()
         };
+        let next = ids.contains(&row).then_some(row).or_else(beside);
+        if let Some(next) = next {
+            self.nav.focus(next, window, cx);
+        }
+    }
+
+    fn matched(
+        &mut self,
+        row: i64,
+        line: BookLineId,
+        days: u32,
+    ) -> Option<Result<String, (&'static str, String)>> {
+        kit::close_menu();
+        let account = self.card().map(|c| c.account)?;
         let made = self.open().and_then(|book| {
-            book.match_bank_line(account, line, row, window, &journal::user())
+            book.match_bank_line(account, line, row, days, &journal::user())
                 .map_err(|e| e.to_string())
         });
-        let made = made
-            .map(|id| format!("נרשמה התאמה מספר {}", ltr(id.to_string())))
-            .map_err(|e| ("ההתאמה לא נרשמה", e));
-        self.settle(made, cx);
+        Some(
+            made.map(|id| format!("נרשמה התאמה מספר {}", ltr(id.to_string())))
+                .map_err(|e| ("ההתאמה לא נרשמה", e)),
+        )
     }
 
-    fn post(&mut self, row: i64, cx: &mut Context<Self>) {
+    /// Approves the proposal of `row` and moves on to the next one.
+    fn approve(&mut self, row: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Ok(data)) = &self.data else {
+            return;
+        };
+        let Some(at) = data.proposals.iter().position(|p| p.statement_row == row) else {
+            return;
+        };
+        let line = data.proposals[at].book_line;
+        let Some(made) = self.matched(row, line, DEFAULT_WINDOW_DAYS) else {
+            return;
+        };
+        if !self.settle(made, cx) {
+            return;
+        }
+        let next = match &self.data {
+            Some(Ok(data)) => {
+                let last = data.proposals.len().checked_sub(1);
+                last.map(|last| data.proposals[at.min(last)].statement_row)
+            }
+            _ => None,
+        };
+        match next {
+            Some(next) => self.proposal_nav.focus(next, window, cx),
+            None => self.nav.focus(row, window, cx),
+        }
+    }
+
+    /// Matches `row` to the line in place `at` of the match panel.
+    fn match_candidate(&mut self, row: i64, at: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let lines = self.candidate_lines(row);
+        let Some((line, days)) = usize::try_from(at).ok().and_then(|at| lines.get(at)) else {
+            return;
+        };
+        // A wider gap was shown beside the line, so choosing it accepts it.
+        let days = (*days).max(DEFAULT_WINDOW_DAYS);
+        if let Some(made) = self.matched(row, line.id, days) {
+            self.settle_row(row, made, window, cx);
+        }
+    }
+
+    fn post(&mut self, row: i64, window: &mut Window, cx: &mut Context<Self>) {
         kit::close_menu();
         let (Some(account), Some(contra)) = (self.card().map(|c| c.account), self.contra_code)
         else {
@@ -439,11 +573,22 @@ impl Banking {
         let made = made
             .map(|_| "הפקודה נרשמה והותאמה לשורה".to_owned())
             .map_err(|e| ("הפקודה לא נרשמה", e));
-        self.settle(made, cx);
+        self.settle_row(row, made, window, cx);
     }
 
-    fn unmatch(&mut self, id: i64, cx: &mut Context<Self>) {
+    fn unmatch(&mut self, row: i64, window: &mut Window, cx: &mut Context<Self>) {
         kit::close_menu();
+        let Some(Ok(data)) = &self.data else {
+            return;
+        };
+        let Some(id) = data
+            .matches
+            .iter()
+            .find(|m| m.statement_row == row)
+            .map(|m| m.id)
+        else {
+            return;
+        };
         let reason = self.reason.read(cx).text().to_owned();
         let undone = self.open().and_then(|book| {
             book.unmatch_bank_line(id, &journal::user(), &reason)
@@ -452,7 +597,7 @@ impl Banking {
         let undone = undone
             .map(|()| format!("התאמה מספר {} בוטלה", ltr(id.to_string())))
             .map_err(|e| ("ההתאמה לא בוטלה", e));
-        self.settle(undone, cx);
+        self.settle_row(row, undone, window, cx);
     }
 
     /// Hands the chosen account to the import screen.
@@ -488,33 +633,65 @@ impl Banking {
         kit::in_background(self, job, |view| &mut view.exported, cx);
     }
 
-    /// Ctrl+Enter writes the report's CSV file.
+    /// Ctrl+Enter saves what is open: the entry of a row, the undo of a match, or the report's
+    /// CSV file. Enter in a box of the entry form goes to the next one.
     pub fn screen_key(
         &mut self,
         event: &KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.tab == Tab::Report && matches!(doc_new::form_key(event, cx), Some(FormKey::Save)) {
-            self.export(cx);
+        let taken = match (doc_new::form_key(event, cx), self.panel) {
+            (Some(FormKey::Save), Some(Panel::Entry(row))) => {
+                self.post(row, window, cx);
+                true
+            }
+            (Some(FormKey::Save), Some(Panel::Undo(row))) => {
+                self.unmatch(row, window, cx);
+                true
+            }
+            (Some(FormKey::Save), None) if self.tab == Tab::Report => {
+                self.export(cx);
+                true
+            }
+            // With no account picked the key is left to the box, which opens its list.
+            (Some(FormKey::Next), Some(Panel::Entry(_))) if self.contra_code.is_some() => {
+                let boxes = [
+                    self.contra.focus_handle(cx),
+                    self.description.focus_handle(cx),
+                ];
+                doc_new::walk_boxes(&boxes, window, cx)
+            }
+            _ => false,
+        };
+        if taken {
             cx.stop_propagation();
             window.prevent_default();
         }
     }
 
-    pub fn escape(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn escape(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if doc_new::is_escape(event) && self.panel.is_some() {
-            self.forget();
+            self.close_panel(window, cx);
             cx.stop_propagation();
-            cx.notify();
         }
     }
 
-    /// `AUDEN_DIALOG=empty|statement|reconciled|report` on the demo book: an account with no
-    /// statement, one with open and matched rows, one fully matched, and the report.
+    /// `AUDEN_DIALOG=empty|statement|match|entry|undo|reconciled|report` on the demo book: an
+    /// account with no statement, one with open and matched rows, the three panels of a row, one
+    /// fully matched, and the report.
     pub fn script(&mut self, step: &str, cx: &mut Context<Self>) {
         let demo = std::env::var("AUDEN_DEMO").is_ok_and(|v| v == "1");
-        if !demo || !matches!(step, "empty" | "statement" | "reconciled" | "report") {
+        let known = [
+            "empty",
+            "statement",
+            "match",
+            "entry",
+            "undo",
+            "reconciled",
+            "report",
+        ];
+        if !demo || !known.contains(&step) {
             return;
         }
         let Ok(book) = self.open() else {
@@ -526,6 +703,25 @@ impl Banking {
         self.reload(cx);
         if step == "report" {
             self.show_tab(Tab::Report, cx);
+        }
+        let Some(Ok(data)) = &self.data else {
+            return;
+        };
+        let row = |matched: bool| data.rows.iter().find(|r| r.matched == matched);
+        let panel = match step {
+            "match" => row(false).map(|r| Panel::Match(r.id)),
+            "entry" => data.rows.last().map(|r| Panel::Entry(r.id)),
+            "undo" => row(true).map(|r| Panel::Undo(r.id)),
+            _ => None,
+        };
+        if let Some(panel) = panel {
+            self.panel = Some(panel);
+            if let Panel::Entry(id) = panel {
+                let text = self
+                    .row(id)
+                    .map_or_else(String::new, |r| r.description.clone());
+                self.description.update(cx, |f, cx| f.set(&text, cx));
+            }
         }
     }
 
@@ -601,7 +797,9 @@ impl Banking {
                     .panel
                     .and_then(|panel| self.panel_card(data, panel, cx));
                 let content = match self.tab {
-                    Tab::Statement => self.statement(data, false, cx),
+                    Tab::Statement => kit::groups()
+                        .children(self.proposals(data, cx))
+                        .child(self.statement(data, false, cx)),
                     Tab::Matched => self.statement(data, true, cx),
                     Tab::Report => self.report(data, cx),
                 };
@@ -719,13 +917,65 @@ impl Banking {
             .collect();
         let headers = ["תאריך", "תיאור", "אסמכתא", "חובה", "זכות", "מצב", ""].map(t);
         let view = cx.entity();
-        kit::table_nav(
+        let table = kit::table_nav(
             headers.to_vec(),
             &[1.1, 2.4, 1.0, 1.0, 1.0, 1.2, 0.5],
             &[0, 3, 4],
             rows,
-            move |id, _, cx| view.update(cx, |this, cx| this.act(id, cx)),
-        )
+            move |id, window, cx| view.update(cx, |this, cx| this.act(id, window, cx)),
+        );
+        // The id keeps these rows apart from the rows of the proposals.
+        div().child(div().id("bank-rows").child(table))
+    }
+
+    /// The proposals, each a row that Enter approves.
+    fn proposals(&self, data: &Loaded, cx: &mut Context<Self>) -> Option<Div> {
+        let pairs: Vec<(&StatementRow, &BookLine)> = data
+            .proposals
+            .iter()
+            .filter_map(|p| {
+                let row = data.rows.iter().find(|r| r.id == p.statement_row)?;
+                let line = data.open_book.iter().find(|l| l.id == p.book_line)?;
+                Some((row, line))
+            })
+            .collect();
+        if pairs.is_empty() {
+            return None;
+        }
+        let ids: Vec<i64> = pairs.iter().map(|(row, _)| row.id).collect();
+        let rows = self
+            .proposal_nav
+            .rows(&ids, cx)
+            .into_iter()
+            .zip(pairs)
+            .enumerate()
+            .map(|(i, (nav, (row, line)))| {
+                let id = row.id;
+                let approve = kit::button(("bank-approve", i), t("אישור"), Variant::Standard)
+                    .tab_stop(nav.is_current())
+                    .on_click(cx.listener(move |this, _, window, cx| this.approve(id, window, cx)));
+                let book = format!("{} · {}", line.reference, line.description);
+                let cells = vec![
+                    kit::date(row.value_date).into_any_element(),
+                    div().child(t(&row.description)).into_any_element(),
+                    kit::money(signed(row)).into_any_element(),
+                    kit::date(line.date).into_any_element(),
+                    div().child(t(&book)).into_any_element(),
+                    approve.into_any_element(),
+                ];
+                (nav, cells)
+            })
+            .collect();
+        let headers = ["תאריך בדף", "בדף", "סכום", "תאריך בספרים", "בספרים", ""].map(t);
+        let view = cx.entity();
+        let table = kit::table_nav(
+            headers.to_vec(),
+            &[1.1, 1.8, 1.0, 1.1, 2.4, 0.8],
+            &[0, 2, 3],
+            rows,
+            move |id, window, cx| view.update(cx, |this, cx| this.approve(id, window, cx)),
+        );
+        Some(kit::group(t("הצעות התאמה")).child(div().id("bank-proposals").child(table)))
     }
 
     fn row_menu(&self, id: i64, matched: bool, stop: bool, cx: &mut Context<Self>) -> Div {
@@ -746,7 +996,7 @@ impl Banking {
             format!("bank-more-{id}").into(),
             stop,
             items,
-            move |i, _, cx| view.update(cx, |this, cx| this.open_panel(panels[i], cx)),
+            move |i, window, cx| view.update(cx, |this, cx| this.open_panel(panels[i], window, cx)),
         )
     }
 
@@ -759,14 +1009,11 @@ impl Banking {
             row.description,
             ltr(ils(signed(row)))
         );
-        let close = kit::button("bank-close", t("סגירה"), Variant::Subtle).on_click(cx.listener(
-            |this, _, _, cx| {
-                this.forget();
-                cx.notify();
-            },
-        ));
+        let close = kit::button("bank-close", t("סגירה"), Variant::Subtle)
+            .track_focus(&self.close_focus)
+            .on_click(cx.listener(|this, _, window, cx| this.close_panel(window, cx)));
         let (title, body) = match panel {
-            Panel::Match(_) => ("התאמה לתנועה בספרים", self.candidates(data, row, cx)),
+            Panel::Match(_) => ("התאמה לתנועה בספרים", self.candidates(row, cx)),
             Panel::Entry(_) => ("רישום פקודה מהשורה", self.entry_form(row, cx)),
             Panel::Undo(_) => ("ביטול ההתאמה", self.undo_form(data, row, cx)?),
         };
@@ -779,45 +1026,88 @@ impl Banking {
         Some(kit::group(t(title)).child(kit::card().child(head).child(body)))
     }
 
-    /// The open book lines of the same amount, the nearest date first.
-    fn candidates(&self, data: &Loaded, row: &StatementRow, cx: &mut Context<Self>) -> Div {
-        let id = row.id;
-        let gap = |line: &BookLine| (line.date - row.value_date).num_days().unsigned_abs();
-        let mut found: Vec<&BookLine> = data
+    /// The open book lines of the amount of `row`, the nearest date first, each with the days
+    /// between the two.
+    fn candidate_lines(&self, row: i64) -> Vec<(BookLine, u32)> {
+        let Some(Ok(data)) = &self.data else {
+            return Vec::new();
+        };
+        let Some(row) = data.rows.iter().find(|r| r.id == row) else {
+            return Vec::new();
+        };
+        let mut found: Vec<(BookLine, u32)> = data
             .open_book
             .iter()
             .filter(|line| line.amount == signed(row))
+            .map(|line| {
+                let gap = (line.date - row.value_date).num_days().unsigned_abs();
+                (line.clone(), u32::try_from(gap).unwrap_or(u32::MAX))
+            })
             .collect();
-        found.sort_by_key(|line| gap(line));
+        found.sort_by_key(|(_, days)| *days);
+        found
+    }
+
+    fn candidates(&self, row: &StatementRow, cx: &mut Context<Self>) -> Div {
+        let id = row.id;
+        let found = self.candidate_lines(id);
         if found.is_empty() {
-            return kit::col().child(kit::para(t("אין בספרים תנועה פתוחה בסכום הזה")));
+            let entry = (!self.single_entry).then(|| {
+                let button =
+                    kit::button("bank-to-entry", t("רישום פקודה מהשורה"), Variant::Standard)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_panel(Panel::Entry(id), window, cx)
+                        }));
+                kit::row().justify_end().child(button)
+            });
+            return kit::col()
+                .gap(px(th::S_12))
+                .child(kit::para(t("אין בספרים תנועה פתוחה בסכום הזה")))
+                .children(entry);
         }
-        let lines = found.into_iter().enumerate().map(|(i, line)| {
-            let days = u32::try_from(gap(line)).unwrap_or(u32::MAX);
-            let (label, window) = if days <= DEFAULT_WINDOW_DAYS {
-                ("התאמה".to_owned(), DEFAULT_WINDOW_DAYS)
-            } else {
+        let places: Vec<i64> = (0..).take(found.len()).collect();
+        let rows = self
+            .candidate_nav
+            .rows(&places, cx)
+            .into_iter()
+            .zip(found)
+            .enumerate()
+            .map(|(i, (nav, (line, days)))| {
+                let at = nav.id();
+                let button = kit::button(("bank-candidate", i), t("התאמה"), Variant::Standard)
+                    .tab_stop(nav.is_current())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.match_candidate(id, at, window, cx)
+                    }));
                 let apart = ltr(days.to_string());
-                (format!("התאמה למרות פער של {apart} ימים"), days)
-            };
-            let book_line = line.id;
-            let button = kit::button(("bank-candidate", i), t(&label), Variant::Standard).on_click(
-                cx.listener(move |this, _, _, cx| this.match_line(id, book_line, window, cx)),
-            );
-            let what = format!(
-                "{} · {} · {}",
-                ltr(day(line.date)),
-                line.reference,
-                line.description
-            );
-            kit::row()
-                .items_center()
-                .justify_between()
-                .gap(px(th::S_16))
-                .child(div().flex_1().min_w(px(0.)).truncate().child(t(&what)))
-                .child(button)
-        });
-        kit::col().gap(px(th::S_8)).children(lines)
+                let gap = if days <= DEFAULT_WINDOW_DAYS {
+                    div().child(t(&apart)).into_any_element()
+                } else {
+                    let far = format!("חריג: {apart}");
+                    kit::status(t(&far), Tone::Warn).into_any_element()
+                };
+                let cells = vec![
+                    kit::date(line.date).into_any_element(),
+                    div().child(t(&line.reference)).into_any_element(),
+                    div().child(t(&line.description)).into_any_element(),
+                    gap,
+                    button.into_any_element(),
+                ];
+                (nav, cells)
+            })
+            .collect();
+        let headers = ["תאריך", "אסמכתא", "תיאור", "פער בימים", ""].map(t);
+        let view = cx.entity();
+        let table = kit::table_nav(
+            headers.to_vec(),
+            &[1.1, 1.2, 2.6, 1.1, 0.9],
+            &[0, 3],
+            rows,
+            move |at, window, cx| {
+                view.update(cx, |this, cx| this.match_candidate(id, at, window, cx))
+            },
+        );
+        div().child(div().id("bank-candidates").child(table))
     }
 
     fn entry_form(&self, row: &StatementRow, cx: &mut Context<Self>) -> Div {
@@ -829,7 +1119,7 @@ impl Banking {
         };
         let post = if self.contra_code.is_some() {
             kit::button("bank-post", t("רישום והתאמה"), Variant::Primary)
-                .on_click(cx.listener(move |this, _, _, cx| this.post(id, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.post(id, window, cx)))
         } else {
             kit::disabled_button("bank-post", t("רישום והתאמה"))
         };
@@ -851,17 +1141,17 @@ impl Banking {
 
     fn undo_form(&self, data: &Loaded, row: &StatementRow, cx: &mut Context<Self>) -> Option<Div> {
         let found = data.matches.iter().find(|m| m.statement_row == row.id)?;
-        let id = found.id;
-        let who = format!("התאמה {} של {}", ltr(id.to_string()), found.user);
+        let who = format!("התאמה {} של {}", ltr(found.id.to_string()), found.user);
+        let row = row.id;
         let undo = kit::button("bank-unmatch", t("ביטול ההתאמה"), Variant::DangerQuiet)
-            .on_click(cx.listener(move |this, _, _, cx| this.unmatch(id, cx)));
+            .on_click(cx.listener(move |this, _, window, cx| this.unmatch(row, window, cx)));
         Some(
             kit::col()
                 .gap(px(th::S_12))
                 .child(kit::para(t(&who)))
                 .child(kit::labelled(
                     "סיבת הביטול (חובה בתקופה סגורה)",
-                    div().w_full().child(self.reason.clone()),
+                    div().w(px(420.)).child(self.reason.clone()),
                 ))
                 .child(kit::row().justify_end().child(undo)),
         )
@@ -904,6 +1194,26 @@ impl Banking {
             .child(kit::table(headers, &widths, &figure_columns(table), rows))
             .child(kit::filter_bar().child(csv))
             .children(state)
+    }
+}
+
+#[cfg(test)]
+impl Banking {
+    /// The statement row, the proposal and the offered line in focus.
+    pub fn row_focus(&self, window: &Window) -> [Option<i64>; 3] {
+        [&self.nav, &self.proposal_nav, &self.candidate_nav].map(|nav| nav.focused(window))
+    }
+
+    /// Whether a panel is open and the box of it, if any, that has the focus.
+    pub fn panel_focus(&self, window: &Window, cx: &gpui::App) -> (bool, Option<&'static str>) {
+        let boxes = [
+            ("contra", self.contra.focus_handle(cx)),
+            ("description", self.description.focus_handle(cx)),
+            ("reason", self.reason.focus_handle(cx)),
+            ("close", self.close_focus.clone()),
+        ];
+        let found = boxes.iter().find(|(_, f)| f.is_focused(window));
+        (self.panel.is_some(), found.map(|(name, _)| *name))
     }
 }
 

@@ -533,8 +533,8 @@ impl Shell {
             ],
             Page::Bank => &[
                 ("↓  ·  ↑  ·  Home  ·  End", "מעבר בין שורות הדף"),
-                ("Enter", "התאמה או ביטול התאמה של השורה"),
-                ("Ctrl+Enter", "בדוח: ייצוא CSV"),
+                ("Enter", "אישור הצעה, התאמה או ביטול התאמה של השורה"),
+                ("Ctrl+Enter", "רישום הפקודה, ביטול ההתאמה, ובדוח ייצוא CSV"),
                 ("Esc", "סגירת החלונית"),
             ],
             Page::Expenses => &[
@@ -1538,5 +1538,74 @@ mod tests {
         walk!("ctrl-1", journal);
         walk!("ctrl-2", documents);
         walk!("ctrl-5", customers);
+    }
+
+    #[gpui::test]
+    fn a_bank_statement_is_matched_without_the_mouse(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (shell, cx) = open(cx, dir.path(), "");
+        let db = shell.read_with(cx, |shell, _| shell.source.db.clone());
+        let book = crate::reports::open_book(&db, crate::demo::COMPANY).unwrap();
+        crate::bank::sample(&book, "statement").unwrap();
+        let bank = shell.read_with(cx, |shell, _| shell.bank.clone());
+        bank.update(cx, |view, cx| {
+            view.open_book(Some(crate::demo::COMPANY.to_owned()), cx)
+        });
+        press(cx, "ctrl-8");
+        cx.run_until_parked();
+        let rows = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| bank.read(cx).row_focus(window))
+        };
+        let panel = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| bank.read(cx).panel_focus(window, cx))
+        };
+        let matches = || book.bank_matches().unwrap().len();
+        let before = matches();
+
+        // Tab reaches the proposal and Enter approves it; the focus lands on its row.
+        for _ in 0..60 {
+            if rows(cx)[1].is_some() {
+                break;
+            }
+            press(cx, "tab");
+        }
+        let proposed = rows(cx)[1].expect("a proposal");
+        press(cx, "enter");
+        assert_eq!(matches(), before + 1);
+        assert_eq!(rows(cx)[0], Some(proposed));
+
+        // Enter on a matched row asks for the reason; Escape goes back to the row.
+        press(cx, "enter");
+        assert_eq!(panel(cx), (true, Some("reason")));
+        press(cx, "escape");
+        assert!(!panel(cx).0);
+        assert_eq!(rows(cx)[0], Some(proposed));
+        press(cx, "enter");
+        cx.simulate_input("טעות");
+        press(cx, "ctrl-enter");
+        assert_eq!(matches(), before);
+        assert_eq!(rows(cx)[0], Some(proposed));
+
+        // By hand: the offered line has the focus and Enter matches it.
+        press(cx, "enter");
+        assert_eq!(rows(cx)[2], Some(0));
+        press(cx, "enter");
+        assert_eq!(matches(), before + 1);
+        assert_eq!(rows(cx)[0], Some(proposed));
+
+        // The fee has no line in the book: its panel leads to an entry from the row.
+        press(cx, "end enter");
+        assert_eq!(panel(cx), (true, Some("close")));
+        press(cx, "tab enter");
+        assert_eq!(panel(cx), (true, Some("contra")));
+        press(cx, "enter down enter");
+        assert_eq!(panel(cx), (true, Some("contra")));
+        press(cx, "enter");
+        assert_eq!(panel(cx), (true, Some("description")));
+        press(cx, "ctrl-enter");
+        assert!(!panel(cx).0);
+        assert_eq!(matches(), before + 2);
     }
 }

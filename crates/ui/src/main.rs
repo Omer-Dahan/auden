@@ -16,7 +16,7 @@
 //! CSV file to `AUDEN_EXPORT_DIR`.
 //! On card-match, with `AUDEN_DEMO=1`, `empty|difference|balanced|matched|report` shows that
 //! state of a card.
-//! On bank, with `AUDEN_DEMO=1`, `empty|statement|reconciled|report` enters the demo company
+//! On bank, with `AUDEN_DEMO=1`, `empty|statement|match|entry|undo|reconciled|report` enters the demo company
 //! and shows an account with no
 //! statement, with open rows, fully matched, or the reconciliation report.
 //! On sales `month|customer|item` picks the view, with the same `-export` suffix.

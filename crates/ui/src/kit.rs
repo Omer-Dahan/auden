@@ -1788,6 +1788,20 @@ impl RowNav {
     }
 }
 
+impl RowNav {
+    /// Puts the focus on the row of `id`, which need not be drawn yet.
+    pub fn focus(&self, id: i64, window: &mut Window, cx: &mut App) {
+        let handle = {
+            let mut state = self.0.borrow_mut();
+            state.current = Some(id);
+            let handle = state.handles.entry(id).or_insert_with(|| cx.focus_handle());
+            handle.clone().tab_index(0).tab_stop(true)
+        };
+        window.focus(&handle, cx);
+        window.on_next_frame(reveal_focus);
+    }
+}
+
 #[cfg(test)]
 impl RowNav {
     /// The row in focus.
