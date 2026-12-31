@@ -233,3 +233,147 @@ fn registry_and_book_are_not_interchangeable() {
         Err(StoreError::BookAsRegistry(_))
     ));
 }
+
+fn files(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files(&path));
+        } else {
+            found.push((path.clone(), std::fs::read(path).unwrap()));
+        }
+    }
+    found.sort();
+    found
+}
+
+fn version(path: &Path) -> u32 {
+    Connection::open(path)
+        .unwrap()
+        .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+}
+
+/// Replaces the book with an empty one that stopped at schema version 50.
+fn downgrade_book(path: &Path) {
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        let _ = std::fs::remove_file(file);
+    }
+    let conn = Connection::open(path).unwrap();
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         CREATE TABLE schema_version (version INTEGER PRIMARY KEY)",
+    )
+    .unwrap();
+    let migrations = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations/book");
+    let mut steps: Vec<_> = std::fs::read_dir(migrations)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    steps.sort();
+    for (version, step) in (1u32..=50).zip(steps) {
+        conn.execute_batch(&std::fs::read_to_string(step).unwrap())
+            .unwrap();
+        conn.execute("INSERT INTO schema_version VALUES (?1)", [version])
+            .unwrap();
+    }
+}
+
+#[test]
+fn backup_does_not_migrate_the_source() {
+    let (dir, db, book) = live();
+    let source = db.book_path(&BUSINESS.parse().unwrap()).unwrap();
+    drop(book);
+    downgrade_book(&source);
+
+    let backup = backup(&dir);
+
+    assert_eq!(version(&source), 50);
+    assert_eq!(version(&backup.book), 50);
+}
+
+#[test]
+fn backup_succeeds_while_the_source_is_locked_for_writing() {
+    let (dir, db, book) = live();
+    for conn in [db.connection(), book.connection()] {
+        conn.execute_batch("BEGIN IMMEDIATE; CREATE TABLE uncommitted (id INTEGER)")
+            .unwrap();
+    }
+
+    let backup = backup(&dir);
+
+    assert!(row_counts(&backup.book).contains(&("customer".to_owned(), 300)));
+}
+
+#[cfg(unix)]
+#[test]
+fn import_from_a_read_only_folder_leaves_it_untouched() {
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt;
+
+    let (dir, _db, _book) = live();
+    let backup = backup(&dir);
+    let source = backup.registry.parent().unwrap();
+    // As copied from a live installation, where both files are in WAL mode.
+    for file in [&backup.registry, &backup.book] {
+        Connection::open(file)
+            .unwrap()
+            .execute_batch("PRAGMA journal_mode = WAL")
+            .unwrap();
+    }
+    let before = files(source);
+    let folders = [source.join("books"), source.to_owned()];
+    let set_mode = |mode| {
+        for folder in &folders {
+            std::fs::set_permissions(folder, Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    set_mode(0o500);
+
+    let other = tempfile::tempdir().unwrap();
+    let target = BusinessDb::open(other.path().join("auden.db")).unwrap();
+    let number: BusinessNumber = BUSINESS.parse().unwrap();
+    let imported = target.import_business(source, &number);
+    let after = files(source);
+    set_mode(0o700);
+
+    imported.unwrap();
+    assert_eq!(after, before);
+    assert!(
+        row_counts(&target.book_path(&number).unwrap()).contains(&("customer".to_owned(), 300))
+    );
+}
+
+#[test]
+fn two_businesses_backed_up_in_the_same_second_both_get_their_file() {
+    let (dir, db, _book) = live();
+    let second: BusinessNumber = "510000003".parse().unwrap();
+    let mut business = db.find_business(&BUSINESS.parse().unwrap()).unwrap();
+    business.number = second.clone();
+    db.add_business(&business).unwrap();
+    db.open_book(&second).unwrap();
+
+    // Retried until both fall within one second of the clock.
+    let (first, other) = loop {
+        let into = tempfile::tempdir_in(dir.path()).unwrap().keep();
+        let run = |number: &BusinessNumber| {
+            create_backup(&dir.path().join("auden.db"), number, &into).unwrap()
+        };
+        let pair = (run(&BUSINESS.parse().unwrap()), run(&second));
+        let stamp = |backup: &Backup| {
+            let name = backup.book.ancestors().nth(2).unwrap().file_name().unwrap();
+            name.to_str().unwrap()[..17].to_owned()
+        };
+        if stamp(&pair.0) == stamp(&pair.1) {
+            break pair;
+        }
+    };
+
+    assert!(first.book.is_file());
+    assert!(other.book.is_file());
+}

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use auden_core::business::BusinessNumber;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, ErrorCode, OpenFlags};
 
 use crate::private_file::create_private;
 use crate::{
@@ -48,18 +48,24 @@ pub struct Backup {
 }
 
 /// Copies the registry at `registry` and the book of `number` into a new directory under `into`,
-/// named after the local date and time. Nothing is created or overwritten on the source side
-/// beyond pending migrations.
+/// named after the local date and time and the business. The source is only read: it is not
+/// migrated, and a program that is writing to it does not stop the backup.
 pub fn create_backup(
     registry: &Path,
     number: &BusinessNumber,
     into: &Path,
 ) -> Result<Backup, StoreError> {
-    require_file(&legacy::registry_path(registry))?;
-    let db = BusinessDb::open(registry)?;
+    let registry = legacy::registry_path(registry);
+    require_file(&registry)?;
+    let db = BusinessDb {
+        conn: open_source(&registry)?,
+        path: registry,
+    };
+    refuse_newer(db.connection(), MIGRATIONS)?;
     let book_path = db.book_path(number)?;
     require_file(&book_path)?;
-    let book = db.open_book(number)?;
+    let book = open_source(&book_path)?;
+    refuse_newer(&book, book::MIGRATIONS)?;
 
     let stamp: String = db.connection().query_row(
         "SELECT strftime('%Y-%m-%d_%H%M%S', 'now', 'localtime')",
@@ -67,7 +73,8 @@ pub fn create_backup(
         |row| row.get(0),
     )?;
     std::fs::create_dir_all(into)?;
-    let dir = into.join(stamp);
+    // Two businesses may be backed up within the same second.
+    let dir = into.join(format!("{stamp}_{number}"));
     // Fails on an existing directory, so an earlier backup is never written over.
     std::fs::create_dir(&dir)?;
     // The layout matches the live one, so the backup directory can be opened as it is.
@@ -77,7 +84,7 @@ pub fn create_backup(
         book: dir.join("books").join(format!("{number}.auden.db")),
     };
     snapshot(db.connection(), &backup.registry)?;
-    snapshot(book.connection(), &backup.book)?;
+    snapshot(&book, &backup.book)?;
     Ok(backup)
 }
 
@@ -112,9 +119,64 @@ pub(crate) fn open_checked(
     expected: Option<FileKind>,
 ) -> Result<Connection, StoreError> {
     require_file(file)?;
-    let conn = connect(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let conn = open_source(file)?;
     check(&conn, file, expected)?;
     Ok(conn)
+}
+
+/// Opens a file that is only going to be read. A WAL database needs its index file, which
+/// cannot be created in a read-only folder. Without a `-wal` file the database is complete on
+/// its own, so it is then read as immutable.
+fn open_source(file: &Path) -> Result<Connection, StoreError> {
+    let conn = connect(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let probe = conn.query_row("SELECT COUNT(*) FROM sqlite_master", [], |_| Ok(()));
+    let mut wal = file.as_os_str().to_owned();
+    wal.push("-wal");
+    let unopenable = probe.is_err_and(|error| {
+        matches!(
+            error.sqlite_error_code(),
+            Some(ErrorCode::CannotOpen | ErrorCode::ReadOnly)
+        )
+    });
+    if !unopenable || Path::new(&wal).exists() {
+        // Any other failure is reported by the caller's own first query.
+        return Ok(conn);
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
+    Ok(connect(Path::new(&immutable_uri(file)?), flags)?)
+}
+
+fn immutable_uri(file: &Path) -> Result<String, StoreError> {
+    let absolute = std::path::absolute(file)?;
+    let mut path = absolute
+        .to_str()
+        .ok_or_else(|| StoreError::PathNotUtf8(file.to_owned()))?
+        .to_owned();
+    if cfg!(windows) {
+        path = path.replace('\\', "/");
+    }
+    let mut uri = String::from("file://");
+    if !path.starts_with('/') {
+        uri.push('/');
+    }
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._:".contains(&byte) {
+            uri.push(char::from(byte));
+        } else {
+            uri.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    uri.push_str("?immutable=1");
+    Ok(uri)
+}
+
+fn refuse_newer(conn: &Connection, migrations: Migrations) -> Result<(), StoreError> {
+    let found = read_version(conn)?;
+    let supported = migrations.last().map_or(0, |&(version, _)| version);
+    if found > supported {
+        return Err(StoreError::SchemaTooNew { found, supported });
+    }
+    Ok(())
 }
 
 fn check(conn: &Connection, file: &Path, expected: Option<FileKind>) -> Result<(), StoreError> {

@@ -777,9 +777,11 @@ impl BusinessDb {
         if !registry.is_file() {
             return Err(StoreError::FileNotFound(registry));
         }
-        // Checked before it is opened, which migrates it.
-        open_checked(&registry, Some(FileKind::Registry))?;
-        let source = BusinessDb::open(&registry)?;
+        // Only read: opening it the usual way would migrate and rewrite it.
+        let source = BusinessDb {
+            conn: open_checked(&registry, Some(FileKind::Registry))?,
+            path: registry,
+        };
         let business = source.find_business(number)?;
         let book = source.book_path(number)?;
         let known = match self.find_business(number) {

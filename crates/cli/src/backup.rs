@@ -202,19 +202,17 @@ pub fn maintain(
     business: &str,
 ) -> Result<(), CliError> {
     let number = business.parse().map_err(StoreError::from)?;
+    // A backup only reads its source, so the registry is not opened for writing first.
+    if let MaintenanceCommand::PcExport(Directory { to }) = &command {
+        create(db_path, business, to)?;
+        return Ok(());
+    }
     let db = BusinessDb::open(db_path)?;
-    // Both move the whole business, so the book must not be opened, or created, first.
-    match &command {
-        MaintenanceCommand::PcExport(Directory { to }) => {
-            create(db_path, business, to)?;
-            return Ok(());
-        }
-        MaintenanceCommand::PcImport(SourceDirectory { from }) => {
-            db.import_business(from, &number)?;
-            println!("העסק {number} יובא");
-            return Ok(());
-        }
-        _ => {}
+    // The import moves the whole business, so the book must not be opened, or created, first.
+    if let MaintenanceCommand::PcImport(SourceDirectory { from }) = &command {
+        db.import_business(from, &number)?;
+        println!("העסק {number} יובא");
+        return Ok(());
     }
     let book = db.open_book(&number)?;
     let source = |from: &str| -> Result<BookDb, CliError> {
