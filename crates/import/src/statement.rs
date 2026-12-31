@@ -2,11 +2,8 @@
 
 use std::path::Path;
 
+use crate::table::{self, Cell, Format, Sheet, TableError};
 use auden_core::bank::{BankError, StatementEntry, StatementLine};
-use auden_import::table::{self, Cell, Format, Sheet};
-
-use crate::import::Refusal;
-use crate::journal::CliError;
 
 /// The header names of a column, the preferred one first.
 struct Column {
@@ -46,11 +43,20 @@ enum Money {
     Sides { debit: usize, credit: usize },
 }
 
-pub fn read(path: &Path) -> Result<Vec<StatementLine>, CliError> {
-    let workbook = table::read(path).map_err(Refusal::from)?;
-    let sheet = workbook.table().map_err(Refusal::from)?;
+/// Why a file gives no statement lines at all. A bad line does not refuse the file.
+#[derive(Debug, thiserror::Error)]
+pub enum StatementError {
+    #[error(transparent)]
+    Table(#[from] TableError),
+    #[error(transparent)]
+    Columns(#[from] BankError),
+}
+
+pub fn read(path: &Path) -> Result<Vec<StatementLine>, StatementError> {
+    let workbook = table::read(path)?;
+    let sheet = workbook.table()?;
     let delimited = matches!(workbook.format, Format::Delimited { .. });
-    lines(sheet, delimited).map_err(|err| auden_store::StoreError::from(err).into())
+    Ok(lines(sheet, delimited)?)
 }
 
 fn find(sheet: &Sheet, column: &Column) -> Result<Option<usize>, BankError> {

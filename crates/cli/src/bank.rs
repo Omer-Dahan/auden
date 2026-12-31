@@ -6,14 +6,14 @@ use auden_core::bank::{StatementEntry, parse_signed};
 use auden_core::bank_recon::DEFAULT_WINDOW_DAYS;
 use auden_core::journal::parse_date;
 use auden_core::money::format_agorot;
+use auden_import::statement::{self, StatementError};
 use auden_store::{BusinessDb, StoreError};
 use clap::{Args, Subcommand};
 
 use crate::deposit::parse_bank_account;
 use crate::doc::user;
+use crate::import::Refusal;
 use crate::journal::CliError;
-
-mod statement_file;
 
 const OPTIONS_TEMPLATE: &str = "{about}\n\nשימוש: {usage}\n\nאפשרויות:\n{options}";
 
@@ -221,7 +221,10 @@ pub fn run(command: BankCommand, db_path: &Path, business: &str) -> Result<(), C
             preview,
         } => {
             let account = parse_bank_account(&account)?;
-            let lines = statement_file::read(&file)?;
+            let lines = statement::read(&file).map_err(|error| match error {
+                StatementError::Table(error) => CliError::from(Refusal::from(error)),
+                StatementError::Columns(error) => StoreError::from(error).into(),
+            })?;
             let report = if preview {
                 book.preview_statement_lines(account, lines)?
             } else {

@@ -11,7 +11,7 @@ use crate::donor_summary::DonorSummaries;
 use crate::expenses::Expenses;
 use crate::gallery::Gallery;
 use crate::home;
-use crate::import::Import;
+use crate::import::{self, Import};
 use crate::journal::{self, Journal};
 use crate::kit::{self, t};
 use crate::launcher::{self, Launcher};
@@ -282,6 +282,18 @@ impl Shell {
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
         let import = cx.new(|cx| Import::new(source.db.clone(), source.book.clone(), cx));
         cx.observe(&import, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&bank, |this, _, &bank::Event::Import(account), cx| {
+            this.show(Page::Import, cx);
+            this.import.update(cx, |view, cx| {
+                view.start_statement(account, cx);
+                view.choose_statement(cx);
+            });
+        })
+        .detach();
+        cx.subscribe(&import, |this, _, event, cx| match event {
+            import::Event::Bank => this.show(Page::Bank, cx),
+        })
+        .detach();
         let menubar = cx.new(Menubar::new);
         cx.observe(&menubar, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&menubar, window, |this, _, &target, window, cx| {
@@ -625,7 +637,10 @@ impl Shell {
                 self.sales.update(cx, |view, cx| view.script(view_slug, cx));
             }
             Target::Settings => self.show(Page::Settings, cx),
-            Target::Import => self.show(Page::Import, cx),
+            Target::Import => {
+                self.import.update(cx, |view, cx| view.show_steps(cx));
+                self.show(Page::Import, cx);
+            }
         }
     }
 

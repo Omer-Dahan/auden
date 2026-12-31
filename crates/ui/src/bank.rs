@@ -13,7 +13,9 @@ use auden_store::{
     BankAccount, BankAccountCard, BankMatch, BookDb, BusinessDb, ReportTable, StatementRow,
 };
 use chrono::{Datelike, NaiveDate};
-use gpui::{Context, Div, Entity, KeyDownEvent, PathPromptOptions, Window, div, prelude::*, px};
+use gpui::{
+    Context, Div, Entity, EventEmitter, KeyDownEvent, Stateful, Window, div, prelude::*, px,
+};
 
 use crate::card_match::report_text;
 use crate::doc_new::{self, FormKey};
@@ -143,7 +145,7 @@ fn read(
     })
 }
 
-fn account_label(card: &BankAccountCard) -> String {
+pub(crate) fn account_label(card: &BankAccountCard) -> String {
     let a = card.account;
     let name = [card.nickname.as_str(), card.bank_name.as_str()]
         .into_iter()
@@ -156,6 +158,13 @@ fn account_label(card: &BankAccountCard) -> String {
         label.push_str(" · לא פעיל");
     }
     label
+}
+
+/// What the page asks of the shell.
+#[derive(Debug, Clone, Copy)]
+pub enum Event {
+    /// Take a statement file into this account.
+    Import(BankAccount),
 }
 
 pub struct Banking {
@@ -184,6 +193,8 @@ pub struct Banking {
 }
 
 const KEYS: &str = "חצים בין השורות, Enter לפעולה על השורה, Esc לסגירת החלונית";
+
+impl EventEmitter<Event> for Banking {}
 
 impl Banking {
     pub fn new(db: PathBuf, book: Option<String>, cx: &mut Context<Self>) -> Self {
@@ -444,61 +455,18 @@ impl Banking {
         self.settle(undone, cx);
     }
 
-    /// Asks for a CSV statement and takes its rows into the chosen account.
-    fn choose_file(&mut self, cx: &mut Context<Self>) {
+    /// Hands the chosen account to the import screen.
+    fn import(&mut self, cx: &mut Context<Self>) {
         kit::close_menu();
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(t("בחירת קובץ דף בנק")),
-        });
-        let asked = (self.book.clone(), self.card().map(|c| c.account));
-        cx.spawn(async move |view, cx| {
-            let path = match chosen.await {
-                Ok(Ok(Some(mut paths))) if !paths.is_empty() => Ok(paths.remove(0)),
-                // The user closed the dialog.
-                Ok(Ok(_)) | Err(_) => return,
-                Ok(Err(error)) => Err(format!("לא ניתן לפתוח את חלון הבחירה: {error}")),
-            };
-            let _ = view.update(cx, |view, cx| {
-                // Another business or account may have been chosen while the dialog was open.
-                if asked == (view.book.clone(), view.card().map(|c| c.account)) {
-                    view.import(path, cx);
-                }
-            });
-        })
-        .detach();
+        if let Some(account) = self.card().filter(|c| c.active).map(|c| c.account) {
+            cx.emit(Event::Import(account));
+        }
     }
 
-    fn import(&mut self, path: Result<PathBuf, String>, cx: &mut Context<Self>) {
-        let Some(account) = self.card().map(|c| c.account) else {
-            return;
-        };
-        let taken = path.and_then(|path| {
-            let csv = std::fs::read_to_string(&path)
-                .map_err(|e| format!("הקובץ לא נקרא (נדרש CSV בקידוד UTF-8): {e}"))?;
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            self.open()?
-                .import_statement(account, &name, &csv, &journal::user())
-                .map_err(|e| e.to_string())
-        });
-        let taken = taken
-            .map(|report| {
-                let mut said = format!(
-                    "נקלטו {} שורות, כבר קיימות {}, נדחו {}",
-                    ltr(report.inserted.to_string()),
-                    ltr(report.existing.to_string()),
-                    ltr(report.rejected.len().to_string()),
-                );
-                if let Some(first) = report.rejected.first() {
-                    let line = ltr(first.line.to_string());
-                    said.push_str(&format!(". שורה {line}: {}", first.reason));
-                }
-                said
-            })
-            .map_err(|e| ("הקובץ לא נקלט", e));
-        self.settle(taken, cx);
+    fn import_button(&self, variant: Variant, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let button = kit::button("bank-import", t("קליטת דף בנק"), variant)
+            .on_click(cx.listener(|this, _, _, cx| this.import(cx)));
+        self.card().is_some_and(|c| c.active).then_some(button)
     }
 
     fn export(&mut self, cx: &mut Context<Self>) {
@@ -596,6 +564,12 @@ impl Banking {
                 "עד תאריך",
                 div().w(px(140.)).child(self.to.clone()),
             ));
+        let has_rows = matches!(&self.data, Some(Ok(data)) if data.any_rows);
+        let import = has_rows
+            .then(|| self.import_button(Variant::Standard, cx))
+            .flatten();
+        // Level with the fields, which carry a label above them.
+        let filters = filters.children(import.map(|button| div().self_end().child(button)));
         let date_error = self.period().err();
         let filters = kit::card()
             .child(filters)
@@ -699,10 +673,9 @@ impl Banking {
     /// The rows of the period, or only the matched ones.
     fn statement(&self, data: &Loaded, matched_only: bool, cx: &mut Context<Self>) -> Div {
         if !data.any_rows {
-            let import = kit::button("bank-import", t("קליטת קובץ CSV"), Variant::Primary)
-                .on_click(cx.listener(|this, _, _, cx| this.choose_file(cx)));
+            let import = self.import_button(Variant::Primary, cx);
             let why = "עוד לא נקלט דף בנק לחשבון הזה";
-            return kit::empty_state(Icon::Book, t(why), Some(import));
+            return kit::empty_state(Icon::Book, t(why), import);
         }
         let rows: Vec<&StatementRow> = data
             .rows
@@ -936,7 +909,7 @@ impl Banking {
 
 /// A bank account on a demo company, and what `step` shows of it. Only a company keeps the
 /// ledger that the balances are read from.
-fn sample(book: &BookDb, step: &str) -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn sample(book: &BookDb, step: &str) -> Result<(), Box<dyn std::error::Error>> {
     let (ledger, receivable) = (1020, 1100);
     for (code, name) in [(ledger, "בנק"), (receivable, "לקוחות")] {
         book.add_account(&Account {

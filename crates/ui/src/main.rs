@@ -24,6 +24,8 @@
 //! values and `month` opens the fiscal month list; `home-changed|home-saved` edits the home screen
 //! layout (and saves it) and `home-off` saves it with everything turned off.
 //! On donations, with the demo, `sample[-export]` issues a few donations first.
+//! On import, with `AUDEN_DEMO=1`, `bank-preview|bank-duplicates|bank-refusal` shows a bank
+//! statement of the demo company before it is taken in.
 //! On import `table|folder` reads the demo's sample file or export folder;
 //! `mapping|validation|result` go on with the table of cards, `journal-validation|journal-result`
 //! with the sample journal.
@@ -84,7 +86,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let page = std::env::var("AUDEN_PAGE").unwrap_or_default();
     let dialog = std::env::var("AUDEN_DIALOG").unwrap_or_default();
     // The bank states have balances, which only the demo's company keeps.
-    if demo_dir.is_some() && page == "bank" && !dialog.is_empty() {
+    let bank_state =
+        (page == "bank" && !dialog.is_empty()) || (page == "import" && dialog.starts_with("bank-"));
+    if demo_dir.is_some() && bank_state {
         source.book = Some(demo::COMPANY.to_owned());
     }
     let (width, height) = std::env::var("AUDEN_SIZE")

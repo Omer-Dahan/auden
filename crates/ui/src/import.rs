@@ -28,6 +28,15 @@ use crate::field::Field;
 use crate::kit::{self, Icon, MenuItem, Tone, Variant, t};
 use crate::theme as th;
 
+mod statement;
+
+/// What the screen asks of the shell.
+#[derive(Debug, Clone, Copy)]
+pub enum Event {
+    /// Back to the bank page.
+    Bank,
+}
+
 /// The sample sources `AUDEN_DEMO=1` puts beside its registry.
 pub const SAMPLE_FOLDER: &str = "uniform-sample";
 pub const SAMPLE_TABLE: &str = "customers-sample.csv";
@@ -357,6 +366,8 @@ fn execute(mut prepared: Prepared, db: &Path, number: &BusinessNumber) -> Result
 struct Refused(Box<Prepared>, String);
 
 pub struct Import {
+    /// A bank statement being taken in, shown instead of the steps.
+    statement: Option<statement::Statement>,
     db: PathBuf,
     book: Option<BusinessNumber>,
     state: State,
@@ -374,11 +385,14 @@ pub struct Import {
     leaving: bool,
 }
 
+impl gpui::EventEmitter<Event> for Import {}
+
 impl Import {
     pub fn new(db: PathBuf, book: Option<String>, cx: &mut Context<Self>) -> Self {
         let template = cx.new(|cx| Field::new(false, cx));
         cx.observe(&template, |_, _, cx| cx.notify()).detach();
         Import {
+            statement: None,
             db,
             book: book.and_then(|number| number.parse().ok()),
             state: State::Source(None),
@@ -400,6 +414,7 @@ impl Import {
 
     fn restart(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
+        self.statement = None;
         self.state = State::Source(None);
         self.found = None;
         self.saved = None;
@@ -446,6 +461,9 @@ impl Import {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.statement.is_some() {
+            return self.statement_key(event, window, cx);
+        }
         let taken = match doc_new::form_key(event, cx) {
             Some(FormKey::Save) => {
                 self.advance(cx);
@@ -465,6 +483,9 @@ impl Import {
 
     /// One step back. Leaving a table that was read drops its mapping, so it asks twice.
     pub fn escape(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.statement.is_some() {
+            return self.statement_escape(event, cx);
+        }
         if !doc_new::is_escape(event) {
             return;
         }
@@ -492,6 +513,9 @@ impl Import {
 
     /// The states `AUDEN_DIALOG` can ask for, over the demo's sample files.
     pub fn script(&mut self, dialog: &str, cx: &mut Context<Self>) {
+        if matches!(dialog, "bank-preview" | "bank-duplicates" | "bank-refusal") {
+            return self.script_statement(dialog, cx);
+        }
         let (name, script) = match dialog {
             "folder" => (SAMPLE_FOLDER, None),
             "table" => (SAMPLE_TABLE, None),
@@ -691,7 +715,16 @@ impl Import {
         cx.notify();
     }
 
+    /// The menu opens the steps of an import, not a statement left over from the bank page.
+    pub fn show_steps(&mut self, cx: &mut Context<Self>) {
+        self.statement = None;
+        cx.notify();
+    }
+
     pub fn actions(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.statement.is_some() {
+            return self.statement_actions(cx);
+        }
         let other = |cx: &mut Context<Self>| {
             kit::button("import-other", t("בחירת מקור אחר"), Variant::Standard)
                 .on_click(cx.listener(|this, _, _, cx| this.restart(cx)))
@@ -763,6 +796,9 @@ impl Import {
         if self.book.is_none() {
             let why = "ייבוא נעשה לתוך עסק, ואף עסק לא פתוח";
             return kit::groups().child(kit::no_business(Icon::Book, why));
+        }
+        if self.statement.is_some() {
+            return self.statement_body(cx);
         }
         let step = match &self.state {
             State::Source(_) | State::Reading(_) => 0,
