@@ -41,6 +41,7 @@ pub enum Target {
     /// The sales page on this view.
     Sales(&'static str),
     Settings,
+    Ledger,
     Import,
 }
 
@@ -253,6 +254,7 @@ fn target(category: &str, command: &str) -> Option<Target> {
         ("קופה", "ריכוז תרומות") => Target::Donations,
         ("דוחות", "דוח מע\"מ") => Target::Report("vat"),
         ("דוחות", "מאזן בוחן") => Target::Report("trial-balance"),
+        ("דוחות", "כרטסת הנהלת חשבונות") => Target::Ledger,
         ("הגדרות", "פרטי עסק") => Target::Settings,
         ("תחזוקה", "יבוא נתונים מתוכנה זרה") => Target::Import,
         _ => return None,
@@ -283,6 +285,7 @@ fn hint(target: Target) -> Option<String> {
         Target::Expenses => Command::Expenses,
         Target::Bank(bank::Tab::Statement) => Command::Bank,
         Target::Settings => Command::Settings,
+        Target::Ledger => Command::Ledger,
         _ => return None,
     })
 }
@@ -705,6 +708,7 @@ mod tests {
             Target::Report("trial-balance"),
             Target::Report("vat"),
             Target::Report("aging"),
+            Target::Ledger,
             Target::Sales("month"),
             Target::Settings,
         ] {

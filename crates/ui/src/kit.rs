@@ -211,6 +211,7 @@ pub enum Command {
     Receipts,
     Expenses,
     Bank,
+    Ledger,
     Reports,
     Settings,
     Invoice,
@@ -223,7 +224,7 @@ pub struct Run(pub Command);
 
 /// The global shortcuts: the bindings and the help sheet are both made from this list. F2, F3, F8
 /// and Ctrl+F1 are the original software's; F4, F5 and F9 wait for their screens.
-const SHORTCUTS: [(Command, &[&str], &str); 13] = [
+const SHORTCUTS: [(Command, &[&str], &str); 14] = [
     (Command::Invoice, &["f2"], "חשבונית מס חדשה"),
     (Command::InvoiceReceipt, &["f3"], "חשבונית מס קבלה חדשה"),
     (Command::Receipts, &["f8", "ctrl-3"], "קבלות"),
@@ -235,6 +236,7 @@ const SHORTCUTS: [(Command, &[&str], &str); 13] = [
     (Command::Reports, &["ctrl-6"], "דוחות"),
     (Command::Settings, &["ctrl-7"], "הגדרות"),
     (Command::Bank, &["ctrl-8"], "בנק"),
+    (Command::Ledger, &["ctrl-9"], "כרטסת"),
     (Command::Businesses, &["ctrl-b"], "רשימת העסקים"),
     (Command::Help, &["f1", "?"], "רשימת הקיצורים"),
 ];
@@ -1902,8 +1904,31 @@ pub fn table_nav(
 ) -> Div {
     let (nav, rows): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
     let open: RowOpen = Rc::new(open);
-    let nav = nav.into_iter().map(|row| (row, open.clone())).collect();
+    let nav = nav
+        .into_iter()
+        .map(|row| Some((row, open.clone())))
+        .collect();
     table_of(headers, widths, figures, rows, &[], nav)
+}
+
+/// `table_nav` between a first and a last row that are only read: balances, totals.
+pub fn table_framed(
+    headers: Vec<SharedString>,
+    widths: &[f32],
+    figures: &[usize],
+    before: Vec<AnyElement>,
+    rows: Vec<(NavRow, Vec<AnyElement>)>,
+    after: Vec<AnyElement>,
+    open: impl Fn(i64, &mut Window, &mut App) + 'static,
+) -> Div {
+    let open: RowOpen = Rc::new(open);
+    let (mut nav, mut all) = (vec![None], vec![before]);
+    for (row, cells) in rows {
+        nav.push(Some((row, open.clone())));
+        all.push(cells);
+    }
+    all.push(after);
+    table_of(headers, widths, figures, all, &[], nav)
 }
 
 type RowOpen = Rc<dyn Fn(i64, &mut Window, &mut App)>;
@@ -1933,7 +1958,7 @@ fn table_of(
     figures: &[usize],
     rows: Vec<Vec<AnyElement>>,
     forced: &[(usize, RowState)],
-    nav: Vec<(NavRow, RowOpen)>,
+    nav: Vec<Option<(NavRow, RowOpen)>>,
 ) -> Div {
     let actions = headers
         .last()
@@ -1999,7 +2024,7 @@ fn table_of(
                     cell(i).child(div().min_w(px(0.)).truncate().child(c))
                 }
             }));
-        match nav.next() {
+        match nav.next().flatten() {
             Some((place, open)) => {
                 let id = place.id();
                 let row = place.attach(row.id(("row", id as u64)));

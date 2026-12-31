@@ -12,6 +12,8 @@
 //! On documents `new|new-filled|new-issued` opens the invoice form, fills it, and saves it.
 //! On receipts `new|new-filled|new-saved` does the same with the receipt form.
 //! On expenses `new|new-filled|new-saved` opens the invoice form, fills it, and saves it.
+//! On ledger `empty|account|drafts|account-export` picks an account with no movements, the bank
+//! account, one a draft touches, or writes the bank account's CSV file.
 //! On reports `trial-balance|pnl|vat|aging` picks the report and an `-export` suffix writes its
 //! CSV file to `AUDEN_EXPORT_DIR`.
 //! On card-match, with `AUDEN_DEMO=1`, `empty|difference|balanced|matched|report` shows that
@@ -54,6 +56,7 @@ mod import;
 mod journal;
 mod kit;
 mod launcher;
+mod ledger;
 mod menubar;
 mod print_action;
 mod receipts;

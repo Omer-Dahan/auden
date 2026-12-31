@@ -15,6 +15,7 @@ use crate::import::{self, Import};
 use crate::journal::{self, Journal};
 use crate::kit::{self, t};
 use crate::launcher::{self, Launcher};
+use crate::ledger::{self, Ledger};
 use crate::menubar::{Menubar, Target};
 use crate::receipts::Receipts;
 use crate::reports::Reports;
@@ -41,13 +42,14 @@ enum Page {
     CardMatch,
     Bank,
     Reports,
+    Ledger,
     Sales,
     Settings,
     Import,
 }
 
 impl Page {
-    const ALL: [Page; 14] = [
+    const ALL: [Page; 15] = [
         Page::Home,
         Page::Customers,
         Page::Journal,
@@ -60,6 +62,7 @@ impl Page {
         Page::Bank,
         Page::Sales,
         Page::Reports,
+        Page::Ledger,
         Page::Settings,
         Page::Import,
     ];
@@ -77,6 +80,7 @@ impl Page {
             Page::CardMatch => "התאמת כרטיסים",
             Page::Bank => "בנק",
             Page::Reports => "דוחות",
+            Page::Ledger => "כרטסת",
             Page::Sales => "דוחות מכירות",
             Page::Settings => "הגדרות",
             Page::Import => "יבוא נתונים",
@@ -98,6 +102,7 @@ impl Page {
             Page::Bank => "דף הבנק מול כרטיס הנהלת החשבונות".to_owned(),
             Page::Reports => "מאזן בוחן, רווח והפסד, מע\"מ וגיול חובות".to_owned(),
             Page::Sales => "מכירות לפי חודש, לקוח ופריט".to_owned(),
+            Page::Ledger => "תנועות החשבון ויתרה מצטברת".to_owned(),
             Page::Settings => "מע\"מ, שנת מס, פרטים להדפסה ומסך הבית".to_owned(),
             Page::Import => "העברת נתונים מתוכנה אחרת".to_owned(),
         }
@@ -115,7 +120,7 @@ impl Page {
             | Page::Bank => Some(0),
             Page::Documents | Page::Sales => Some(1),
             Page::Receipts | Page::Donations => Some(2),
-            Page::Reports => Some(3),
+            Page::Reports | Page::Ledger => Some(3),
             Page::Settings => Some(4),
             Page::Import => Some(5),
         }
@@ -140,6 +145,7 @@ impl Page {
             Page::SupplierPayment => Target::SupplierPayment,
             Page::Settings => Target::Settings,
             Page::Import => Target::Import,
+            Page::Ledger => Target::Ledger,
             Page::Home | Page::CardMatch | Page::Bank | Page::Reports | Page::Sales => {
                 return None;
             }
@@ -160,6 +166,7 @@ impl Page {
             Page::CardMatch => "card-match",
             Page::Bank => "bank",
             Page::Reports => "reports",
+            Page::Ledger => "ledger",
             Page::Sales => "sales",
             Page::Settings => "settings",
             Page::Import => "import",
@@ -200,6 +207,7 @@ pub struct Shell {
     matching: Entity<CardMatching>,
     bank: Entity<Banking>,
     reports: Entity<Reports>,
+    ledger: Entity<Ledger>,
     sales: Entity<SalesReports>,
     settings: Entity<Settings>,
     import: Entity<Import>,
@@ -276,6 +284,13 @@ impl Shell {
         cx.observe(&bank, |_, _, cx| cx.notify()).detach();
         let reports = cx.new(|cx| Reports::new(source.db.clone(), source.book.clone(), cx));
         cx.observe(&reports, |_, _, cx| cx.notify()).detach();
+        let ledger = cx.new(|cx| Ledger::new(source.db.clone(), source.book.clone(), cx));
+        cx.observe(&ledger, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&ledger, |this, _, &event, cx| match event {
+            ledger::Event::Entry(id) => this.open_entry(id, cx),
+            ledger::Event::Journal => this.show(Page::Journal, cx),
+        })
+        .detach();
         let sales = cx.new(|cx| SalesReports::new(source.db.clone(), source.book.clone(), cx));
         cx.observe(&sales, |_, _, cx| cx.notify()).detach();
         let settings = cx.new(|cx| Settings::new(source.db.clone(), source.book.clone(), cx));
@@ -329,6 +344,8 @@ impl Shell {
                 this.reports
                     .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
                 this.sales
+                    .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
+                this.ledger
                     .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
                 this.settings
                     .update(cx, |view, cx| view.open_book(Some(number.clone()), cx));
@@ -418,6 +435,9 @@ impl Shell {
         if !in_launcher && page == Page::Reports {
             reports.update(cx, |view, cx| view.script(dialog, cx));
         }
+        if !in_launcher && page == Page::Ledger {
+            ledger.update(cx, |view, cx| view.script(dialog, cx));
+        }
         if !in_launcher && page == Page::Sales {
             sales.update(cx, |view, cx| view.script(dialog, cx));
         }
@@ -447,6 +467,7 @@ impl Shell {
             matching,
             bank,
             reports,
+            ledger,
             sales,
             settings,
             import,
@@ -478,6 +499,7 @@ impl Shell {
             // No slug: the report that was chosen stays.
             Command::Reports => Target::Report(""),
             Command::Settings => Target::Settings,
+            Command::Ledger => Target::Ledger,
             Command::Invoice => Target::NewDocument(0),
             Command::InvoiceReceipt => Target::NewDocument(1),
         };
@@ -552,6 +574,12 @@ impl Shell {
                 ("Ctrl+Enter", "שמירה"),
                 ("Esc", "ביטול השינויים"),
             ],
+            Page::Ledger => &[
+                ("F11", "בחירת חשבון"),
+                ("↓  ·  ↑  ·  Home  ·  End", "מעבר בין השורות"),
+                ("Enter", "פתיחת הפקודה של השורה"),
+                ("Ctrl+Enter", "ייצוא CSV"),
+            ],
             Page::Reports | Page::Sales => {
                 &[("Enter", "מתאריך לתאריך"), ("Ctrl+Enter", "ייצוא CSV")]
             }
@@ -590,6 +618,7 @@ impl Shell {
             Page::Bank => self.bank.update(cx, |view, cx| view.visit(cx)),
             Page::Reports => self.reports.update(cx, |view, cx| view.visit(cx)),
             Page::Sales => self.sales.update(cx, |view, cx| view.visit(cx)),
+            Page::Ledger => self.ledger.update(cx, |view, cx| view.visit(cx)),
             Page::Settings => self.settings.update(cx, |view, cx| view.visit(cx)),
             // A source that was already read stays while the user looks elsewhere.
             Page::Import => {}
@@ -637,6 +666,7 @@ impl Shell {
                 self.sales.update(cx, |view, cx| view.script(view_slug, cx));
             }
             Target::Settings => self.show(Page::Settings, cx),
+            Target::Ledger => self.show(Page::Ledger, cx),
             Target::Import => {
                 self.import.update(cx, |view, cx| view.show_steps(cx));
                 self.show(Page::Import, cx);
@@ -653,7 +683,22 @@ impl Shell {
             }
             journal::Event::Receipts => self.show(Page::Receipts, cx),
             journal::Event::Expenses => self.show(Page::Expenses, cx),
+            journal::Event::Ledger => {
+                self.show(Page::Ledger, cx);
+                self.ledger.update(cx, |view, _| view.come_back());
+            }
         }
+    }
+
+    /// Show the entry of a ledger line, unless that would drop one that is being typed.
+    fn open_entry(&mut self, id: i64, cx: &mut Context<Self>) {
+        if self.journal.read(cx).unsaved(cx) {
+            self.ledger.update(cx, |view, cx| view.refuse(cx));
+            return;
+        }
+        self.show(Page::Journal, cx);
+        self.journal
+            .update(cx, |view, cx| view.show_from_ledger(id, cx));
     }
 
     /// The dashboard's quick actions, as the book's home layout has them.
@@ -928,6 +973,13 @@ impl Render for Shell {
                 actions = None;
                 self.reports.update(cx, |view, cx| view.body(cx))
             }
+            Page::Ledger => {
+                actions = None;
+                self.ledger.update(cx, |view, cx| {
+                    view.land(window, cx);
+                    view.body(cx)
+                })
+            }
             Page::Sales => {
                 let (buttons, body) = self
                     .sales
@@ -1071,6 +1123,7 @@ impl Render for Shell {
                 Page::Settings => keyed(d, &self.settings, Settings::screen_key, Settings::escape),
                 Page::Import => keyed(d, &self.import, Import::screen_key, Import::escape),
                 Page::Reports => keyed(d, &self.reports, Reports::screen_key, |_, _, _, _| {}),
+                Page::Ledger => keyed(d, &self.ledger, Ledger::screen_key, |_, _, _, _| {}),
                 Page::Sales => keyed(d, &self.sales, SalesReports::screen_key, |_, _, _, _| {}),
                 _ => d,
             })
@@ -1180,6 +1233,7 @@ mod tests {
             ("ctrl-5", "customers"),
             ("ctrl-6", "reports"),
             ("ctrl-7", "settings"),
+            ("ctrl-9", "ledger"),
             ("ctrl-0", "home"),
             ("f8", "receipts"),
             ("ctrl-f1", "customers"),
@@ -1607,5 +1661,71 @@ mod tests {
         press(cx, "ctrl-enter");
         assert!(!panel(cx).0);
         assert_eq!(matches(), before + 2);
+    }
+
+    #[gpui::test]
+    fn the_ledger_opens_an_entry_and_comes_back_without_the_mouse(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (shell, cx) = open(cx, dir.path(), "");
+        let (ledger, journal) =
+            shell.read_with(cx, |shell, _| (shell.ledger.clone(), shell.journal.clone()));
+        let keys = |cx: &mut VisualTestContext, keys: &'static str| {
+            press(cx, keys);
+            cx.run_until_parked();
+        };
+        let state = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| ledger.read(cx).state(window))
+        };
+        let tab_to_row = |cx: &mut VisualTestContext| {
+            for _ in 0..60 {
+                if state(cx).1.is_some() {
+                    break;
+                }
+                keys(cx, "tab");
+            }
+            state(cx).1.expect("a row")
+        };
+        // The demo's entries are dated back from 28/12/2026.
+        let dates = |cx: &mut VisualTestContext| {
+            ledger.update(cx, |view, cx| view.cover_the_demo(cx));
+            cx.run_until_parked();
+        };
+
+        keys(cx, "ctrl-9");
+        assert_eq!(page(&shell, cx), "ledger");
+        dates(cx);
+        keys(cx, "f11");
+        cx.simulate_input("1020");
+        keys(cx, "enter");
+        assert_eq!(state(cx).0, Some(1020));
+        let first = tab_to_row(cx);
+        keys(cx, "down");
+        let second = state(cx).1.expect("a second row");
+        assert_ne!(first, second);
+
+        keys(cx, "enter");
+        assert_eq!(page(&shell, cx), "journal");
+        assert_eq!(journal.read_with(cx, |j, _| j.scroll_id()), "journal-entry");
+        keys(cx, "escape");
+        assert_eq!(page(&shell, cx), "ledger");
+        assert_eq!(state(cx), (Some(1020), Some(second)));
+
+        // An entry being typed is kept: the ledger stays where it is.
+        keys(cx, "ctrl-1 enter enter");
+        cx.simulate_input("7009");
+        cx.run_until_parked();
+        keys(cx, "ctrl-9");
+        tab_to_row(cx);
+        keys(cx, "enter");
+        assert_eq!(page(&shell, cx), "ledger");
+        assert_eq!(journal.read_with(cx, |j, _| j.scroll_id()), "journal-new");
+        assert!(cx.update(|_, cx| journal.read(cx).unsaved(cx)));
+
+        // Another business starts with no account.
+        keys(cx, "ctrl-b");
+        keys(cx, "down enter");
+        assert!(!shell.read_with(cx, |shell, _| shell.in_launcher));
+        assert_eq!(state(cx).0, None);
     }
 }

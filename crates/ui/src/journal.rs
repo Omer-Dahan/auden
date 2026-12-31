@@ -38,6 +38,8 @@ pub enum Event {
     Document(i64),
     Receipts,
     Expenses,
+    /// Back to the ledger line the entry was opened from.
+    Ledger,
 }
 
 /// The filters above the list. An absent part does not narrow.
@@ -142,6 +144,8 @@ pub struct Journal {
     /// 0 is every status, then draft and open.
     status: usize,
     shown: Option<Result<Shown, String>>,
+    /// The entry shown was opened from the ledger, so leaving it goes back there.
+    from_ledger: bool,
     rows: kit::RowNav,
     /// The entry being typed. It stays while the user looks at other pages.
     form: Option<Form>,
@@ -195,6 +199,7 @@ impl Journal {
             source: 0,
             status: 0,
             shown: None,
+            from_ledger: false,
             rows: Default::default(),
             form: None,
             selected: BTreeSet::new(),
@@ -296,6 +301,7 @@ impl Journal {
     /// Back to the list, read again.
     pub fn visit(&mut self, cx: &mut Context<Self>) {
         self.shown = None;
+        self.from_ledger = false;
         self.asking = None;
         self.posting = None;
         self.refused = None;
@@ -335,6 +341,26 @@ impl Journal {
         };
         self.shown = read().map_err(|e| e.to_string()).transpose();
         cx.notify();
+    }
+
+    /// Whether a form holds something that leaving it would lose.
+    pub fn unsaved(&self, cx: &gpui::App) -> bool {
+        self.form.as_ref().is_some_and(|form| form.dirty(cx))
+    }
+
+    /// The entry of a ledger line. An untouched form gives way to it.
+    pub fn show_from_ledger(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.form = None;
+        self.from_ledger = true;
+        self.show(id, cx);
+    }
+
+    /// Back from an entry to where it was opened from.
+    fn leave_entry(&mut self, cx: &mut Context<Self>) {
+        if self.from_ledger {
+            cx.emit(Event::Ledger);
+        }
+        self.visit(cx);
     }
 
     /// `AUDEN_DIALOG=detail`: the newest entry of a document, for screenshots.
@@ -404,8 +430,13 @@ impl Journal {
                 .on_click(cx.listener(|this, _, window, cx| this.start_new(None, window, cx)));
             return Some(new.into_any_element());
         }
-        let back = kit::button("journal-back", t("חזרה לרשימה"), Variant::Standard)
-            .on_click(cx.listener(|this, _, _, cx| this.visit(cx)));
+        let label = if self.from_ledger {
+            "חזרה לכרטסת"
+        } else {
+            "חזרה לרשימה"
+        };
+        let back = kit::button("journal-back", t(label), Variant::Standard)
+            .on_click(cx.listener(|this, _, _, cx| this.leave_entry(cx)));
         Some(back.into_any_element())
     }
 
@@ -665,6 +696,7 @@ fn detail(loaded: &Loaded, shown: &Shown, refused: Option<&str>, cx: &mut Contex
                 Event::Document(_) => "מעבר למסמך",
                 Event::Receipts => "מעבר לקבלות",
                 Event::Expenses => "מעבר לחשבוניות הוצאה",
+                Event::Ledger => "חזרה לכרטסת",
             };
             let go = kit::button("journal-source-link", t(label), Variant::Standard)
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(event)));
@@ -1284,7 +1316,7 @@ impl Journal {
         if self.form.is_some() {
             self.cancel(cx);
         } else if self.shown.is_some() {
-            self.visit(cx);
+            self.leave_entry(cx);
         } else {
             return;
         }

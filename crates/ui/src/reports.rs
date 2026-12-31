@@ -178,11 +178,15 @@ pub(crate) const CSV: Wording = Wording {
 };
 
 pub(crate) fn write_csv(dir: &Path, name: &str, table: &ReportTable) -> std::io::Result<PathBuf> {
+    write_text(dir, name, &table.csv())
+}
+
+pub(crate) fn write_text(dir: &Path, name: &str, text: &str) -> std::io::Result<PathBuf> {
     auden_store::create_data_dirs(dir)?;
     let path = dir.join(name);
     // The temp file is created with mode 0600 and replaces an earlier export atomically.
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
-    file.write_all(table.csv().as_bytes())?;
+    file.write_all(text.as_bytes())?;
     auden_store::share_with_group(file.path())?;
     file.persist(&path)?;
     Ok(path)
