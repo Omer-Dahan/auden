@@ -349,7 +349,7 @@ fn a_book_of_the_previous_version_upgrades_and_loses_its_orphan_matches() {
     let db = BusinessDb::open(dir.path().join("auden.db")).unwrap();
     let book = db.open_book(&number()).unwrap();
 
-    assert_eq!(book.schema_version().unwrap(), 53);
+    assert_eq!(book.schema_version().unwrap(), 54);
     assert_eq!(book.bank_matches().unwrap().len(), 1);
     let cleanup = book.bank_match_audit_log().unwrap().pop().unwrap();
     assert_eq!(

@@ -8,7 +8,6 @@ use std::path::Path;
 
 use auden_core::aging::{Bucket, OpenEntry, aging, due_documents};
 use auden_core::business::{BusinessNumber, VatStatus};
-use auden_core::cheque::{ChequeDirection, ChequeStatus};
 use auden_core::document::DocumentKind;
 use auden_core::report::Period;
 use auden_core::sales;
@@ -235,18 +234,8 @@ fn debtors(book: &BookDb, open: &[OpenEntry]) -> Result<Vec<(String, i64)>, Box<
 }
 
 fn cheques_due(book: &BookDb, today: NaiveDate) -> Figure<(usize, i64)> {
-    let until = today + Days::new(CHEQUE_DAYS);
-    let report = book
-        .cheque_report(today, until)
-        .map_err(|error| error.to_string())?;
-    let count = report
-        .months
-        .iter()
-        .filter(|month| month.direction == ChequeDirection::Received)
-        .flat_map(|month| &month.cheques)
-        .filter(|cheque| cheque.status == ChequeStatus::Active)
-        .count();
-    Ok((count, report.received_total))
+    book.cheques_to_deposit(today, today + Days::new(CHEQUE_DAYS))
+        .map_err(|error| error.to_string())
 }
 
 /// The newest documents with their customers; `late` are the open ones past their due date.

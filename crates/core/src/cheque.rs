@@ -13,6 +13,8 @@ pub enum ChequeError {
     NotFound(u64),
     #[error("יש כמה צ'קים במספר {0}, יש לציין בנק, סניף או כיוון (התקבל או הונפק)")]
     Ambiguous(u64),
+    #[error("הצ'ק שנבחר לא נמצא")]
+    UnknownCheque,
     #[error("תאריך הפרעון כבר {0}")]
     SameDueDate(NaiveDate),
     #[error("חובה לציין את שם המשתמש")]
@@ -82,6 +84,31 @@ impl ChequeStatus {
     pub fn label(self) -> &'static str {
         match self {
             Self::Active => "תקין",
+            Self::Bounced => "חזר",
+            Self::Cancelled => "בוטל",
+        }
+    }
+}
+
+/// Where a cheque stands, derived from its stored status, its deposit and the bank matching.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChequeState {
+    /// Received and not deposited, or issued and not yet seen at the bank.
+    Open,
+    /// Received and in a deposit that was not cancelled.
+    Deposited,
+    /// The entry of its deposit or of its supplier payment is matched to a bank line.
+    Paid,
+    Bounced,
+    Cancelled,
+}
+
+impl ChequeState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Open => "פתוח",
+            Self::Deposited => "הופקד",
+            Self::Paid => "נפרע",
             Self::Bounced => "חזר",
             Self::Cancelled => "בוטל",
         }

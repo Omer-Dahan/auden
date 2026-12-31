@@ -374,6 +374,6 @@ fn a_book_of_the_previous_version_upgrades() {
     let db = BusinessDb::open(dir.path().join("auden.db")).unwrap();
     let book = db.open_book(&number()).unwrap();
 
-    assert_eq!(book.schema_version().unwrap(), 53);
+    assert_eq!(book.schema_version().unwrap(), 54);
     book.match_card_lines(&[invoice, payment], "omer").unwrap();
 }

@@ -3,9 +3,11 @@
 
 use auden_core::account::Side;
 use auden_core::cheque::{
-    ChequeDirection, ChequeError, ChequeRecord, ChequeReport, ChequeStatus, cheque_report,
+    ChequeDirection, ChequeError, ChequeRecord, ChequeReport, ChequeState, ChequeStatus,
+    cheque_report,
 };
 use auden_core::customer::CardKind;
+use auden_core::deposit::DepositKind;
 use auden_core::document::DocumentError;
 use auden_core::expense::ExpenseError;
 use auden_core::journal::{EntryStatus, JournalEntry, JournalError, JournalLine, parse_date};
@@ -78,15 +80,51 @@ pub struct OpenInvoice {
     pub open: i64,
 }
 
-/// Where a cheque is stored.
-#[derive(Clone, Copy)]
-enum Key {
+/// Where a cheque is stored. It tells apart cheques that carry the same details.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ChequeKey {
+    /// A payment line of a receipt.
     Received { receipt: u32, line: u32 },
+    /// The id of an issued cheque.
     Issued(i64),
 }
 
+/// The cheque a change is about: the one of a listed row, or the single one a selector matches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChequeTarget {
+    Key(ChequeKey),
+    Matching(ChequeSelector),
+}
+
+impl From<ChequeKey> for ChequeTarget {
+    fn from(key: ChequeKey) -> Self {
+        Self::Key(key)
+    }
+}
+
+impl From<ChequeSelector> for ChequeTarget {
+    fn from(selector: ChequeSelector) -> Self {
+        Self::Matching(selector)
+    }
+}
+
+/// One cheque as listed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChequeRow {
+    pub key: ChequeKey,
+    pub cheque: ChequeRecord,
+    pub state: ChequeState,
+}
+
 const CHEQUES: &str = "SELECT 'received', l.bank, l.branch, l.cheque_number, l.due_date, \
-     l.amount, c.name, COALESCE(s.status, 'active'), l.receipt_number, l.line_no \
+     l.amount, c.name, COALESCE(s.status, 'active'), l.receipt_number, l.line_no, \
+     EXISTS (SELECT 1 FROM deposit_line d WHERE d.receipt_number = l.receipt_number \
+     AND d.line_no = l.line_no AND d.cancelled = 0), \
+     EXISTS (SELECT 1 FROM deposit_line d \
+     JOIN journal_entry e ON e.reference = ?1 AND e.number = d.number \
+     JOIN bank_match m ON m.entry_id = e.id \
+     WHERE d.kind = 'cheque' AND d.receipt_number = l.receipt_number \
+     AND d.line_no = l.line_no AND d.cancelled = 0) \
      FROM receipt_line l JOIN receipt r ON r.number = l.receipt_number \
      JOIN customer c ON c.id = r.customer \
      LEFT JOIN received_cheque_status s \
@@ -94,7 +132,10 @@ const CHEQUES: &str = "SELECT 'received', l.bank, l.branch, l.cheque_number, l.d
      WHERE l.method = 'cheque' \
      AND r.number NOT IN (SELECT receipt_number FROM receipt_cancellation) \
      UNION ALL \
-     SELECT 'issued', bank, branch, number, due_date, amount, payee, status, id, 0 \
+     SELECT 'issued', bank, branch, number, due_date, amount, payee, status, id, 0, 0, \
+     EXISTS (SELECT 1 FROM supplier_payment p \
+     JOIN journal_entry e ON e.reference = ?2 AND e.number = p.number \
+     JOIN bank_match m ON m.entry_id = e.id WHERE p.cheque = issued_cheque.id) \
      FROM issued_cheque";
 
 impl BookDb {
@@ -270,19 +311,19 @@ impl BookDb {
     /// Marks a cheque as active, bounced or cancelled. Its journal entry is not touched.
     pub fn set_cheque_status(
         &self,
-        selector: ChequeSelector,
+        target: impl Into<ChequeTarget>,
         status: ChequeStatus,
     ) -> Result<(), StoreError> {
         let tx = self.write()?;
-        let (key, _) = find(&tx, selector)?;
+        let ChequeRow { key, .. } = find(&tx, target.into())?;
         match key {
-            Key::Received { receipt, line } => tx.execute(
+            ChequeKey::Received { receipt, line } => tx.execute(
                 "INSERT INTO received_cheque_status (receipt_number, line_no, status) \
                  VALUES (?1, ?2, ?3) \
                  ON CONFLICT (receipt_number, line_no) DO UPDATE SET status = excluded.status",
                 params![receipt, line, status.code()],
             )?,
-            Key::Issued(id) => tx.execute(
+            ChequeKey::Issued(id) => tx.execute(
                 "UPDATE issued_cheque SET status = ?2 WHERE id = ?1",
                 params![id, status.code()],
             )?,
@@ -294,7 +335,7 @@ impl BookDb {
     /// Changes the due date of one cheque and records it in the audit log.
     pub fn set_cheque_due_date(
         &self,
-        selector: ChequeSelector,
+        target: impl Into<ChequeTarget>,
         due: NaiveDate,
         user: &str,
     ) -> Result<ChequeRecord, StoreError> {
@@ -302,11 +343,13 @@ impl BookDb {
             return Err(ChequeError::EmptyUser.into());
         }
         let tx = self.write()?;
-        let (key, mut cheque) = find(&tx, selector)?;
+        let ChequeRow {
+            key, mut cheque, ..
+        } = find(&tx, target.into())?;
         if cheque.due == due {
             return Err(ChequeError::SameDueDate(due).into());
         }
-        if let Key::Received { receipt, .. } = key
+        if let ChequeKey::Received { receipt, .. } = key
             && is_donation(&tx, receipt)?
         {
             let received = self.receipt(receipt)?.content.date;
@@ -316,12 +359,12 @@ impl BookDb {
             }
         }
         match key {
-            Key::Received { receipt, line } => tx.execute(
+            ChequeKey::Received { receipt, line } => tx.execute(
                 "UPDATE receipt_line SET due_date = ?3 \
                  WHERE receipt_number = ?1 AND line_no = ?2",
                 params![receipt, line, due.to_string()],
             )?,
-            Key::Issued(id) => tx.execute(
+            ChequeKey::Issued(id) => tx.execute(
                 "UPDATE issued_cheque SET due_date = ?2 WHERE id = ?1",
                 params![id, due.to_string()],
             )?,
@@ -358,9 +401,38 @@ impl BookDb {
         }
         let cheques = read_cheques(self.connection())?
             .into_iter()
-            .map(|(_, cheque)| cheque)
+            .map(|row| row.cheque)
             .collect();
         Ok(cheque_report(cheques, from, to)?)
+    }
+
+    /// Every cheque of both directions with where it stands, the earliest due first.
+    pub fn cheques(&self) -> Result<Vec<ChequeRow>, StoreError> {
+        let mut rows = read_cheques(self.connection())?;
+        rows.sort_by_key(|row| (row.cheque.due, row.cheque.number, row.key));
+        Ok(rows)
+    }
+
+    /// How many received cheques due between `from` and `to` are still to be deposited, and
+    /// their sum in agorot.
+    pub fn cheques_to_deposit(
+        &self,
+        from: NaiveDate,
+        to: NaiveDate,
+    ) -> Result<(usize, i64), StoreError> {
+        read_cheques(self.connection())?
+            .into_iter()
+            .filter(|row| {
+                row.cheque.direction == ChequeDirection::Received
+                    && row.state == ChequeState::Open
+                    && (from..=to).contains(&row.cheque.due)
+            })
+            .try_fold((0, 0_i64), |(count, sum), row| {
+                let sum = sum
+                    .checked_add(row.cheque.amount)
+                    .ok_or(ChequeError::Overflow)?;
+                Ok((count + 1, sum))
+            })
     }
 
     /// The due date corrections, oldest first.
@@ -410,9 +482,20 @@ fn open_invoices(
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// The single cheque the selector points at.
-fn find(conn: &Connection, selector: ChequeSelector) -> Result<(Key, ChequeRecord), StoreError> {
-    let mut matches = read_cheques(conn)?.into_iter().filter(|(_, c)| {
+/// The single cheque the target points at.
+fn find(conn: &Connection, target: ChequeTarget) -> Result<ChequeRow, StoreError> {
+    let rows = read_cheques(conn)?.into_iter();
+    let selector = match target {
+        ChequeTarget::Key(key) => {
+            let mut rows = rows;
+            return Ok(rows
+                .find(|row| row.key == key)
+                .ok_or(ChequeError::UnknownCheque)?);
+        }
+        ChequeTarget::Matching(selector) => selector,
+    };
+    let mut matches = rows.filter(|row| {
+        let c = &row.cheque;
         c.number == selector.number
             && selector.bank.is_none_or(|bank| c.bank == bank)
             && selector.branch.is_none_or(|branch| c.branch == branch)
@@ -427,16 +510,32 @@ fn find(conn: &Connection, selector: ChequeSelector) -> Result<(Key, ChequeRecor
     Ok(found)
 }
 
-fn read_cheques(conn: &Connection) -> Result<Vec<(Key, ChequeRecord)>, StoreError> {
+fn read_cheques(conn: &Connection) -> Result<Vec<ChequeRow>, StoreError> {
     let mut statement = conn.prepare(CHEQUES)?;
-    let rows = statement.query_map([], |row| {
+    let deposit = format!("הפקדת {}", DepositKind::Cheque.label());
+    let rows = statement.query_map(params![deposit, PAYMENT], |row| {
         let direction = direction_at(row, 0)?;
         let key = match direction {
-            ChequeDirection::Received => Key::Received {
+            ChequeDirection::Received => ChequeKey::Received {
                 receipt: row.get(8)?,
                 line: row.get(9)?,
             },
-            ChequeDirection::Issued => Key::Issued(row.get(8)?),
+            ChequeDirection::Issued => ChequeKey::Issued(row.get(8)?),
+        };
+        // The tables' CHECK allows only these three values.
+        let status = match row.get::<_, String>(7)?.as_str() {
+            "bounced" => ChequeStatus::Bounced,
+            "cancelled" => ChequeStatus::Cancelled,
+            _ => ChequeStatus::Active,
+        };
+        let deposited: bool = row.get(10)?;
+        let paid: bool = row.get(11)?;
+        let state = match status {
+            ChequeStatus::Bounced => ChequeState::Bounced,
+            ChequeStatus::Cancelled => ChequeState::Cancelled,
+            ChequeStatus::Active if paid => ChequeState::Paid,
+            ChequeStatus::Active if deposited => ChequeState::Deposited,
+            ChequeStatus::Active => ChequeState::Open,
         };
         let cheque = ChequeRecord {
             direction,
@@ -446,14 +545,9 @@ fn read_cheques(conn: &Connection) -> Result<Vec<(Key, ChequeRecord)>, StoreErro
             due: date_at(row, 4)?,
             amount: row.get(5)?,
             party: row.get(6)?,
-            // The tables' CHECK allows only these three values.
-            status: match row.get::<_, String>(7)?.as_str() {
-                "bounced" => ChequeStatus::Bounced,
-                "cancelled" => ChequeStatus::Cancelled,
-                _ => ChequeStatus::Active,
-            },
+            status,
         };
-        Ok((key, cheque))
+        Ok(ChequeRow { key, cheque, state })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
