@@ -62,8 +62,6 @@ pub enum Refusal {
     Legacy(#[from] Sa12Error),
     #[error("מקובץ זה אפשר לייבא רק לעסק חדש (--into new). יבוא לעסק הנוכחי אינו נתמך בשלב זה")]
     LegacyIntoCurrent,
-    #[error("ביצוע ייבוא מקובץ זה אינו נתמך עדיין, ודבר לא נשמר")]
-    LegacyRun,
     #[error("בקובץ אין נתונים לשנים שנבחרו. שנות הקובץ: {0}")]
     NoSuchYears(String),
     #[error(transparent)]
@@ -368,12 +366,26 @@ pub fn run(command: ImportCommand, db_path: &Path, book: Option<&str>) -> Result
             }
             Ok(())
         }
-        ImportCommand::Undo { run } => {
-            open_book(db_path, book)?.undo_import(run)?;
-            println!("ריצת ייבוא {run} בוטלה");
-            Ok(())
+        ImportCommand::Undo { run } => undo(run, db_path, book),
+    }
+}
+
+fn undo(run: i64, db_path: &Path, book: Option<&str>) -> Result<(), CliError> {
+    let open = open_book(db_path, book)?;
+    let system = open.import_report(run)?.0.system;
+    open.undo_import(run)?;
+    println!("ריצת ייבוא {run} בוטלה");
+    drop(open);
+    // A legacy run always creates its business, so taking the run back takes that too.
+    if legacy::is_legacy_system(&system)
+        && let Some(number) = book
+    {
+        let number = number.parse().map_err(StoreError::from)?;
+        if BusinessDb::open(db_path)?.remove_imported_business(&number)? {
+            println!("העסק {number} שנוצר בייבוא הוסר");
         }
     }
+    Ok(())
 }
 
 fn open_book(db_path: &Path, book: Option<&str>) -> Result<BookDb, CliError> {
@@ -566,7 +578,9 @@ fn execute(token: &str, db_path: &Path) -> Result<(), CliError> {
     let text = fs::read_to_string(&file).map_err(|_| Refusal::UnknownPlan)?;
     let request = Request::decode(&text).ok_or(Refusal::UnknownPlan)?;
     if request.table.is_none() && legacy::is_legacy(&request.path) {
-        return Err(Refusal::LegacyRun.into());
+        legacy::execute(&request, token, db_path)?;
+        fs::remove_file(&file)?;
+        return Ok(());
     }
     let db = BusinessDb::open(db_path)?;
     let reading = request.read(&db)?;

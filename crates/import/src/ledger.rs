@@ -55,6 +55,28 @@ pub struct Reading {
     /// Ledger rows with no amount, which are dropped.
     pub zero_rows: usize,
     pub summary: Summary,
+    pub params: Params,
+}
+
+/// The business the file belongs to, as `t_params` has it. Empty where it says nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Params {
+    pub number: String,
+    pub name: String,
+    pub street: String,
+    pub city: String,
+}
+
+fn params(book: &Book) -> Params {
+    rows(book, "t_params")
+        .next()
+        .map(|row| Params {
+            number: text(row.get("comp_id")),
+            name: text(row.get("comp_name")),
+            street: text(row.get("comp_street")),
+            city: text(row.get("comp_city")),
+        })
+        .unwrap_or_default()
 }
 
 /// What the ledger holds, counted before anything is refused for its voucher.
@@ -110,14 +132,12 @@ pub fn map(book: &Book) -> Reading {
         issues: mapper.issues,
         zero_rows: mapper.zero_rows,
         summary: mapper.summary,
+        params: params(book),
     }
 }
 
 fn source(book: &Book) -> Source {
-    let business = rows(book, "t_params")
-        .next()
-        .map(|row| text(row.get("comp_id")))
-        .unwrap_or_default();
+    let business = params(book).number;
     let mut digest = Digest::default();
     for (name, table) in book.tables() {
         digest.add(name);

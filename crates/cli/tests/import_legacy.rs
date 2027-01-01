@@ -232,7 +232,12 @@ fn legacy_file() -> Vec<u8> {
         },
         Data {
             name: "t_params",
-            rows: vec![vec![("comp_id", Int(1)), ("comp_name", Text(BUSINESS))]],
+            rows: vec![vec![
+                ("comp_id", Int(18)),
+                ("comp_name", Text(BUSINESS)),
+                ("comp_street", Text("Herzl 1")),
+                ("comp_city", Text("Haifa")),
+            ]],
         },
         Data {
             name: "t_empty",
@@ -329,10 +334,87 @@ fn a_legacy_file_is_scanned_and_previewed_without_names() {
     assert_ne!(plan(&preview), plan(&some));
     assert_eq!(ok(&dir, &["business", "list"]).trim(), "אין עסקים ברשימה");
 
-    let run = refused(&dir, &["import", "run", &plan(&some)]);
-    assert!(run.contains("אינו נתמך עדיין"), "{run}");
     let none = refused(&dir, &["import", "preview", "book.db", "--years", "2001"]);
     assert!(none.contains("2018, 2023"), "{none}");
+}
+
+/// Previews the synthetic file with `args` and returns the plan number.
+fn planned(dir: &TempDir, args: &[&str]) -> String {
+    fs::write(dir.path().join("book.db"), legacy_file()).unwrap();
+    let mut command = vec!["import", "preview", "book.db"];
+    command.extend(args);
+    plan(&ok(dir, &command))
+}
+
+const NUMBER: &str = "000000018";
+
+#[test]
+fn a_legacy_plan_runs_into_a_new_business_with_the_source_totals() {
+    let dir = tempfile::tempdir().unwrap();
+    let token = planned(&dir, &[]);
+
+    let run = ok(&dir, &["import", "run", &token]);
+    assert_lines(
+        &run,
+        &[
+            "פקודות יומן | 2 | 2 | 0 | 0",
+            "סה\"כ תנועות יומן: 122.00",
+            "מקור | 122.00 | 122.00",
+            "ספר | 122.00 | 122.00",
+            "סה\"כ התנועות תואם למקור",
+        ],
+    );
+    assert!(run.contains("מקור ניסיוני"), "{run}");
+    let businesses = ok(&dir, &["business", "list"]);
+    for part in [NUMBER, BUSINESS] {
+        assert!(businesses.contains(part), "{businesses}");
+    }
+    let book = ["--book", NUMBER, "import"];
+    let list = ok(&dir, &[&book[..], &["list"]].concat());
+    assert!(list.contains("sa12-18"), "{list}");
+    let shown = ok(&dir, &[&book[..], &["show", "1"]].concat());
+    assert!(shown.contains("מקור ניסיוני"), "{shown}");
+}
+
+#[test]
+fn a_later_start_year_gets_openings_that_sum_to_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let token = planned(&dir, &["--years", "2023"]);
+
+    let run = ok(&dir, &["import", "run", &token]);
+    assert_lines(
+        &run,
+        &[
+            "יתרות פתיחה | 2 | 2 | 0 | 0",
+            "סה\"כ יתרות פתיחה: חובה 117.00, זכות 117.00",
+            "מקור | 5.00 | 5.00",
+            "ספר | 5.00 | 5.00",
+            "כל 3 החשבונות תואמים למקור",
+        ],
+    );
+}
+
+#[test]
+fn a_failure_mid_run_leaves_no_business() {
+    let dir = tempfile::tempdir().unwrap();
+    let token = planned(&dir, &[]);
+    // The business is registered, and then its book cannot be created.
+    fs::write(dir.path().join("books"), "").unwrap();
+
+    refused(&dir, &["import", "run", &token]);
+    assert_eq!(ok(&dir, &["business", "list"]).trim(), "אין עסקים ברשימה");
+}
+
+#[test]
+fn undo_removes_the_business_and_its_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let token = planned(&dir, &[]);
+    ok(&dir, &["import", "run", &token]);
+
+    ok(&dir, &["--book", NUMBER, "import", "undo", "1"]);
+    assert_eq!(ok(&dir, &["business", "list"]).trim(), "אין עסקים ברשימה");
+    let book = dir.path().join("books").join(format!("{NUMBER}.auden.db"));
+    assert!(!book.exists());
 }
 
 #[test]

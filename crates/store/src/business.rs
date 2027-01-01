@@ -3,7 +3,8 @@
 use auden_core::business::{Business, BusinessError, BusinessNumber};
 use rusqlite::types::Type;
 use rusqlite::{
-    Connection, ErrorCode, OpenFlags, OptionalExtension, Row, TransactionBehavior, params,
+    Connection, ErrorCode, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior,
+    params,
 };
 
 use crate::user::SETTINGS_ACTION;
@@ -101,6 +102,28 @@ impl BusinessDb {
         Ok(())
     }
 
+    /// Removes a business that an import created and whose runs were all undone. The book file
+    /// is set aside rather than deleted, because it holds the log of what was done. Returns
+    /// false, changing nothing, when the book holds anything besides the history of imports.
+    pub fn remove_imported_business(&self, number: &BusinessNumber) -> Result<bool, StoreError> {
+        let path = self.book_path(number)?;
+        let book = connect(&path, OpenFlags::default())?;
+        let lock = Transaction::new_unchecked(&book, TransactionBehavior::Immediate)?;
+        if !holds_only_undone_imports(&lock)? {
+            return Ok(false);
+        }
+        self.conn
+            .execute("DELETE FROM business WHERE number = ?1", [number.as_str()])?;
+        drop(lock);
+        book.close().map_err(|(_, err)| err)?;
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%3f");
+        std::fs::rename(
+            &path,
+            path.with_file_name(format!("{number}.undone-{stamp}.db")),
+        )?;
+        Ok(true)
+    }
+
     /// All businesses, ordered by name.
     pub fn list_businesses(&self) -> Result<Vec<Business>, StoreError> {
         let mut statement = self
@@ -150,22 +173,30 @@ fn unique_number(
     }
 }
 
+fn holds_only_undone_imports(conn: &Connection) -> Result<bool, StoreError> {
+    let live: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM import_run WHERE undone_at IS NULL) \
+         OR EXISTS (SELECT 1 FROM security_audit WHERE action <> ?1 AND action NOT LIKE 'import%')",
+        [SETTINGS_ACTION],
+        |row| row.get(0),
+    )?;
+    Ok(!live
+        && !has_rows(
+            conn,
+            &[
+                "import_run",
+                "import_row",
+                "import_counter",
+                "import_issue",
+                "import_report",
+            ],
+        )?)
+}
+
 /// No rows anywhere except in the tables a new book is born with.
 fn is_empty_book(conn: &Connection) -> Result<bool, StoreError> {
-    let mut statement = conn.prepare(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' \
-         AND name NOT IN ('schema_version', 'book_settings', 'document_type', 'bank', \
-         'app_user', 'role', 'role_permission', 'user_role', 'security_audit', \
-         'allocation_threshold')",
-    )?;
-    let tables = statement
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-    for table in tables {
-        let sql = format!("SELECT EXISTS (SELECT 1 FROM \"{table}\")");
-        if conn.query_row(&sql, [], |row| row.get::<_, bool>(0))? {
-            return Ok(false);
-        }
+    if has_rows(conn, &[])? {
+        return Ok(false);
     }
     // The users above start with a default administrator. Any change to them is logged here.
     let changed: bool = conn
@@ -177,6 +208,29 @@ fn is_empty_book(conn: &Connection) -> Result<bool, StoreError> {
             |row| row.get(0),
         )?;
     Ok(!changed)
+}
+
+/// Whether any table besides the ones a new book is born with, and `except`, has a row.
+fn has_rows(conn: &Connection, except: &[&str]) -> Result<bool, StoreError> {
+    let mut statement = conn.prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' \
+         AND name NOT IN ('schema_version', 'book_settings', 'document_type', 'bank', \
+         'app_user', 'role', 'role_permission', 'user_role', 'security_audit', \
+         'allocation_threshold')",
+    )?;
+    let tables = statement
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for table in tables {
+        if except.contains(&table.as_str()) {
+            continue;
+        }
+        let sql = format!("SELECT EXISTS (SELECT 1 FROM \"{table}\")");
+        if conn.query_row(&sql, [], |row| row.get::<_, bool>(0))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(crate) fn from_row(row: &Row<'_>) -> rusqlite::Result<Business> {

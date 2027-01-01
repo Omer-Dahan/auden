@@ -152,6 +152,7 @@ impl BalanceRow {
 fn years_of(batch: &ImportBatch, year: i32) -> Result<Period, StoreError> {
     let mut years = BTreeSet::from([year]);
     years.extend(batch.entries.iter().map(|row| row.value.date.year()));
+    years.extend(batch.openings.iter().map(|row| row.value.year));
     let first = years.first().copied().unwrap_or(year);
     let last = years.last().copied().unwrap_or(year);
     let from = NaiveDate::from_ymd_opt(first, 1, 1).unwrap_or(NaiveDate::MIN);

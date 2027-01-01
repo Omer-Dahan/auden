@@ -1,23 +1,30 @@
-//! Scan and preview of a legacy SQL Anywhere book file. The output may leave the machine over
+//! Scan, preview and run of a legacy SQL Anywhere book file. The output may leave the machine over
 //! MCP, so it holds table names, counts and sums only, never a value that names anybody.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::Read as _;
 use std::path::Path;
 
+use auden_core::account::Side;
 use auden_core::business::{BusinessNumber, BusinessType};
-use auden_core::import::{Issue, Severity};
-use auden_import::ledger::{self, Reading};
+use auden_core::import::{ImportBatch, ImportOpening, Issue, Mapping, Row, Severity};
+use auden_core::report::Period;
+use auden_import::ledger::{self, Params, Reading};
 use auden_import::sa12::{self, Book};
 use auden_import::uniform::Summary;
 use auden_store::{
-    StoreError, counts_text, import_money, section_name, totals_text, validation_text,
+    BookDb, BusinessDb, Plan, StoreError, counts_text, import_money, report_text, section_name,
+    totals_text, validation_text,
 };
-use chrono::Datelike;
+use chrono::{Datelike, NaiveDate};
 use sha2::{Digest as _, Sha256};
 
-use super::{Loaded, PreviewArgs, Refusal, Request, Target, blocking, preview_new, write_plan};
+use super::{
+    Loaded, PreviewArgs, Refusal, Request, Scope, Target, blocking, new_business, preview_new,
+    require_absent, write_plan,
+};
 use crate::journal::CliError;
 
 /// The book a preview is tried out in. The file does not say which business number it will get,
@@ -28,6 +35,13 @@ pub(super) enum Kind {
     Legacy,
     SqlServer,
     Other,
+}
+
+const EXPERIMENTAL: &str = "מקור ניסיוני: הנתונים נקראו ישירות מקובץ מסד הנתונים. \
+     עד שיושוו לייצוא בלתי תלוי של אותו עסק אין להסתמך עליהם";
+
+pub(super) fn is_legacy_system(system: &str) -> bool {
+    system.starts_with("sa12-")
 }
 
 /// What the first bytes of a file say it is. A file that cannot be read is `Other`, and is
@@ -80,12 +94,17 @@ pub(super) struct Legacy {
     mapped: Vec<Issue>,
     sha256: String,
     zero_rows: usize,
+    params: Params,
+    /// The first year that is imported.
+    start: i32,
 }
 
 /// Reads the file for a request. Years without a single entry are refused.
 pub(super) fn load(request: &Request) -> Result<Legacy, CliError> {
     let Source {
-        reading, sha256, ..
+        mut reading,
+        sha256,
+        ..
     } = read(&request.path)?;
     let mut years: Vec<i32> = reading
         .batch
@@ -101,17 +120,192 @@ pub(super) fn load(request: &Request) -> Result<Legacy, CliError> {
         let listed: Vec<_> = years.iter().map(i32::to_string).collect();
         return Err(Refusal::NoSuchYears(listed.join(", ")).into());
     }
+    let first = years.first().copied().unwrap_or_default();
+    let last = years.last().copied().unwrap_or_default();
+    let chosen = match (asked.first(), request.scope) {
+        (Some(&year), _) => year,
+        (None, Scope::Year) => last,
+        (None, _) => first,
+    };
+    if chosen > first {
+        add_openings(&mut reading.batch, chosen)?;
+    }
     Ok(Legacy {
+        params: reading.params,
+        start: chosen.max(first),
         mapped: reading.issues.clone(),
         sha256,
         zero_rows: reading.zero_rows,
         loaded: Loaded {
-            year: years.last().copied().unwrap_or_default(),
+            year: last,
             batch: reading.batch,
             issues: reading.issues,
             table: None,
         },
     })
+}
+
+/// The balance of every account before `year`, as that year's opening balance. Every voucher
+/// has one date and balances, so the openings balance too.
+fn add_openings(batch: &mut ImportBatch, year: i32) -> Result<(), CliError> {
+    let mut balances = BTreeMap::<u32, i128>::new();
+    let earlier = batch
+        .entries
+        .iter()
+        .filter(|row| row.value.date.year() < year);
+    for line in earlier.flat_map(|row| &row.value.lines) {
+        let amount = i128::from(line.amount);
+        *balances.entry(line.account).or_default() += match line.side {
+            Side::Debit => amount,
+            Side::Credit => -amount,
+        };
+    }
+    for (account, balance) in balances.into_iter().filter(|&(_, balance)| balance != 0) {
+        let side = if balance > 0 {
+            Side::Debit
+        } else {
+            Side::Credit
+        };
+        let amount = i64::try_from(balance.unsigned_abs())
+            .map_err(|_| StoreError::from(auden_core::journal::JournalError::Overflow))?;
+        batch.openings.push(Row {
+            key: format!("{year}-{account}"),
+            value: ImportOpening {
+                year,
+                account,
+                side,
+                amount,
+            },
+        });
+    }
+    Ok(())
+}
+
+pub(super) fn execute(request: &Request, token: &str, db_path: &Path) -> Result<(), CliError> {
+    let mut legacy = load(request)?;
+    request.keep_asked(&mut legacy.loaded);
+    let batch = &legacy.loaded.batch;
+    if request.token(&format!("{}{batch:?}", legacy.sha256))? != token {
+        return Err(Refusal::StalePlan.into());
+    }
+    if blocking(&legacy.loaded.issues) > 0 {
+        return Err(Refusal::Blocked(blocking(&legacy.loaded.issues)).into());
+    }
+
+    let params = &legacy.params;
+    let summary = Summary {
+        vat_number: format!("{:0>9}", params.number),
+        year: legacy.start,
+        business_name: params.name.clone(),
+        records: Vec::new(),
+    };
+    let mut business = new_business(&summary)?;
+    business.address = [params.street.as_str(), params.city.as_str()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let db = BusinessDb::open(db_path)?;
+    require_absent(&db, &business.number)?;
+    // Tried out first, so that a refused import never registers the business.
+    let trial = preview_new(&summary, batch)?;
+    if blocking(&trial.issues) > 0 {
+        return Err(Refusal::Blocked(blocking(&trial.issues)).into());
+    }
+
+    db.add_business(&business)?;
+    let written = db
+        .open_book(&business.number)
+        .map_err(CliError::from)
+        .and_then(|book| write(&book, &legacy));
+    match written {
+        Ok((run, report)) => {
+            println!("ריצת ייבוא {run} הושלמה בעסק {}", business.number);
+            print!("{report}");
+            Ok(())
+        }
+        Err(error) => {
+            discard(&db, &business.number)?;
+            Err(error)
+        }
+    }
+}
+
+/// Writes the batch in one transaction and saves the report of the run.
+fn write(book: &BookDb, legacy: &Legacy) -> Result<(i64, String), CliError> {
+    let batch = &legacy.loaded.batch;
+    let mapping = Mapping::default();
+    let store_token = book.preview_import(batch, &mapping)?.token;
+    let done = book.run_import(batch, &mapping, &store_token)?;
+    let report = report(book, legacy, &done.plan)?;
+    book.save_import_report(done.id, &report)?;
+    Ok((done.id, report))
+}
+
+/// Takes away a business whose run failed.
+fn discard(db: &BusinessDb, number: &BusinessNumber) -> Result<(), CliError> {
+    // Refused only when the failure came after the batch was committed.
+    if db.delete_business(number).is_err() {
+        let book = db.open_book(number)?;
+        for run in book.import_runs()? {
+            if run.undone_at.is_none() {
+                book.undo_import(run.id)?;
+            }
+        }
+        drop(book);
+        db.remove_imported_business(number)?;
+    }
+    Ok(())
+}
+
+/// The report holds no name, since the command line may pass it on.
+fn report(book: &BookDb, legacy: &Legacy, plan: &Plan) -> Result<String, CliError> {
+    let batch = &legacy.loaded.batch;
+    let mut issues = legacy.loaded.issues.clone();
+    issues.extend(plan.issues.iter().cloned());
+    for issue in &mut issues {
+        // Messages of the book may quote a row.
+        if !legacy.mapped.contains(issue) {
+            issue.message = "שורה לא תקינה".to_owned();
+        }
+    }
+    let balances = book.import_balances(batch, legacy.loaded.year)?;
+    let mut report = report_text(batch, plan, &issues, Some(&balances));
+    report += &totals_text(batch);
+    let _ = writeln!(report, "שורות ללא סכום שהושמטו: {}", legacy.zero_rows);
+    report += &sides_text(book, legacy)?;
+    let _ = writeln!(report, "{EXPERIMENTAL}");
+    Ok(report)
+}
+
+/// The debit and credit totals of the imported movements, in the source and in the book.
+fn sides_text(book: &BookDb, legacy: &Legacy) -> Result<String, CliError> {
+    let entries = &legacy.loaded.batch.entries;
+    let (mut debit, mut credit) = (0_i128, 0_i128);
+    for line in entries.iter().flat_map(|row| &row.value.lines) {
+        match line.side {
+            Side::Debit => debit += i128::from(line.amount),
+            Side::Credit => credit += i128::from(line.amount),
+        }
+    }
+    let from = NaiveDate::from_ymd_opt(legacy.start, 1, 1).unwrap_or(NaiveDate::MIN);
+    let to = NaiveDate::from_ymd_opt(legacy.loaded.year.max(legacy.start), 12, 31)
+        .unwrap_or(NaiveDate::MAX);
+    let period = Period::new(from, to).map_err(StoreError::from)?;
+    let found = book.opened_trial_balance(period)?.totals;
+    let matches = i128::from(found.debit) == debit && i128::from(found.credit) == credit;
+    Ok(format!(
+        "סה\"כ תנועות | חובה | זכות\nמקור | {} | {}\nספר | {} | {}\nסה\"כ התנועות {} למקור\n",
+        import_money(debit),
+        import_money(credit),
+        import_money(found.debit.into()),
+        import_money(found.credit.into()),
+        if matches {
+            "תואם"
+        } else {
+            "אינו תואם"
+        },
+    ))
 }
 
 pub(super) fn scan(path: &Path) -> Result<(), CliError> {
