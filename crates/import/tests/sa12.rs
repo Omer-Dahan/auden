@@ -131,13 +131,44 @@ fn a_table_that_comes_up_short_is_refused_with_its_page() {
     ));
 }
 
-#[test]
-fn an_unverified_negative_fraction_is_refused() {
+/// A file with one person whose balance is stored as `encoded`.
+fn file_with_balance(encoded: &[u8]) -> Vec<u8> {
     let mut body = vec![0, 0b0100_0000];
     body.extend_from_slice(&7_i32.to_le_bytes());
-    body.extend_from_slice(&[1, 0x3F, 50]);
+    body.extend_from_slice(encoded);
+    file_with(1, &[row(&body)])
+}
 
-    let error = sa12::parse(&file_with(1, &[row(&body)])).unwrap_err();
+fn assert_balance(encoded: &[u8], units: i128, places: u32) {
+    let book = sa12::parse(&file_with_balance(encoded)).unwrap();
+    let row = book.table("t_people").unwrap().rows().next().unwrap();
+    let balance = Decimal { units, places };
+    assert_eq!(row.get("balance"), Some(&Value::Decimal(balance)));
+}
+
+#[test]
+fn a_negative_whole_number_is_read() {
+    assert_balance(&[1, 0x40, 50], -50, 0);
+}
+
+#[test]
+fn a_negative_amount_with_agorot_is_read() {
+    assert_balance(&[2, 0x3F, 34, 12], -1234, 2);
+}
+
+#[test]
+fn a_negative_amount_in_hundreds_is_read() {
+    assert_balance(&[1, 0x41, 5], -500, 0);
+}
+
+#[test]
+fn a_positive_amount_with_agorot_is_read() {
+    assert_balance(&[2, 0xBF, 34, 12], 1234, 2);
+}
+
+#[test]
+fn a_digit_above_99_is_refused() {
+    let error = sa12::parse(&file_with_balance(&[1, 0x3F, 100])).unwrap_err();
 
     assert!(matches!(error, Sa12Error::Row { page: 3, .. }));
 }

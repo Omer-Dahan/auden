@@ -511,13 +511,12 @@ fn decode_date(minutes: u32) -> Result<NaiveDateTime, &'static str> {
         .ok_or("תאריך מחוץ לטווח")
 }
 
-const EXPONENT_ZERO: i32 = 0xC0;
-const NEGATIVE_INTEGER: u8 = 0x40;
+const POSITIVE_ZERO: i32 = 0xC0;
+const NEGATIVE_ZERO: i32 = 0x40;
 
 /// Digit count, then a sign and exponent byte, then base 100 digits from the lowest up.
-/// The exponent byte of a positive number is `0xC0 + power of 100`. The only negative numbers
-/// in the samples are whole ones marked `0x40`, so other negative forms are refused: a wrong
-/// guess would silently change amounts.
+/// From `0x80` up the number is positive with a power of 100 of `byte - 0xC0`; below it the
+/// number is negative with a power of `byte - 0x40`.
 fn decode_decimal(rest: &mut &[u8]) -> Result<Decimal, String> {
     let [count, exponent] = take_array(rest)?;
     let digits = take(rest, count.into())?;
@@ -528,11 +527,11 @@ fn decode_decimal(rest: &mut &[u8]) -> Result<Decimal, String> {
         });
     }
 
-    let (sign, power) = match exponent {
-        NEGATIVE_INTEGER => (-1, 0),
-        0x80.. => (1, i32::from(exponent) - EXPONENT_ZERO),
-        _ => return Err(format!("מספר שלילי בקידוד שטרם אומת ({exponent:#04x})")),
+    let (sign, zero) = match exponent {
+        0x80.. => (1, POSITIVE_ZERO),
+        _ => (-1, NEGATIVE_ZERO),
     };
+    let power = i32::from(exponent) - zero;
     let too_big = || "מספר גדול מדי".to_owned();
     let mut units: i128 = 0;
     for &digit in digits.iter().rev() {
