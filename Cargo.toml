@@ -34,6 +34,15 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security_Cr
 # AES-256 zip: the protected backup file, which 7-Zip and WinRAR open with the password.
 zip = { version = "=9.10.1", default-features = false, features = ["aes-crypto", "deflate-flate2-zlib-rs"] }
 
+# Full debug info filled the build disk. Line tables keep file and line in backtraces,
+# and dependencies carry none.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.dev.package."*"]
+debug = false
+
 # Password hashing takes seconds per call when unoptimised.
 [profile.dev.package.sha2]
 opt-level = 3
