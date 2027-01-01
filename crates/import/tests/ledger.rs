@@ -546,3 +546,27 @@ fn two_cards_with_the_same_name_both_land_with_accounts() {
     assert_eq!(second_run.count(RowAction::Create), 0);
     assert_eq!(target.list_customers().unwrap().len(), 2);
 }
+
+#[test]
+fn the_empty_template_card_imports_when_the_ledger_uses_it() {
+    let mut all = cards();
+    all.push(card(0, "", 0));
+    let reading = ledger::map(&book_with(
+        all,
+        vec![acc(1, 1, 4100, 100, 5), acc(2, 2, 0, 100, 5)],
+    ));
+
+    assert_eq!(blocking(&reading), Vec::<String>::new());
+    assert_eq!(
+        lines(&reading, 0),
+        [(4100, Side::Debit, 100), (999_999_999, Side::Credit, 100)]
+    );
+    let account = reading.batch.accounts.iter().find(|row| row.key == "0");
+    assert_eq!(account.unwrap().value.name, "חשבון 0");
+    assert!(
+        reading
+            .issues
+            .iter()
+            .any(|issue| issue.key == "0" && issue.severity == Severity::Warning)
+    );
+}

@@ -1,7 +1,7 @@
 //! Maps the general ledger of a legacy business file into the import model. Nothing is
 //! repaired: what cannot be mapped is an issue that blocks the batch.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use auden_core::account::{Account, AccountType, Side};
 use auden_core::customer::{CardKind, Customer, TaxId, WithholdingRate};
@@ -46,6 +46,10 @@ const REQUIRED: [(&str, &[&str]); 4] = [
 
 /// Documents of the source that this mapping does not carry.
 const DOCUMENT_TABLES: [&str; 3] = ["t_hen", "t_kabala_hdr", "t_sgirat_hen"];
+
+/// A book has no account 0, so a ledger that uses it gets this code, or the first free one
+/// below it.
+const ZERO_ACCOUNT_CODE: u32 = 999_999_999;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reading {
@@ -177,6 +181,12 @@ fn scaled(value: Option<&Value>, places: u32) -> Option<i64> {
 
 fn integer(value: Option<&Value>) -> Option<i64> {
     scaled(value, 0)
+}
+
+/// An account number as the source has it, zero included. NULL is none.
+fn account_number(value: Option<&Value>) -> Option<u32> {
+    value?;
+    integer(value).and_then(|number| u32::try_from(number).ok())
 }
 
 /// A positive whole number that fits a code of the book.
@@ -327,8 +337,8 @@ impl<'a> Mapper<'a> {
         known
     }
 
-    /// The accounts and the cards, returning the account codes.
-    fn accounts(&mut self, sort_codes: &HashSet<u32>) -> HashSet<u32> {
+    /// The accounts and the cards, returning the book code of each account number.
+    fn accounts(&mut self, sort_codes: &HashSet<u32>) -> HashMap<u32, u32> {
         let banks: HashSet<u32> = rows(self.book, "t_bank_account")
             .filter_map(|row| code(row.get("cust_id")))
             .collect();
@@ -337,31 +347,60 @@ impl<'a> Mapper<'a> {
             .collect();
         // Debit minus credit, for the cards whose range does not say what they are.
         let mut balances = BTreeMap::<u32, i128>::new();
+        // Accounts with an amount in the ledger. A row without one is dropped.
+        let mut used = HashSet::new();
         for row in rows(self.book, "t_acc") {
-            let Some(account) = code(row.get("cust_id")) else {
+            let Some(account) = account_number(row.get("cust_id")) else {
                 continue;
             };
             let amount = |column| i128::from(scaled(row.get(column), 2).unwrap_or(0));
-            *balances.entry(account).or_default() += amount("schum_hova") - amount("schum_zchut");
+            let (debit, credit) = (amount("schum_hova"), amount("schum_zchut"));
+            if debit != 0 || credit != 0 {
+                used.insert(account);
+            }
+            *balances.entry(account).or_default() += debit - credit;
         }
+        let taken: HashSet<u32> = rows(self.book, "t_customers")
+            .filter_map(|row| code(row.get("cust_id")))
+            .collect();
 
-        let mut accounts = HashSet::new();
+        let mut accounts = HashMap::new();
         for row in rows(self.book, "t_customers") {
-            let name = format!(
+            let mut name = format!(
                 "{} {}",
                 text(row.get("cust_lname")),
                 text(row.get("cust_fname"))
             )
             .trim()
             .to_owned();
-            let number = code(row.get("cust_id"));
+            let source = account_number(row.get("cust_id"));
+            let in_use = source.is_some_and(|found| used.contains(&found));
             // The program keeps an empty card number 0 as a template for new cards.
-            if number.is_none() && name.is_empty() {
+            if code(row.get("cust_id")).is_none() && name.is_empty() && !in_use {
                 continue;
             }
-            let key = text(row.get("cust_id"));
-            let number = number.unwrap_or(0);
-            accounts.insert(number);
+            let mut key = text(row.get("cust_id"));
+            let mut number = code(row.get("cust_id")).unwrap_or(0);
+            if source == Some(0) && in_use {
+                key = "0".to_owned();
+                number = (1..=ZERO_ACCOUNT_CODE)
+                    .rev()
+                    .find(|free| !taken.contains(free))
+                    .unwrap_or(0);
+                let message = format!(
+                    "התנועות משתמשות בחשבון 0, שאינו קיים בספר. הוא נקלט כחשבון {number}. יש לבדוק"
+                );
+                self.warn(Section::Account, &key, message);
+            }
+            if let Some(source) = source {
+                accounts.insert(source, number);
+            }
+            let nameless = name.is_empty() && in_use;
+            if nameless {
+                name = format!("חשבון {key}");
+                let message = format!("לחשבון {key} אין שם בכרטיס, ונקלט בשם \"{name}\". יש לבדוק");
+                self.warn(Section::Account, &key, message);
+            }
             let range = integer(row.get("cartis_code_id")).unwrap_or(-1);
             let kind = match range {
                 1..=19 => AccountType::Asset,
@@ -372,7 +411,9 @@ impl<'a> Mapper<'a> {
                 99 if banks.contains(&number) => AccountType::Asset,
                 99 => AccountType::Equity,
                 _ => {
-                    let debit = balances.get(&number).is_none_or(|&net| net >= 0);
+                    let debit = source
+                        .and_then(|found| balances.get(&found))
+                        .is_none_or(|&net| net >= 0);
                     let kind = if debit {
                         AccountType::Asset
                     } else {
@@ -408,6 +449,10 @@ impl<'a> Mapper<'a> {
                     report_section: String::new(),
                 },
             });
+            // A card with no name stands for no customer or supplier.
+            if nameless {
+                continue;
+            }
             let card = match range {
                 1..=19 => CardKind::Customer,
                 20..=39 => CardKind::Supplier,
@@ -482,7 +527,7 @@ impl<'a> Mapper<'a> {
         });
     }
 
-    fn movement(&mut self, row: &sa12::Row<'_>, accounts: &HashSet<u32>) -> Option<Movement> {
+    fn movement(&mut self, row: &sa12::Row<'_>, accounts: &HashMap<u32, u32>) -> Option<Movement> {
         let key = text(row.get("record_id"));
         let Some(id) = integer(row.get("record_id")).filter(|&id| id > 0) else {
             self.block(Section::Entry, &key, "מספר הרשומה אינו תקין");
@@ -520,14 +565,14 @@ impl<'a> Mapper<'a> {
             return None;
         };
         let date = date.date();
-        let account = code(row.get("cust_id")).unwrap_or(0);
-        if account == 0 || !accounts.contains(&account) {
-            let message = format!(
-                "התנועה מפנה לחשבון שאינו בקובץ: {}",
-                text(row.get("cust_id"))
-            );
+        let source = account_number(row.get("cust_id"));
+        let account = source.and_then(|found| accounts.get(&found).copied());
+        if account.is_none() {
+            let shown = source.map_or_else(|| text(row.get("cust_id")), |found| found.to_string());
+            let message = format!("התנועה מפנה לחשבון שאינו בקובץ: {shown}");
             self.block(Section::Entry, &key, message);
         }
+        let account = account.unwrap_or(0);
         let second_reference = text(row.get("asmacta2"));
         Some(Movement {
             id,
@@ -551,7 +596,7 @@ impl<'a> Mapper<'a> {
 
     /// A voucher is a run of rows, in record order, that closes when its debits equal its
     /// credits.
-    fn entries(&mut self, accounts: &HashSet<u32>) {
+    fn entries(&mut self, accounts: &HashMap<u32, u32>) {
         let mut movements: Vec<Movement> = rows(self.book, "t_acc")
             .filter_map(|row| self.movement(&row, accounts))
             .collect();
