@@ -10,7 +10,7 @@ use auden_core::import::{
 };
 use auden_core::journal::{EntryStatus, JournalEntry, JournalLine};
 use auden_core::vat::{SortCode, VatClass};
-use chrono::{Datelike, NaiveDate};
+use chrono::NaiveDate;
 
 use crate::sa12::{self, Book, Value};
 
@@ -642,15 +642,19 @@ impl<'a> Mapper<'a> {
             self.block(Section::Entry, &key, message);
             return;
         }
+        let months: BTreeSet<(i64, i64)> = movements
+            .iter()
+            .map(|movement| (movement.year, movement.month))
+            .collect();
+        if months.len() > 1 {
+            self.block(Section::Entry, &key, "שורות הפקודה בחודשים שונים");
+            return;
+        }
         let dates: BTreeSet<NaiveDate> = movements.iter().map(|movement| movement.date).collect();
         let (date, latest) = (
             dates.first().copied().unwrap_or(first.date),
             dates.last().copied().unwrap_or(first.date),
         );
-        if (date.year(), date.month()) != (latest.year(), latest.month()) {
-            self.block(Section::Entry, &key, "שורות הפקודה בחודשים שונים");
-            return;
-        }
         // Source references repeat, so the record number of the first row tells entries apart.
         let Ok(number) = u32::try_from(first.id) else {
             self.block(Section::Entry, &key, "מספר הרשומה אינו תקין");
@@ -670,7 +674,7 @@ impl<'a> Mapper<'a> {
             )
         });
         let description = first_text(|movement| &movement.description).unwrap_or_default();
-        // An instalment entry dates its rows apart inside one month.
+        // Instalment, accrual and prepaid entries date their rows apart, even across months.
         if date != latest {
             let shown: Vec<String> = dates
                 .iter()

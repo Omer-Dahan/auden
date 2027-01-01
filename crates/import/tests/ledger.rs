@@ -419,8 +419,30 @@ fn a_voucher_on_two_dates_in_one_month_takes_the_earlier_one_and_warns() {
 }
 
 #[test]
-fn a_voucher_spanning_two_months_is_refused() {
-    let reading = read(vec![acc(1, 1, 4100, 100, 31), acc(2, 2, 9901, 100, 32)]);
+fn one_accounting_month_with_value_dates_in_two_months_imports_with_a_warning() {
+    let reading = read(vec![acc(1, 1, 4100, 100, 32), acc(2, 2, 9901, 100, 31)]);
+
+    assert_eq!(blocking(&reading), Vec::<String>::new());
+    let entry = &reading.batch.entries[0].value;
+    assert_eq!(Some(entry.date), NaiveDate::from_ymd_opt(2023, 5, 31));
+    let warning = reading
+        .issues
+        .iter()
+        .find(|issue| issue.section == Section::Entry)
+        .unwrap();
+    assert_eq!(warning.severity, Severity::Warning);
+    assert!(warning.message.contains("31/05/2023, 01/06/2023"));
+}
+
+#[test]
+fn a_voucher_spanning_two_accounting_months_is_refused() {
+    let mut second = acc(2, 2, 9901, 100, 5);
+    for (name, cell) in &mut second {
+        if *name == "month" {
+            *cell = Int(6);
+        }
+    }
+    let reading = read(vec![acc(1, 1, 4100, 100, 5), second]);
 
     assert!(reading.batch.entries.is_empty());
     assert_eq!(reading.issues[0].section, Section::Entry);
