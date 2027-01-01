@@ -7,6 +7,7 @@ mod ai_settings;
 mod backup;
 mod backup_desk;
 mod bank;
+mod bank_match;
 mod bank_recon;
 mod book;
 mod budget;
@@ -97,6 +98,7 @@ pub use backup::{
 };
 pub use backup_desk::{BackupKind, BackupSettings, BackupWarning, OnClose, StoredBackup, Written};
 pub use bank::{BankAccountCard, BankOpening, ImportReport, RejectedLine, StatementRow};
+pub use bank_match::{BankGroup, NewBankGroup};
 pub use bank_recon::{BankEntry, BankMatch, BankProposal, MatchAuditRow};
 pub use book::{BookDb, MonthAuditRow};
 pub use card_match::CardMatchAuditRow;

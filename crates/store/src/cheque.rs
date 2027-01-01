@@ -122,7 +122,7 @@ const CHEQUES: &str = "SELECT 'received', l.bank, l.branch, l.cheque_number, l.d
      AND d.line_no = l.line_no AND d.cancelled = 0), \
      EXISTS (SELECT 1 FROM deposit_line d \
      JOIN journal_entry e ON e.reference = ?1 AND e.number = d.number \
-     JOIN bank_match m ON m.entry_id = e.id \
+     JOIN bank_linked m ON m.entry_id = e.id \
      WHERE d.kind = 'cheque' AND d.receipt_number = l.receipt_number \
      AND d.line_no = l.line_no AND d.cancelled = 0) \
      FROM receipt_line l JOIN receipt r ON r.number = l.receipt_number \
@@ -135,7 +135,7 @@ const CHEQUES: &str = "SELECT 'received', l.bank, l.branch, l.cheque_number, l.d
      SELECT 'issued', bank, branch, number, due_date, amount, payee, status, id, 0, 0, \
      EXISTS (SELECT 1 FROM supplier_payment p \
      JOIN journal_entry e ON e.reference = ?2 AND e.number = p.number \
-     JOIN bank_match m ON m.entry_id = e.id WHERE p.cheque = issued_cheque.id) \
+     JOIN bank_linked m ON m.entry_id = e.id WHERE p.cheque = issued_cheque.id) \
      FROM issued_cheque";
 
 impl BookDb {

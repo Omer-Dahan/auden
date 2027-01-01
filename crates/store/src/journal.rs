@@ -508,7 +508,7 @@ fn source_lock(
 /// The date of the first statement line matched to the entry.
 fn matched_on(conn: &Connection, id: i64) -> Result<Option<String>, StoreError> {
     let date = conn.query_row(
-        "SELECT MIN(r.value_date) FROM bank_match m \
+        "SELECT MIN(r.value_date) FROM bank_linked m \
          JOIN bank_statement_row r ON r.id = m.statement_row WHERE m.entry_id = ?1",
         [id],
         |row| row.get(0),
@@ -621,6 +621,32 @@ fn storno_in(
     storno.validate()?;
     let storno = insert(conn, &storno)?;
     Ok((entry, storno))
+}
+
+impl BookDb {
+    /// Reverses a final entry inside the caller's transaction, by a storno of `date`, or of the
+    /// date of the entry.
+    pub(crate) fn reverse_in(
+        &self,
+        conn: &Connection,
+        id: i64,
+        date: Option<NaiveDate>,
+        by: Signature<'_>,
+    ) -> Result<i64, StoreError> {
+        let date = match date {
+            Some(date) => date,
+            None => {
+                conn.query_row(&format!("{SELECT} WHERE id = ?1"), [id], header_from_row)?
+                    .1
+                    .date
+            }
+        };
+        let (entry, storno) = storno_in(conn, id, date, by)?;
+        link(conn, id, storno, None, by)?;
+        let subject = format!("{}, {}", subject(&entry), by.reason.trim());
+        self.audit(conn, "journal-reverse", &subject)?;
+        Ok(storno)
+    }
 }
 
 fn next_number(conn: &Connection, reference: &str) -> Result<u32, StoreError> {

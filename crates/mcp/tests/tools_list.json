@@ -4039,6 +4039,97 @@
    "name": "bank_match"
   },
   {
+   "description": "התאמה קבוצתית: שורת בנק לכמה תנועות, או כמה שורות בנק לתנועה אחת",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "account": {
+      "description": "בנק|סניף|מספר חשבון",
+      "type": "string"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "book-line": {
+      "description": "תנועה בספרים, אפשר לחזור על האפשרות",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "days": {
+      "description": "הפרש הימים המרבי בין התאריכים (ברירת מחדל: 3)",
+      "type": "integer"
+     },
+     "fee-account": {
+      "description": "חשבון שאליו נרשמת העמלה שהבנק ניכה",
+      "type": "integer"
+     },
+     "reason": {
+      "description": "סיבה",
+      "type": "string"
+     },
+     "statement-line": {
+      "description": "מזהה שורת דף הבנק, אפשר לחזור על האפשרות",
+      "items": {
+       "type": "integer"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "account",
+     "book-line",
+     "statement-line",
+     "reason"
+    ],
+    "type": "object"
+   },
+   "name": "bank_group_create"
+  },
+  {
+   "description": "רשימת ההתאמות הקבוצתיות",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "bank_group_list"
+  },
+  {
+   "description": "ביטול התאמה קבוצתית",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "id": {
+      "description": "מספר ההתאמה הקבוצתית",
+      "type": "integer"
+     },
+     "reason": {
+      "description": "סיבה",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "reason"
+    ],
+    "type": "object"
+   },
+   "name": "bank_group_undo"
+  },
+  {
    "description": "ביטול התאמה",
    "inputSchema": {
     "additionalProperties": false,

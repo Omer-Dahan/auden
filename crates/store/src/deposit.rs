@@ -199,7 +199,7 @@ impl BookDb {
     /// Whether the journal entry of a deposit is matched to a line of a bank statement.
     pub fn deposit_matched(&self, kind: DepositKind, number: u32) -> Result<bool, StoreError> {
         Ok(self.connection().query_row(
-            "SELECT EXISTS (SELECT 1 FROM journal_entry e JOIN bank_match m ON m.entry_id = e.id \
+            "SELECT EXISTS (SELECT 1 FROM journal_entry e JOIN bank_linked m ON m.entry_id = e.id \
              WHERE e.reference = ?1 AND e.number = ?2)",
             params![format!("הפקדת {}", kind.label()), number],
             |row| row.get(0),

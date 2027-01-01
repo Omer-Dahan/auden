@@ -7,7 +7,7 @@ use auden_core::bank_recon::DEFAULT_WINDOW_DAYS;
 use auden_core::journal::parse_date;
 use auden_core::money::format_agorot;
 use auden_import::statement::{self, StatementError};
-use auden_store::{BusinessDb, StoreError};
+use auden_store::{BookDb, BusinessDb, NewBankGroup, Signature, StoreError};
 use clap::{Args, Subcommand};
 
 use crate::deposit::parse_bank_account;
@@ -118,6 +118,9 @@ pub enum BankCommand {
         #[arg(long, value_name = "ימים", default_value_t = DEFAULT_WINDOW_DAYS, hide_default_value = true)]
         days: u32,
     },
+    /// התאמות קבוצתיות
+    #[command(subcommand, help_template = crate::HELP_TEMPLATE)]
+    Group(GroupCommand),
     /// ביטול התאמה
     #[command(
         help_template = OPTIONS_TEMPLATE,
@@ -136,6 +139,126 @@ pub enum BankCommand {
         )]
         reason: String,
     },
+}
+
+#[derive(Subcommand)]
+pub enum GroupCommand {
+    /// התאמה קבוצתית: שורת בנק לכמה תנועות, או כמה שורות בנק לתנועה אחת
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> bank group create --account <בנק|סניף|מספר> \
+                          --book-line <מזהה>... --statement-line <מזהה>... --reason <סיבה> \
+                          [--fee-account <קוד חשבון>] [--days <ימים>]"
+    )]
+    Create {
+        /// בנק|סניף|מספר חשבון
+        #[arg(long, value_name = "חשבון בנק")]
+        account: String,
+        /// תנועה בספרים, אפשר לחזור על האפשרות
+        #[arg(long, value_name = "מזהה", required = true)]
+        book_line: Vec<String>,
+        /// מזהה שורת דף הבנק, אפשר לחזור על האפשרות
+        #[arg(long, value_name = "מזהה", required = true)]
+        statement_line: Vec<i64>,
+        /// סיבה
+        #[arg(long, value_name = "סיבה")]
+        reason: String,
+        /// חשבון שאליו נרשמת העמלה שהבנק ניכה
+        #[arg(long, value_name = "קוד חשבון")]
+        fee_account: Option<u32>,
+        /// הפרש הימים המרבי בין התאריכים (ברירת מחדל: 3)
+        #[arg(long, value_name = "ימים", default_value_t = DEFAULT_WINDOW_DAYS, hide_default_value = true)]
+        days: u32,
+    },
+    /// רשימת ההתאמות הקבוצתיות
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> bank group list"
+    )]
+    List,
+    /// ביטול התאמה קבוצתית
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> bank group undo <מספר התאמה> --reason <סיבה>"
+    )]
+    Undo {
+        /// מספר ההתאמה הקבוצתית
+        #[arg(value_name = "מספר התאמה")]
+        id: i64,
+        /// סיבה
+        #[arg(long, value_name = "סיבה")]
+        reason: String,
+    },
+}
+
+fn run_group(command: GroupCommand, book: &BookDb) -> Result<(), CliError> {
+    match command {
+        GroupCommand::Create {
+            account,
+            book_line,
+            statement_line,
+            reason,
+            fee_account,
+            days,
+        } => {
+            let book_lines = book_line
+                .iter()
+                .map(|line| line.parse().map_err(StoreError::from))
+                .collect::<Result<_, _>>()?;
+            let group = NewBankGroup {
+                account: parse_bank_account(&account)?,
+                book_lines,
+                statement_rows: statement_line,
+                fee_account,
+                window: days,
+            };
+            let user = user();
+            let by = Signature {
+                user: &user,
+                reason: &reason,
+            };
+            let id = book.match_bank_group(&group, by)?;
+            println!("התאמה קבוצתית מספר {id} נרשמה");
+        }
+        GroupCommand::List => {
+            let groups = book.bank_groups()?;
+            if groups.is_empty() {
+                println!("לא נמצאו התאמות קבוצתיות");
+                return Ok(());
+            }
+            println!("מספר | חשבון בנק | תנועות בספרים | שורות בנק | פקודת עמלה | סיבה | משתמש");
+            for group in groups {
+                let lines: Vec<_> = group.book_lines.iter().map(ToString::to_string).collect();
+                let rows: Vec<_> = group
+                    .statement_rows
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect();
+                println!(
+                    "{} | {}|{}|{} | {} | {} | {} | {} | {}",
+                    group.id,
+                    group.account.bank,
+                    group.account.branch,
+                    group.account.number,
+                    lines.join(" "),
+                    rows.join(" "),
+                    group.fee_entry.map(|id| id.to_string()).unwrap_or_default(),
+                    group.reason,
+                    group.user,
+                );
+            }
+        }
+        GroupCommand::Undo { id, reason } => {
+            let user = user();
+            let by = Signature {
+                user: &user,
+                reason: &reason,
+            };
+            book.undo_bank_group(id, by)?;
+            println!("התאמה קבוצתית מספר {id} בוטלה");
+        }
+    }
+    Ok(())
 }
 
 #[derive(Args)]
@@ -305,6 +428,7 @@ pub fn run(command: BankCommand, db_path: &Path, business: &str) -> Result<(), C
             )?;
             println!("התאמה מספר {id} נרשמה");
         }
+        BankCommand::Group(command) => run_group(command, &book)?,
         BankCommand::Unmatch { id, reason } => {
             book.unmatch_bank_line(id, &user(), &reason)?;
             println!("התאמה מספר {id} בוטלה");

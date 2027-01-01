@@ -245,7 +245,7 @@ impl BookDb {
     pub fn undo_bank_intake(&self, intake: i64) -> Result<usize, StoreError> {
         let tx = self.write()?;
         let matched: u32 = tx.query_row(
-            "SELECT COUNT(*) FROM bank_match m \
+            "SELECT COUNT(DISTINCT m.statement_row) FROM bank_linked m \
              JOIN bank_statement_row r ON r.id = m.statement_row WHERE r.intake_id = ?1",
             [intake],
             |row| row.get(0),
@@ -277,7 +277,7 @@ impl BookDb {
         require_bank_account(self.connection(), account)?;
         let mut statement = self.connection().prepare(
             "SELECT id, value_date, debit, credit, reference, description, \
-             EXISTS (SELECT 1 FROM bank_match m WHERE m.statement_row = bank_statement_row.id) \
+             EXISTS (SELECT 1 FROM bank_linked m WHERE m.statement_row = bank_statement_row.id) \
              FROM bank_statement_row WHERE bank = ?1 AND branch = ?2 AND number = ?3 \
              AND value_date BETWEEN ?4 AND ?5 ORDER BY value_date, id",
         )?;

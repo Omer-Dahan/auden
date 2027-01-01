@@ -49,7 +49,7 @@ const READ: &str = "
     doc_report doc_list doc_open doc_show expense_list retainer_list
     receipt_list receipt_report receipt_donations
     allocation_list allocation_show allocation_thresholds bank_list bank_page
-    deposit_list deposit_report deposit_show
+    deposit_list deposit_report deposit_show bank_group_list
 ";
 
 /// No command is limited to suggesting: `card auto` writes with `--apply`.
@@ -63,7 +63,7 @@ const LEDGER: &str = "
     account_add account_sort-code budget_set journal_post journal_edit opening_set
     fx_rate_set fx_code_add cash_add cashbook_edit check_due-date doc_note doc_close-manual
     expense_add expense_edit expense_allocation import-decl_add retainer_add allocation_set
-    bank_add bank_row bank_match deposit_bank deposit_add
+    bank_add bank_row bank_match bank_group_create deposit_bank deposit_add
 ";
 
 /// Issuing, cancelling, deleting, period and year close and reopen, settings, users, backup,
@@ -79,7 +79,7 @@ const BLOCKED: &str = "
     receipt_add receipt_print receipt_cancel receipt_copy receipt_settings_set
     receipt_settings_remove receipt_settings_list receipt_settings_section46-until
     allocation_decide allocation_set-threshold
-    bank_import bank_undo bank_unmatch deposit_cancel deposit_copy
+    bank_import bank_undo bank_unmatch bank_group_undo deposit_cancel deposit_copy
     settings_show settings_set settings_institution_show settings_institution_set
     settings_home_show settings_home_set settings_code_add settings_code_update
     settings_code_list settings_sort-code_add settings_sort-code_update settings_sort-code_list

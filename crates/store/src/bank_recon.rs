@@ -2,7 +2,7 @@
 //! lines of its ledger account. A single-entry business has the rows of its cash book instead,
 //! which name no bank account and so may be matched in any of them.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use auden_core::account::Side;
 use auden_core::bank_recon::{
@@ -20,7 +20,7 @@ use crate::receipt::conversion;
 use crate::{BankAccount, BookDb, StoreError, cheque, edit, journal};
 
 /// The reference of an entry made from a statement row that has none of its own.
-const BANK_REFERENCE: &str = "בנק";
+pub(crate) const BANK_REFERENCE: &str = "בנק";
 
 /// An active match, with who made it and when.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,7 +85,7 @@ impl BookDb {
             .into_iter()
             .find(|row| row.id == statement_row)
             .ok_or(ReconError::UnknownStatementLine(statement_row))?;
-        let matches = self.bank_matches()?;
+        let matches = links(&tx)?;
         if matches.iter().any(|found| found.book_line == book_line) {
             return Err(ReconError::BookLineMatched(book_line).into());
         }
@@ -116,7 +116,7 @@ impl BookDb {
         let tx = self.connection().unchecked_transaction()?;
         let due = due_dates(&tx)?;
         // A line matched to a row of another account is not open here.
-        let matched = self.bank_matches()?;
+        let matched = links(&tx)?;
         let mut book = Vec::new();
         for line in &open.unmatched_book {
             if !matched.iter().any(|found| found.book_line == line.id)
@@ -209,8 +209,7 @@ impl BookDb {
         let tx = self.write()?;
         let ledger = ledger_of(&tx, account)?;
         let row = statement_row_of(&tx, account, statement_row)?;
-        if self
-            .bank_matches()?
+        if links(&tx)?
             .iter()
             .any(|found| found.statement_row == row.id)
         {
@@ -441,26 +440,37 @@ impl BookDb {
                 .map(|row| row.amount),
         ))?;
 
-        // A cash row matched in another account is still settled.
-        let everywhere = self.bank_matches()?;
-        let settled_rows: Vec<_> = everywhere
-            .iter()
-            .filter(|found| book.iter().any(|line| line.id == found.book_line))
-            .map(|found| found.statement_row)
-            .collect();
-        let dated_by_then: Vec<i64> = query(
+        // A match counts only when all of its lines and rows are dated by then, so that the
+        // two open lists explain the difference. A cash row matched in another account is
+        // still settled.
+        let dated_by_then: BTreeSet<i64> = query(
             &tx,
             "SELECT id FROM bank_statement_row WHERE value_date <= ?1",
             [to.to_string()],
             |row| row.get(0),
-        )?;
-        let mut unmatched_book: Vec<BookLine> = book
-            .iter()
-            .filter(|line| {
-                !everywhere.iter().any(|found| {
-                    found.book_line == line.id && dated_by_then.contains(&found.statement_row)
+        )?
+        .into_iter()
+        .collect();
+        let in_book: BTreeSet<BookLineId> = book.iter().map(|line| line.id).collect();
+        let mut matches: BTreeMap<(Option<i64>, Option<i64>), Vec<Link>> = BTreeMap::new();
+        for link in links(&tx)? {
+            matches.entry(link.matched_in).or_default().push(link);
+        }
+        let settled: Vec<Link> = matches
+            .into_values()
+            .filter(|links| {
+                links.iter().all(|link| {
+                    in_book.contains(&link.book_line) && dated_by_then.contains(&link.statement_row)
                 })
             })
+            .flatten()
+            .collect();
+        let settled_rows: BTreeSet<i64> = settled.iter().map(|link| link.statement_row).collect();
+        let settled_lines: BTreeSet<BookLineId> =
+            settled.iter().map(|link| link.book_line).collect();
+        let mut unmatched_book: Vec<BookLine> = book
+            .iter()
+            .filter(|line| !settled_lines.contains(&line.id))
             .cloned()
             .collect();
         if !self.single_entry() {
@@ -480,7 +490,11 @@ impl BookDb {
     }
 
     /// The book lines of the ledger account dated up to `to`, oldest first.
-    fn book_lines(&self, ledger: u32, to: NaiveDate) -> Result<Vec<BookLine>, StoreError> {
+    pub(crate) fn book_lines(
+        &self,
+        ledger: u32,
+        to: NaiveDate,
+    ) -> Result<Vec<BookLine>, StoreError> {
         let line = |id, row: &rusqlite::Row<'_>| {
             Ok(BookLine {
                 id,
@@ -518,6 +532,36 @@ impl BookDb {
     }
 }
 
+/// A line and a row that are matched to each other, in a single match or a group.
+pub(crate) struct Link {
+    /// The id of the group, or of the single match.
+    matched_in: (Option<i64>, Option<i64>),
+    pub(crate) statement_row: i64,
+    pub(crate) book_line: BookLineId,
+}
+
+pub(crate) fn links(conn: &Connection) -> Result<Vec<Link>, StoreError> {
+    query(
+        conn,
+        "SELECT group_id, match_id, statement_row, entry_id, line_no, cash_row FROM bank_linked",
+        [],
+        |row| {
+            let book_line = match row.get::<_, Option<i64>>(5)? {
+                Some(cash) => BookLineId::Cash(cash),
+                None => BookLineId::Journal {
+                    entry: row.get(3)?,
+                    line: row.get(4)?,
+                },
+            };
+            Ok(Link {
+                matched_in: (row.get(0)?, row.get(1)?),
+                statement_row: row.get(2)?,
+                book_line,
+            })
+        },
+    )
+}
+
 /// The only item, or none when there are several.
 fn only<T>(mut items: impl Iterator<Item = T>) -> Option<T> {
     let first = items.next()?;
@@ -525,7 +569,7 @@ fn only<T>(mut items: impl Iterator<Item = T>) -> Option<T> {
 }
 
 /// The due date of the cheque behind each supplier payment entry.
-fn due_dates(conn: &Connection) -> Result<HashMap<i64, NaiveDate>, StoreError> {
+pub(crate) fn due_dates(conn: &Connection) -> Result<HashMap<i64, NaiveDate>, StoreError> {
     let dates = query(
         conn,
         "SELECT e.id, c.due_date FROM journal_entry e \
@@ -541,7 +585,7 @@ fn due_dates(conn: &Connection) -> Result<HashMap<i64, NaiveDate>, StoreError> {
 }
 
 /// The date of a book line that a statement row is compared with.
-fn compared_date(due: &HashMap<i64, NaiveDate>, line: &BookLine) -> NaiveDate {
+pub(crate) fn compared_date(due: &HashMap<i64, NaiveDate>, line: &BookLine) -> NaiveDate {
     match line.id {
         BookLineId::Journal { entry, .. } => due.get(&entry).copied().unwrap_or(line.date),
         BookLineId::Cash(_) => line.date,
@@ -569,7 +613,7 @@ fn closed_at(conn: &Connection, date: NaiveDate) -> Result<Option<StoreError>, S
     Ok(closed.then_some(StoreError::ClosedPeriod))
 }
 
-fn require_open_date(conn: &Connection, date: NaiveDate) -> Result<(), StoreError> {
+pub(crate) fn require_open_date(conn: &Connection, date: NaiveDate) -> Result<(), StoreError> {
     closed_at(conn, date)?.map_or(Ok(()), Err)
 }
 
@@ -606,7 +650,7 @@ fn insert_match(
     Ok(id)
 }
 
-fn next_number(conn: &Connection, reference: &str) -> Result<u32, StoreError> {
+pub(crate) fn next_number(conn: &Connection, reference: &str) -> Result<u32, StoreError> {
     let number = conn.query_row(
         "SELECT COALESCE(MAX(number), 0) + 1 FROM journal_entry WHERE reference = ?1",
         [reference.trim()],
@@ -664,11 +708,11 @@ fn drop_cancelled(
 }
 
 /// Later than any stored date. Dates are compared as text, where `NaiveDate::MAX` sorts first.
-fn last_date() -> NaiveDate {
+pub(crate) fn last_date() -> NaiveDate {
     NaiveDate::from_ymd_opt(9999, 12, 31).unwrap_or_default()
 }
 
-fn query<T>(
+pub(crate) fn query<T>(
     conn: &Connection,
     sql: &str,
     params: impl Params,
@@ -687,7 +731,7 @@ pub(crate) fn checked_user(user: &str) -> Result<&str, StoreError> {
     Ok(user)
 }
 
-fn ledger_of(conn: &Connection, account: BankAccount) -> Result<u32, StoreError> {
+pub(crate) fn ledger_of(conn: &Connection, account: BankAccount) -> Result<u32, StoreError> {
     conn.query_row(
         "SELECT account FROM bank_account WHERE bank = ?1 AND branch = ?2 AND number = ?3",
         params![account.bank, account.branch, account.number],
@@ -697,7 +741,7 @@ fn ledger_of(conn: &Connection, account: BankAccount) -> Result<u32, StoreError>
     .ok_or_else(|| DepositError::UnknownBankAccount.into())
 }
 
-fn statement_items(
+pub(crate) fn statement_items(
     conn: &Connection,
     account: BankAccount,
     to: NaiveDate,

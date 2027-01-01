@@ -715,12 +715,13 @@ fn counters(conn: &Connection) -> Result<BTreeMap<String, i64>, StoreError> {
 fn bank_matched_lines(conn: &Connection, run: i64) -> Result<Vec<String>, StoreError> {
     let lines = conn
         .prepare(
-            "SELECT m.id, m.entry_id, m.line_no, m.cash_row FROM bank_match m \
+            "SELECT COALESCE(m.match_id, m.group_id), m.entry_id, m.line_no, m.cash_row \
+             FROM bank_linked m \
              LEFT JOIN journal_line l ON l.entry_id = m.entry_id AND l.line_no = m.line_no \
              JOIN import_row r ON r.run_id = ?1 AND \
              ((r.table_name = 'journal_line' AND r.row_id = l.rowid) OR \
               (r.table_name = 'cash_row' AND r.row_id = m.cash_row)) \
-             ORDER BY m.id",
+             ORDER BY 1",
         )?
         .query_map([run], |row| {
             let id: i64 = row.get(0)?;
@@ -752,7 +753,7 @@ fn lift_delete_guards(
         .prepare(&format!(
             "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' \
              AND tbl_name IN ({places}) AND sql LIKE '%BEFORE DELETE%' \
-             AND name NOT LIKE 'closed~_%' ESCAPE '~' AND name <> 'bank_match_line_delete'"
+             AND name NOT LIKE 'closed~_%' ESCAPE '~' AND name NOT IN ('bank_match_line_delete', 'bank_group_line_delete')"
         ))?
         .query_map(params_from_iter(tables.keys()), |row| {
             Ok((row.get(0)?, row.get(1)?))
