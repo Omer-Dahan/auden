@@ -73,6 +73,11 @@ impl Outbound {
         self.tools.iter().any(|offered| offered.name == tool)
     }
 
+    /// The request as it would leave for `model`. Reading it sends nothing.
+    pub fn preview(&self, model: &str) -> Value {
+        self.body(model)
+    }
+
     pub(crate) fn has_tools(&self) -> bool {
         !self.tools.is_empty()
     }
@@ -186,6 +191,33 @@ impl Masker {
     /// What a token in a reply or in a tool argument stands for.
     pub fn resolve(&self, token: &str) -> Option<Target> {
         self.targets.get(token).copied()
+    }
+
+    /// The card named in `text`, when exactly one is. Used here, nothing of it leaves.
+    pub fn card_in(&self, text: &str) -> Option<i64> {
+        let words: Vec<String> = text
+            .split_whitespace()
+            .map(normal_word)
+            .filter(|word| !word.is_empty())
+            .collect();
+        let mut found = None;
+        let mut at = 0;
+        while at < words.len() {
+            let card = self
+                .cards
+                .iter()
+                .find(|(name, _)| words[at..].starts_with(name));
+            if let Some((name, id)) = card {
+                if found.is_some_and(|other| other != *id) {
+                    return None;
+                }
+                found = Some(*id);
+                at += name.len();
+            } else {
+                at += 1;
+            }
+        }
+        found
     }
 
     /// Puts names back where the reply has tokens.

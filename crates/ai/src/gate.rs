@@ -37,6 +37,16 @@ pub enum AiError {
     BadUrl,
     #[error("הבקשה נעצרה כי נמצא בה {0} מהספר. דבר לא נשלח")]
     Blocked(Leak),
+    #[error("לא הוגדרו שרת ודגם. מגדירים אותם עם ai settings")]
+    NotConfigured,
+    #[error("לא ניתנה הסכמה לשלוח את נתוני העסק לשרת הזה (ai settings --cloud on)")]
+    NoConsent,
+    #[error("לא נשמר מפתח לשרת הזה (ai key)")]
+    NoKey,
+    #[error("הריצה הגיעה לתקרת הטוקנים שלה ונעצרה")]
+    RunCap,
+    #[error("נוצלה תקרת הטוקנים החודשית")]
+    MonthCap,
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -233,14 +243,27 @@ pub struct ToolCall {
     pub arguments: String,
 }
 
+/// The tokens a request cost, as the provider counted them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Usage {
+    pub input: u64,
+    pub output: u64,
+}
+
 /// What the model answered. Its text holds tokens, not names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reply {
     content: Option<String>,
     calls: Vec<ToolCall>,
+    usage: Option<Usage>,
 }
 
 impl Reply {
+    /// `None` when the provider did not say.
+    pub fn usage(&self) -> Option<Usage> {
+        self.usage
+    }
+
     pub fn content(&self) -> Option<&str> {
         self.content.as_deref()
     }
@@ -293,7 +316,15 @@ impl Reply {
                 })
                 .collect::<Option<_>>()?,
         };
-        (content.is_some() || !calls.is_empty()).then_some(Self { content, calls })
+        let count = |key: &str| value.get("usage")?.get(key)?.as_u64();
+        let usage = count("prompt_tokens")
+            .zip(count("completion_tokens"))
+            .map(|(input, output)| Usage { input, output });
+        (content.is_some() || !calls.is_empty()).then_some(Self {
+            content,
+            calls,
+            usage,
+        })
     }
 }
 

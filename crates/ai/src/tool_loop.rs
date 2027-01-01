@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 use crate::facts::Facts;
-use crate::gate::{AiError, Gate};
+use crate::gate::{AiError, Gate, Reply};
 use crate::mask::{Masker, Outbound};
 
 /// Requests to the model in one run.
@@ -34,15 +34,48 @@ pub struct Outcome {
     pub tool_calls: usize,
 }
 
+/// Watches the requests of a run: what may be sent, and what was.
+pub trait Observer {
+    /// An error stops the run before the request leaves.
+    fn before(&mut self) -> Result<(), AiError> {
+        Ok(())
+    }
+
+    fn after(
+        &mut self,
+        _request: &Outbound,
+        _result: &Result<Reply, AiError>,
+    ) -> Result<(), AiError> {
+        Ok(())
+    }
+}
+
+struct Unwatched;
+
+impl Observer for Unwatched {}
+
 pub fn run(
+    gate: &Gate,
+    masker: &mut Masker,
+    outbound: Outbound,
+    host: &mut dyn ToolHost,
+) -> Result<Outcome, AiError> {
+    run_observed(gate, masker, outbound, host, &mut Unwatched)
+}
+
+pub fn run_observed(
     gate: &Gate,
     masker: &mut Masker,
     mut outbound: Outbound,
     host: &mut dyn ToolHost,
+    observer: &mut dyn Observer,
 ) -> Result<Outcome, AiError> {
     let mut tool_calls = 0;
     for round in 1..=MAX_ROUNDS {
-        let reply = gate.send(&outbound)?;
+        observer.before()?;
+        let result = gate.send(&outbound);
+        observer.after(&outbound, &result)?;
+        let reply = result?;
         if reply.calls().is_empty() {
             return Ok(Outcome {
                 text: reply.content().map(str::to_owned),

@@ -12,6 +12,8 @@ pub enum RefKind {
     Entry,
     BankRow,
     Deposit,
+    /// A combination the code computed, numbered within one run.
+    Candidate,
 }
 
 impl RefKind {
@@ -23,6 +25,7 @@ impl RefKind {
             Self::Entry => 'J',
             Self::BankRow => 'B',
             Self::Deposit => 'K',
+            Self::Candidate => 'C',
         }
     }
 }

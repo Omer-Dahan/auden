@@ -255,6 +255,12 @@ pub enum CliError {
     PasswordMismatch,
     #[error("לא הוזן מפתח")]
     NoKey,
+    #[error("יש לבחור חשבון בנק עם --account")]
+    AiNeedsAccount,
+    #[error("פעולה לא מוכרת: {0} (הרשימה ב-ai actions)")]
+    AiAction(String),
+    #[error("בחירה לא תקינה: {0} (מספרי הצעות מופרדים בפסיק, או all). לא נשמר דבר")]
+    AiChoice(String),
     #[error("כדי לקבוע הסכמה, מצב אישור או פעולות אוטומטיות יש לבחור עסק עם --book")]
     AiNeedsBook,
     #[error("{0}")]

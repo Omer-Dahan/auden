@@ -3,6 +3,7 @@
 pub mod account;
 pub mod aging;
 pub mod bank;
+pub mod bank_match;
 pub mod bank_recon;
 pub mod budget;
 pub mod business;

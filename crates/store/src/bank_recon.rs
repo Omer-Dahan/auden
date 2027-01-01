@@ -39,6 +39,22 @@ pub struct BankProposal {
     pub statement_row: i64,
 }
 
+/// A book line that is free to be matched.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenBookLine {
+    pub line: BookLine,
+    /// The date a statement row is compared with.
+    pub date: NaiveDate,
+    /// The card of the receipt or supplier payment that posted the entry.
+    pub party: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BankOpenItems {
+    pub lines: Vec<OpenBookLine>,
+    pub rows: Vec<StatementItem>,
+}
+
 /// What saving an entry from a statement row stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BankEntry {
@@ -112,25 +128,13 @@ impl BookDb {
         if window > MAX_WINDOW_DAYS {
             return Err(ReconError::WindowTooWide(window).into());
         }
-        let open = self.bank_reconciliation(account, last_date())?;
-        let tx = self.connection().unchecked_transaction()?;
-        let due = due_dates(&tx)?;
-        // A line matched to a row of another account is not open here.
-        let matched = links(&tx)?;
-        let mut book = Vec::new();
-        for line in &open.unmatched_book {
-            if !matched.iter().any(|found| found.book_line == line.id)
-                && closed_at(&tx, line.date)?.is_none()
-            {
-                book.push((line.id, compared_date(&due, line), line.amount));
-            }
-        }
-        let mut rows = Vec::new();
-        for row in &open.unmatched_statement {
-            if closed_at(&tx, row.date)?.is_none() {
-                rows.push(row);
-            }
-        }
+        let open = self.bank_open_items(account)?;
+        let book: Vec<_> = open
+            .lines
+            .iter()
+            .map(|open| (open.line.id, open.date, open.line.amount))
+            .collect();
+        let rows: Vec<&StatementItem> = open.rows.iter().collect();
         let fits = |line: &(BookLineId, NaiveDate, i64), row: &StatementItem| {
             check_match((line.1, line.2), (row.date, row.amount), window).is_ok()
         };
@@ -145,6 +149,40 @@ impl BookDb {
                 })
             })
             .collect())
+    }
+
+    /// The lines and rows that a match may still take: in no match of any account, and not
+    /// dated in a closed month or year.
+    pub fn bank_open_items(&self, account: BankAccount) -> Result<BankOpenItems, StoreError> {
+        let open = self.bank_reconciliation(account, last_date())?;
+        let tx = self.connection().unchecked_transaction()?;
+        let due = due_dates(&tx)?;
+        let parties = entry_parties(&tx)?;
+        // A line matched to a row of another account is not open here.
+        let matched = links(&tx)?;
+        let mut lines = Vec::new();
+        for line in open.unmatched_book {
+            if !matched.iter().any(|found| found.book_line == line.id)
+                && closed_at(&tx, line.date)?.is_none()
+            {
+                let party = match line.id {
+                    BookLineId::Journal { entry, .. } => parties.get(&entry).copied(),
+                    BookLineId::Cash(_) => None,
+                };
+                lines.push(OpenBookLine {
+                    date: compared_date(&due, &line),
+                    party,
+                    line,
+                });
+            }
+        }
+        let mut rows = Vec::new();
+        for row in open.unmatched_statement {
+            if closed_at(&tx, row.date)?.is_none() {
+                rows.push(row);
+            }
+        }
+        Ok(BankOpenItems { lines, rows })
     }
 
     /// The entry a statement row calls for, to be completed or changed before it is saved with
@@ -566,6 +604,20 @@ pub(crate) fn links(conn: &Connection) -> Result<Vec<Link>, StoreError> {
 fn only<T>(mut items: impl Iterator<Item = T>) -> Option<T> {
     let first = items.next()?;
     items.next().is_none().then_some(first)
+}
+
+/// The card behind each receipt and supplier payment entry.
+fn entry_parties(conn: &Connection) -> Result<HashMap<i64, i64>, StoreError> {
+    let parties = query(
+        conn,
+        "SELECT e.id, r.customer FROM journal_entry e \
+         JOIN receipt r ON r.number = e.number WHERE e.reference = ?1 \
+         UNION ALL SELECT e.id, p.supplier FROM journal_entry e \
+         JOIN supplier_payment p ON p.number = e.number WHERE e.reference = ?2",
+        [crate::receipt::REFERENCE, cheque::PAYMENT],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    Ok(parties.into_iter().collect())
 }
 
 /// The due date of the cheque behind each supplier payment entry.

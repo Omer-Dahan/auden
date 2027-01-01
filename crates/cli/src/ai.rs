@@ -1,15 +1,22 @@
 //! The `auden ai` subcommands.
 
+use std::collections::BTreeSet;
 use std::io::BufRead;
 use std::path::Path;
 
-use auden_ai::Endpoint;
+use auden_ai::actions::ACTIONS;
+use auden_ai::actions::bank_match::{self, Gathered, Proposal, Scope, Source};
+use auden_ai::{AiError, ApiKey, Endpoint, Gate};
+use auden_core::bank_match::MAX_SEARCH_DAYS;
 use auden_core::business::BusinessNumber;
+use auden_core::money::{format_agorot, parse_agorot};
 use auden_store::{
-    AiBook, AiSettings, AiSettingsError, Approval, BusinessDb, KeyStore, StoreError,
+    AiBook, AiSettings, AiSettingsError, Approval, BusinessDb, Channel, KeyStore, StoreError,
 };
 use clap::{Args, Subcommand, ValueEnum};
 
+use crate::deposit::parse_bank_account;
+use crate::doc::user;
 use crate::journal::CliError;
 
 const OPTIONS_TEMPLATE: &str = "{about}\n\nשימוש: {usage}\n\nאפשרויות:\n{options}";
@@ -32,6 +39,15 @@ pub enum AiCommand {
         #[arg(long)]
         delete: bool,
     },
+    /// רשימת הפעולות של העוזר
+    #[command(help_template = OPTIONS_TEMPLATE, override_usage = "auden ai actions")]
+    Actions,
+    /// הרצת פעולה. ההצעות נשמרות רק אחרי אישור
+    #[command(
+        help_template = OPTIONS_TEMPLATE,
+        override_usage = "auden --book <מספר עסק> ai run bank-match [אפשרויות]"
+    )]
+    Run(RunArgs),
     /// יומן השליחה לספק
     #[command(
         help_template = OPTIONS_TEMPLATE,
@@ -69,6 +85,33 @@ pub struct SettingsArgs {
     auto_action: Vec<String>,
 }
 
+#[derive(Args)]
+pub struct RunArgs {
+    /// מזהה הפעולה (bank-match)
+    #[arg(value_name = "פעולה")]
+    action: String,
+    /// בנק|סניף|מספר חשבון, חובה כשיש יותר מחשבון אחד
+    #[arg(long, value_name = "חשבון בנק")]
+    account: Option<String>,
+    /// המרחק המרבי בימים בין התאריכים, עד 60
+    #[arg(
+        long,
+        value_name = "ימים",
+        default_value_t = 30,
+        value_parser = clap::value_parser!(u32).range(0..=i64::from(MAX_SEARCH_DAYS))
+    )]
+    window: u32,
+    /// חשבון העמלות. בלעדיו לא מחפשים הפרש עמלה
+    #[arg(long, value_name = "קוד חשבון")]
+    fee_account: Option<u32>,
+    /// ההפרש הגדול ביותר שנחשב עמלה, בשקלים
+    #[arg(long, value_name = "סכום", default_value = "50")]
+    max_fee: String,
+    /// הצגת מה שהיה יוצא, בלי לשלוח ובלי לשמור
+    #[arg(long)]
+    dry_run: bool,
+}
+
 #[derive(Clone, Copy, ValueEnum)]
 pub enum Switch {
     On,
@@ -90,6 +133,16 @@ pub fn run(command: AiCommand, db_path: &Path, book: Option<&str>) -> Result<(),
         AiCommand::Settings(args) => settings(&db, number.as_ref(), args),
         AiCommand::Key { delete } => key(&db, delete),
         AiCommand::Log { show } => log(&db, number.as_ref(), show),
+        AiCommand::Actions => {
+            for action in &ACTIONS {
+                println!("{} | {}", action.id, action.label);
+            }
+            Ok(())
+        }
+        AiCommand::Run(args) => {
+            let number = number.ok_or(CliError::AiNeedsBook)?;
+            run_action(&db, &number, args)
+        }
     }
 }
 
@@ -201,6 +254,182 @@ fn show(db: &BusinessDb, number: Option<&BusinessNumber>, keys: &KeyStore) -> Re
         println!("פעולות אוטומטיות: {actions}");
     }
     Ok(())
+}
+
+fn run_action(db: &BusinessDb, number: &BusinessNumber, args: RunArgs) -> Result<(), CliError> {
+    if !ACTIONS.iter().any(|action| action.id == args.action) {
+        return Err(CliError::AiAction(args.action));
+    }
+    let book = db.open_book_as(number, Channel::Ai)?;
+    let account = match &args.account {
+        Some(text) => parse_bank_account(text)?,
+        None => match book.list_bank_accounts()?.as_slice() {
+            [only] => only.account,
+            _ => return Err(CliError::AiNeedsAccount),
+        },
+    };
+    let scope = Scope {
+        account,
+        window: args.window,
+        fee_account: args.fee_account,
+        max_fee: parse_agorot(&args.max_fee)?,
+    };
+    if args.dry_run {
+        let model = db.ai_settings()?.model;
+        match bank_match::preview(db, &book, &scope, &model)? {
+            Some(request) => println!("{request:#}"),
+            None => println!("אין מה לשלוח: אין שורה שדורשת הכרעה"),
+        }
+        println!("הרצת ניסיון: דבר לא נשלח ולא נשמר");
+        return Ok(());
+    }
+
+    let run = bank_match::propose(db, &book, number, &scope, || gate(db, number))?;
+    let proposals = &run.checked.proposals;
+    for (at, proposal) in proposals.iter().enumerate() {
+        print_proposal(at + 1, proposal, &run.gathered);
+    }
+    for reason in &run.checked.rejected {
+        println!("בחירה של הדגם נפסלה: {reason}");
+    }
+    if run.stopped {
+        println!("הדגם לא הגיע לתשובה בתוך מגבלת הסבבים");
+    }
+    if run.gathered.left_out > 0 {
+        println!("{} שורות נוספות לא נשלחו בריצה הזו", run.gathered.left_out);
+    }
+    let tokens = run.tokens;
+    println!(
+        "טוקנים בריצה: {} (קלט {}, פלט {}), בקשות: {}{}",
+        tokens.total(),
+        tokens.input,
+        tokens.output,
+        tokens.requests,
+        if tokens.estimated { ", הערכה" } else { "" },
+    );
+    if proposals.is_empty() {
+        println!("אין הצעות");
+        return Ok(());
+    }
+
+    let mut failed = None;
+    let mut save = |selected: &BTreeSet<usize>| {
+        let mut saved = 0;
+        for (at, result) in bank_match::apply(&book, &scope, proposals, selected, &user()) {
+            match result {
+                Ok(()) => saved += 1,
+                Err(error) => {
+                    println!("הצעה {} לא נשמרה: {error}", at + 1);
+                    failed = Some(error);
+                }
+            }
+        }
+        println!("נשמרו {saved} התאמות");
+    };
+    let mut unasked = BTreeSet::new();
+    if bank_match::saves_unasked(db, number)? {
+        unasked = (0..proposals.len())
+            .filter(|&at| proposals[at].may_save_unasked())
+            .take(bank_match::MAX_AUTO)
+            .collect();
+        if !unasked.is_empty() {
+            println!("שמירה אוטומטית של ההתאמות החד-משמעיות");
+            save(&unasked);
+        }
+    }
+    let waiting: BTreeSet<usize> = (0..proposals.len())
+        .filter(|at| !unasked.contains(at))
+        .collect();
+    if !waiting.is_empty() {
+        eprintln!("אילו הצעות לשמור? (מספרים מופרדים בפסיק, all, או שורה ריקה לביטול)");
+        let mut line = String::new();
+        std::io::stdin().lock().read_line(&mut line)?;
+        let selected = choose(&line, &waiting)?;
+        if selected.is_empty() {
+            println!("לא נשמר דבר");
+        } else {
+            save(&selected);
+        }
+    }
+    failed.map_or(Ok(()), |error| Err(error.into()))
+}
+
+/// The proposals named in `line`, as numbered on the screen.
+fn choose(line: &str, waiting: &BTreeSet<usize>) -> Result<BTreeSet<usize>, CliError> {
+    let line = line.trim();
+    if line == "all" {
+        return Ok(waiting.clone());
+    }
+    line.split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            part.parse::<usize>()
+                .ok()
+                .and_then(|number| number.checked_sub(1))
+                .filter(|at| waiting.contains(at))
+                .ok_or_else(|| CliError::AiChoice(part.to_owned()))
+        })
+        .collect()
+}
+
+fn gate(db: &BusinessDb, number: &BusinessNumber) -> Result<Gate, AiError> {
+    let settings = db.ai_settings()?;
+    if settings.server.is_empty() || settings.model.is_empty() {
+        return Err(AiError::NotConfigured);
+    }
+    let endpoint = Endpoint::parse(&settings.server)?;
+    if !endpoint.is_local() && !db.ai_book(number)?.consent {
+        return Err(AiError::NoConsent);
+    }
+    let key = KeyStore::for_user()?.key_for(&settings.server)?;
+    if key.is_none() && !endpoint.is_local() {
+        return Err(AiError::NoKey);
+    }
+    let key = key.map(|key| ApiKey::new(key.reveal()));
+    Ok(Gate::new(endpoint, settings.model, key))
+}
+
+fn print_proposal(number: usize, proposal: &Proposal, gathered: &Gathered) {
+    let source = match proposal.source {
+        Source::Code => "חד-משמעי",
+        Source::Model => "הצעת הדגם",
+    };
+    println!("{number}) {source}");
+    for row in proposal
+        .candidate
+        .rows
+        .iter()
+        .filter_map(|id| gathered.rows.get(id))
+    {
+        println!(
+            "   בנק {} | {} | {} | {}",
+            row.id,
+            row.date,
+            format_agorot(row.amount),
+            row.description
+        );
+    }
+    for open in proposal
+        .candidate
+        .lines
+        .iter()
+        .filter_map(|id| gathered.lines.get(id))
+    {
+        println!(
+            "   ספרים {} | {} | {} | {}",
+            open.line.id,
+            open.date,
+            format_agorot(open.line.amount),
+            open.line.description
+        );
+    }
+    if proposal.candidate.fee != 0 {
+        println!("   פקודת עמלה: {}", format_agorot(proposal.candidate.fee));
+    }
+    if !proposal.why.is_empty() {
+        println!("   {}", proposal.why);
+    }
 }
 
 /// The key comes from the environment or a line of the input. An argument would stay in the

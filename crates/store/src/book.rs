@@ -184,7 +184,7 @@ impl BookDb {
     }
 
     /// Whether the business keeps single-entry books, as anyone but a company does.
-    pub(crate) fn single_entry(&self) -> bool {
+    pub fn single_entry(&self) -> bool {
         self.single_entry
     }
 

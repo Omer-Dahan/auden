@@ -99,7 +99,9 @@ pub use backup::{
 pub use backup_desk::{BackupKind, BackupSettings, BackupWarning, OnClose, StoredBackup, Written};
 pub use bank::{BankAccountCard, BankOpening, ImportReport, RejectedLine, StatementRow};
 pub use bank_match::{BankGroup, NewBankGroup};
-pub use bank_recon::{BankEntry, BankMatch, BankProposal, MatchAuditRow};
+pub use bank_recon::{
+    BankEntry, BankMatch, BankOpenItems, BankProposal, MatchAuditRow, OpenBookLine,
+};
 pub use book::{BookDb, MonthAuditRow};
 pub use card_match::CardMatchAuditRow;
 pub use cash_register::{CashAuditRow, CashEdit};

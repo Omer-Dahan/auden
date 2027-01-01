@@ -56,6 +56,19 @@ pub fn say(text: &str) -> Answer {
     completion(json!({ "role": "assistant", "content": text }))
 }
 
+/// A reply of text that says what it cost.
+pub fn say_counted(text: &str, input: u64, output: u64) -> Answer {
+    let body = json!({
+        "choices": [{ "message": { "role": "assistant", "content": text },
+                      "finish_reason": "stop" }],
+        "usage": { "prompt_tokens": input, "completion_tokens": output },
+    });
+    Ok(HttpResponse {
+        status: 200,
+        body: body.to_string().into_bytes(),
+    })
+}
+
 /// A reply asking for tools, as pairs of name and JSON arguments.
 pub fn call(tools: &[(&str, &str)]) -> Answer {
     let calls: Vec<Value> = tools

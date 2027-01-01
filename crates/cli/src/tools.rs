@@ -100,7 +100,7 @@ const BLOCKED: &str = "
     import_run import_list import_show import_undo
     export_ledger export_card-match export_trial-balance export_customers export_pnl export_vat
     export_donations export_aging
-    ai_settings ai_key ai_log
+    ai_settings ai_key ai_log ai_actions ai_run
 ";
 
 const CLASSES: [(Permission, &str); 5] = [

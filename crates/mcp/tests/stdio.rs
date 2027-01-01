@@ -112,6 +112,8 @@ fn lists_one_typed_tool_per_leaf_command() {
         "ai_settings",
         "ai_key",
         "ai_log",
+        "ai_actions",
+        "ai_run",
         "period_close",
         "period_reopen",
         "journal_release",
