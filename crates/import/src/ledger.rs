@@ -452,13 +452,16 @@ impl<'a> Mapper<'a> {
                 self.warn(Section::Customer, &key, "ימי התשלום לא תקינים");
                 0
             });
-        self.batch.customer_accounts.push(Row {
-            key: key.clone(),
-            value: ImportCustomerAccount {
-                customer: key.clone(),
-                account,
-            },
-        });
+        // A supplier card has no ledger account of its own to point at.
+        if kind == CardKind::Customer {
+            self.batch.customer_accounts.push(Row {
+                key: key.clone(),
+                value: ImportCustomerAccount {
+                    customer: key.clone(),
+                    account,
+                },
+            });
+        }
         self.batch.customers.push(Row {
             key,
             value: Customer {

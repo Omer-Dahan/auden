@@ -429,6 +429,22 @@ fn accounts_and_cards_follow_the_card_range() {
 }
 
 #[test]
+fn a_supplier_card_gets_no_ledger_account_of_its_own() {
+    let reading = read(vec![acc(1, 1, 4100, 250, 7), acc(2, 2, 2001, 250, 7)]);
+
+    assert_eq!(blocking(&reading), Vec::<String>::new());
+    let batch = &reading.batch;
+    assert!(batch.accounts.iter().any(|row| row.value.code == 2001));
+    assert!(batch.customers.iter().any(|row| row.key == "2001"));
+    let linked: Vec<_> = batch
+        .customer_accounts
+        .iter()
+        .map(|row| row.value.account)
+        .collect();
+    assert_eq!(linked, [1001]);
+}
+
+#[test]
 fn a_card_with_a_bad_check_digit_is_kept_and_warned() {
     let reading = read(vec![acc(1, 1, 1001, 0, 1)]);
 
