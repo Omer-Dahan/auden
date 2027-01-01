@@ -12,7 +12,11 @@ use crate::CLI_FLAG;
 
 /// Commands a person runs, not an agent: they decide what enters the books, or reopen what was
 /// closed.
-const EXCLUDED: [&str; 7] = [
+const EXCLUDED: [&str; 10] = [
+    // The key, the consent and the automatic mode: an outside agent may not set them for itself.
+    "ai_settings",
+    "ai_key",
+    "ai_log",
     "period_close",
     "period_reopen",
     "journal_release",

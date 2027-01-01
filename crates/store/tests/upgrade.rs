@@ -141,7 +141,7 @@ fn an_old_registry_is_backed_up_before_its_upgrade() {
     old_file(&registry, "migrations", 2);
 
     let db = BusinessDb::open(&registry).unwrap();
-    assert_eq!(db.schema_version().unwrap(), 4);
+    assert_eq!(db.schema_version().unwrap(), 5);
     let found = backups(&dir);
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(version_of(&found[0]), 2);

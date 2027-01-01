@@ -100,6 +100,7 @@ const BLOCKED: &str = "
     import_run import_list import_show import_undo
     export_ledger export_card-match export_trial-balance export_customers export_pnl export_vat
     export_donations export_aging
+    ai_settings ai_key ai_log
 ";
 
 const CLASSES: [(Permission, &str); 5] = [
@@ -393,7 +394,7 @@ mod tests {
             let name = tool.name();
             let group = name.split('_').next().unwrap_or_default();
             let groups = [
-                "settings", "user", "role", "backup", "import", "export", "period",
+                "ai", "settings", "user", "role", "backup", "import", "export", "period",
             ];
             let verbs = [
                 "issue", "cancel", "delete", "close", "reopen", "import", "export",

@@ -253,6 +253,12 @@ pub enum CliError {
     ShortPassword(usize),
     #[error("שתי הסיסמאות אינן זהות")]
     PasswordMismatch,
+    #[error("לא הוזן מפתח")]
+    NoKey,
+    #[error("כדי לקבוע הסכמה, מצב אישור או פעולות אוטומטיות יש לבחור עסק עם --book")]
+    AiNeedsBook,
+    #[error("{0}")]
+    Ai(#[from] auden_ai::AiError),
     #[error("הסיסמה שגויה או שהקובץ המוגן פגום")]
     ProtectedDamaged,
     #[error("שגיאה בקובץ המוגן: {0}")]

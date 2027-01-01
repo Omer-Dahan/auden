@@ -74,6 +74,11 @@ impl Endpoint {
         })
     }
 
+    /// The address as it is used: trimmed, without a trailing slash.
+    pub fn as_str(&self) -> &str {
+        &self.base
+    }
+
     pub fn is_local(&self) -> bool {
         self.local
     }

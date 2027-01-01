@@ -553,6 +553,7 @@ dependencies = [
 name = "auden-cli"
 version = "0.1.0"
 dependencies = [
+ "auden-ai",
  "auden-core",
  "auden-import",
  "auden-store",
@@ -614,6 +615,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.27",
  "unicode-bidi",
+ "windows 0.62.2",
 ]
 
 [[package]]

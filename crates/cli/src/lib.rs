@@ -1,6 +1,7 @@
 //! The `auden` command line, as a library so `auden-mcp` can run and describe it.
 
 mod account;
+mod ai;
 mod allocation;
 mod backup;
 mod bank;
@@ -82,6 +83,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// עוזר AI: הגדרות, מפתח ויומן שליחה
+    #[command(
+        subcommand,
+        help_template = HELP_TEMPLATE,
+        override_usage = "auden [--book <מספר עסק>] ai <פקודה>"
+    )]
+    Ai(ai::AiCommand),
     /// ניהול רשימת העוסקים
     #[command(
         subcommand,
@@ -329,6 +337,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
         Err(err) => return report_usage(err),
     };
     let result = match cli.command {
+        Command::Ai(command) => ai::run(command, &cli.db, cli.book.as_deref()),
         Command::Import(command) => import::run(command, &cli.db, cli.book.as_deref()),
         Command::Business(command) => business::run(command, &cli.db).map_err(CliError::from),
         Command::Book(command) => match book::run(command, &cli.db, cli.book.as_deref()) {

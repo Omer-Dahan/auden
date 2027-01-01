@@ -2,6 +2,8 @@
 //! business live in a file of their own.
 
 mod account;
+mod ai_key;
+mod ai_settings;
 mod backup;
 mod backup_desk;
 mod bank;
@@ -85,6 +87,10 @@ use auden_core::user::UserError;
 use auden_core::vat::VatError;
 use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior};
 
+pub use ai_key::{AiKey, KeyStore, StoredKey};
+pub use ai_settings::{
+    AI_ACTIONS, AiBook, AiLogRow, AiSend, AiSettings, AiSettingsError, Approval,
+};
 pub use backup::{
     BackupContents, ListedBackup, Replaced, Restored, create_backup, is_backup_file, list_backups,
     replace_book, restore_backup, restore_business, verify_backup,
@@ -157,10 +163,13 @@ const MIGRATIONS: Migrations = &[
     (2, include_str!("../migrations/0002_business_details.sql")),
     (3, include_str!("../migrations/0003_backup_log.sql")),
     (4, include_str!("../migrations/0004_backup_settings.sql")),
+    (5, include_str!("../migrations/0005_ai.sql")),
 ];
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
+    #[error(transparent)]
+    AiSettings(#[from] AiSettingsError),
     #[error(transparent)]
     TextFile(#[from] auden_core::text_file::TextError),
     #[error("שורה {0}: {1}")]
@@ -437,7 +446,10 @@ impl BusinessDb {
         if let Some(file) = backed_up {
             upgrade::log(&conn, None, "upgrade", Ok(&file));
         }
-        Ok(Self { conn, path })
+        let db = Self { conn, path };
+        // The bodies are masked, so failing to remove old ones does not stop the program.
+        let _ = db.expire_ai_bodies();
+        Ok(db)
     }
 
     pub fn connection(&self) -> &Connection {
