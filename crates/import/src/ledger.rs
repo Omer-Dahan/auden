@@ -10,7 +10,7 @@ use auden_core::import::{
 };
 use auden_core::journal::{EntryStatus, JournalEntry, JournalLine};
 use auden_core::vat::{SortCode, VatClass};
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 
 use crate::sa12::{self, Book, Value};
 
@@ -642,8 +642,13 @@ impl<'a> Mapper<'a> {
             self.block(Section::Entry, &key, message);
             return;
         }
-        if movements.iter().any(|movement| movement.date != first.date) {
-            self.block(Section::Entry, &key, "שורות הפקודה בתאריכים שונים");
+        let dates: BTreeSet<NaiveDate> = movements.iter().map(|movement| movement.date).collect();
+        let (date, latest) = (
+            dates.first().copied().unwrap_or(first.date),
+            dates.last().copied().unwrap_or(first.date),
+        );
+        if (date.year(), date.month()) != (latest.year(), latest.month()) {
+            self.block(Section::Entry, &key, "שורות הפקודה בחודשים שונים");
             return;
         }
         // Source references repeat, so the record number of the first row tells entries apart.
@@ -665,10 +670,22 @@ impl<'a> Mapper<'a> {
             )
         });
         let description = first_text(|movement| &movement.description).unwrap_or_default();
+        // An instalment entry dates its rows apart inside one month.
+        if date != latest {
+            let shown: Vec<String> = dates
+                .iter()
+                .map(|date| date.format("%d/%m/%Y").to_string())
+                .collect();
+            let message = format!(
+                "שורות הפקודה בתאריכים שונים: {}. הפקודה נקלטת בתאריך המוקדם",
+                shown.join(", ")
+            );
+            self.warn(Section::Entry, &key, message);
+        }
         self.batch.entries.push(Row {
             key,
             value: JournalEntry {
-                date: first.date,
+                date,
                 reference,
                 number,
                 description,

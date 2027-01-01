@@ -18,7 +18,7 @@ enum Cell {
     Int(i32),
     Dec(i64),
     Text(&'static str),
-    /// Day of May 2023.
+    /// Day of May 2023. A day past the 31st runs on into June.
     Day(u32),
 }
 use Cell::{Day, Dec, Int, Text};
@@ -42,7 +42,8 @@ impl Cell {
             }
             Day(day) => {
                 let epoch = NaiveDate::from_ymd_opt(1600, 2, 29).unwrap();
-                let date = NaiveDate::from_ymd_opt(2023, 5, day).unwrap();
+                let may = NaiveDate::from_ymd_opt(2023, 5, 1).unwrap();
+                let date = may + chrono::Days::new(u64::from(day) - 1);
                 let minutes = u32::try_from((date - epoch).num_minutes()).unwrap();
                 out.extend_from_slice(&minutes.to_le_bytes());
             }
@@ -384,16 +385,46 @@ fn the_running_balance_closes_each_voucher_and_the_batch_balances() {
 }
 
 #[test]
-fn an_unbalanced_voucher_and_one_over_two_dates_are_refused() {
+fn an_unbalanced_voucher_and_a_single_row_are_refused() {
     let unbalanced = read(vec![acc(1, 1, 4100, 100, 5), acc(2, 2, 9901, 90, 5)]);
     let single = read(vec![acc(1, 1, 4100, 100, 5)]);
-    let two_dates = read(vec![acc(1, 1, 4100, 100, 5), acc(2, 2, 9901, 100, 6)]);
 
-    for reading in [unbalanced, single, two_dates] {
+    for reading in [unbalanced, single] {
         assert!(reading.batch.entries.is_empty());
         assert_eq!(reading.issues[0].section, Section::Entry);
         assert_eq!(reading.issues[0].severity, Severity::Blocking);
     }
+}
+
+#[test]
+fn a_voucher_on_two_dates_in_one_month_takes_the_earlier_one_and_warns() {
+    let reading = read(vec![acc(1, 1, 4100, 100, 20), acc(2, 2, 9901, 100, 6)]);
+
+    assert_eq!(blocking(&reading), Vec::<String>::new());
+    let entry = &reading.batch.entries[0].value;
+    let day = |day| NaiveDate::from_ymd_opt(2023, 5, day);
+    assert_eq!(Some(entry.date), day(6));
+    let value_dates: Vec<_> = entry.lines.iter().map(|line| line.value_date).collect();
+    assert_eq!(value_dates, [day(20), day(6)]);
+    let warning = reading
+        .issues
+        .iter()
+        .find(|issue| issue.section == Section::Entry)
+        .unwrap();
+    assert_eq!(
+        (warning.key.as_str(), warning.severity),
+        ("1", Severity::Warning)
+    );
+    assert!(warning.message.contains("06/05/2023, 20/05/2023"));
+}
+
+#[test]
+fn a_voucher_spanning_two_months_is_refused() {
+    let reading = read(vec![acc(1, 1, 4100, 100, 31), acc(2, 2, 9901, 100, 32)]);
+
+    assert!(reading.batch.entries.is_empty());
+    assert_eq!(reading.issues[0].section, Section::Entry);
+    assert_eq!(reading.issues[0].severity, Severity::Blocking);
 }
 
 #[test]
