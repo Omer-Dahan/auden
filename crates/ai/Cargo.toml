@@ -1,0 +1,18 @@
+[package]
+name = "auden-ai"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+auden-core = { path = "../core" }
+auden-store = { path = "../store" }
+chrono.workspace = true
+getrandom.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+# The only crate that may talk to the network: blocking (no tokio), TLS through rustls only.
+ureq = { version = "3.6", default-features = false, features = ["rustls"] }
+
+[dev-dependencies]
+tempfile.workspace = true

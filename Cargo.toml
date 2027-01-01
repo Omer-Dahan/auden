@@ -1,9 +1,9 @@
 [workspace]
-members = ["crates/core", "crates/store", "crates/cli", "crates/mcp", "crates/ui", "crates/import"]
+members = ["crates/core", "crates/store", "crates/ai", "crates/cli", "crates/mcp", "crates/ui", "crates/import"]
 # crates/ui needs system GUI dev packages (docs/gpui-feasibility.md), so a plain
 # `cargo build` or `cargo test` skips it. Build it with `-p auden-ui`.
 # crates/import is left out too; test it with `cargo test -p auden-import`.
-default-members = ["crates/core", "crates/store", "crates/cli", "crates/mcp"]
+default-members = ["crates/core", "crates/store", "crates/ai", "crates/cli", "crates/mcp"]
 resolver = "3"
 
 [workspace.package]
@@ -26,8 +26,8 @@ serde_json = "1.0"
 tempfile = "3.27"
 thiserror = "2.0"
 unicode-bidi = "0.3"
-# Blocking HTTP client for the AI layer (no tokio), TLS through rustls only.
-ureq = { version = "3.6", default-features = false, features = ["rustls"] }
+# Random party and reference tokens.
+getrandom = "0.3"
 # Windows only: DPAPI (CryptProtectData / CryptUnprotectData). Members must depend on it
 # under [target.'cfg(windows)'.dependencies]. Foundation is for LocalFree.
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
