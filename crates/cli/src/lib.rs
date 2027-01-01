@@ -30,6 +30,7 @@ mod report;
 mod retainer;
 mod role;
 mod settings;
+pub mod tools;
 mod user;
 
 use std::ffi::OsString;

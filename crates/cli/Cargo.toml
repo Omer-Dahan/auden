@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 chrono.workspace = true
 clap.workspace = true
+serde_json.workspace = true
 auden-core = { path = "../core" }
 auden-import = { path = "../import" }
 auden-store = { path = "../store" }

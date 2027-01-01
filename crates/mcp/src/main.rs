@@ -9,6 +9,7 @@ use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use auden_cli::tools::Tool;
 use serde_json::{Value, json};
 
 /// Newest first; the first entry is offered to clients that ask for an unknown one.
@@ -73,7 +74,7 @@ fn serve(db: &Path) -> io::Result<()> {
 }
 
 /// Returns `None` for notifications and for responses sent by the client.
-fn handle(line: &[u8], tools: &[tools::Tool], db: &Path) -> Option<Value> {
+fn handle(line: &[u8], tools: &[Tool], db: &Path) -> Option<Value> {
     let Ok(message) = serde_json::from_slice::<Value>(line) else {
         return Some(failure(&Value::Null, PARSE_ERROR, "Parse error"));
     };
@@ -92,14 +93,14 @@ fn handle(line: &[u8], tools: &[tools::Tool], db: &Path) -> Option<Value> {
         "initialize" => initialize(params),
         "ping" => json!({}),
         "tools/list" => {
-            json!({ "tools": tools.iter().map(tools::Tool::describe).collect::<Vec<_>>() })
+            json!({ "tools": tools.iter().map(Tool::describe).collect::<Vec<_>>() })
         }
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or_default();
             let Some(tool) = tools.iter().find(|tool| tool.name() == name) else {
                 return Some(failure(id, INVALID_PARAMS, "Unknown tool"));
             };
-            tool.call(&params["arguments"], db)
+            tools::call(tool, &params["arguments"], db)
         }
         _ => return Some(failure(id, METHOD_NOT_FOUND, "Method not found")),
     };

@@ -168,6 +168,18 @@ fn lists_one_typed_tool_per_leaf_command() {
     );
 }
 
+/// `tools_list.json` is the reply of the server from before the registry moved to `auden-cli`.
+/// A change to a command's help or arguments updates it on purpose.
+#[test]
+fn the_tool_list_is_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = Server::start(&dir.path().join("auden.db"));
+
+    let list = server.request("tools/list", json!({}));
+    let expected: Value = serde_json::from_str(include_str!("tools_list.json")).unwrap();
+    assert_eq!(list["result"], expected);
+}
+
 #[test]
 fn tool_names_are_plain_identifiers() {
     let dir = tempfile::tempdir().unwrap();
@@ -338,4 +350,13 @@ fn cli_and_mcp_calls_record_the_os_user_and_their_channel() {
         .unwrap();
     let row = |channel: &str| ("spoofed".into(), "operator".into(), channel.into());
     assert_eq!(rows, [row("cli"), row("mcp")]);
+
+    let book = registry
+        .open_book_as(&"513456780".parse().unwrap(), auden_store::Channel::Ai)
+        .unwrap();
+    let channel: String = book
+        .connection()
+        .query_row("SELECT channel FROM temp.acting", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(channel, "ai");
 }

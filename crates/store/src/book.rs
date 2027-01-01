@@ -8,7 +8,7 @@ use auden_core::opening::OpeningError;
 use chrono::{Local, NaiveDate};
 use rusqlite::{Connection, params};
 
-use crate::identity::Actor;
+use crate::identity::{Actor, Channel};
 use crate::{
     BusinessDb, Migrations, StoreError, create_data_dirs, legacy, open_migrated, read_version,
     settings, upgrade,
@@ -267,6 +267,19 @@ impl BusinessDb {
 
     /// Opens the book of a registered business, creating it on first use.
     pub fn open_book(&self, number: &BusinessNumber) -> Result<BookDb, StoreError> {
+        self.open_book_for(number, Actor::current())
+    }
+
+    /// `open_book` for a connection whose audit rows name `channel` instead of the program's.
+    pub fn open_book_as(
+        &self,
+        number: &BusinessNumber,
+        channel: Channel,
+    ) -> Result<BookDb, StoreError> {
+        self.open_book_for(number, Actor::through(Some(channel)))
+    }
+
+    fn open_book_for(&self, number: &BusinessNumber, actor: Actor) -> Result<BookDb, StoreError> {
         let path = self.book_path(number)?;
         if let Some(dir) = path.parent() {
             create_data_dirs(dir)?;
@@ -287,7 +300,6 @@ impl BusinessDb {
         }
         let conn = opened?;
         settings::copy_header(&conn, &business)?;
-        let actor = Actor::current();
         actor.attach(&conn)?;
         Ok(BookDb {
             conn,

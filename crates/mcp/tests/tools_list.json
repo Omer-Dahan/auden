@@ -1,0 +1,6066 @@
+{
+ "tools": [
+  {
+   "description": "הוספת עסק",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "address": {
+      "description": "כתובת",
+      "type": "string"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "email": {
+      "description": "דוא\"ל",
+      "type": "string"
+     },
+     "inactive": {
+      "description": "העסק אינו פעיל",
+      "type": "boolean"
+     },
+     "name": {
+      "description": "שם העסק",
+      "type": "string"
+     },
+     "number": {
+      "description": "מס' עוסק או ח.פ",
+      "type": "string"
+     },
+     "phone": {
+      "description": "טלפון",
+      "type": "string"
+     },
+     "type": {
+      "description": "סוג עוסק: מורשה, פטור, חברה",
+      "type": "string"
+     },
+     "vat": {
+      "description": "מצב מע\"מ: חייב, פטור (ברירת המחדל לפי סוג העוסק)",
+      "type": "string"
+     },
+     "year": {
+      "description": "שנת התחלה",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "name",
+     "number",
+     "type"
+    ],
+    "type": "object"
+   },
+   "name": "business_add"
+  },
+  {
+   "description": "רשימת העוסקים",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "business_list"
+  },
+  {
+   "description": "פרטי עסק",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "number": {
+      "description": "מס' עוסק או ח.פ",
+      "type": "string"
+     }
+    },
+    "required": [
+     "number"
+    ],
+    "type": "object"
+   },
+   "name": "business_show"
+  },
+  {
+   "description": "הנתיב של קובץ הספר",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "number": {
+      "description": "מס' עוסק או ח.פ (אפשר גם באמצעות --book)",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "book_path"
+  },
+  {
+   "description": "יצירת ספר לעסק",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "number": {
+      "description": "מס' עוסק או ח.פ (אפשר גם באמצעות --book)",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "book_init"
+  },
+  {
+   "description": "הוספת כרטיס לקוח או ספק",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "address": {
+      "description": "כתובת",
+      "type": "string"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "city": {
+      "description": "עיר",
+      "type": "string"
+     },
+     "contact": {
+      "description": "איש קשר",
+      "type": "string"
+     },
+     "email": {
+      "description": "דוא\"ל",
+      "type": "string"
+     },
+     "id-number": {
+      "description": "ת\"ז או ח.פ",
+      "type": "string"
+     },
+     "inactive": {
+      "description": "הכרטיס אינו פעיל",
+      "type": "boolean"
+     },
+     "name": {
+      "description": "שם הלקוח או הספק",
+      "type": "string"
+     },
+     "payment-days": {
+      "description": "תנאי תשלום בימים",
+      "type": "integer"
+     },
+     "phone": {
+      "description": "טלפון",
+      "type": "string"
+     },
+     "type": {
+      "description": "סוג: לקוח, ספק, שניהם",
+      "type": "string"
+     },
+     "vat-dealer": {
+      "description": "עוסק מורשה: כן או לא, בלי האפשרות לא ידוע",
+      "type": "string"
+     },
+     "withholding": {
+      "description": "אחוז ניכוי מס במקור",
+      "type": "string"
+     }
+    },
+    "required": [
+     "name",
+     "type"
+    ],
+    "type": "object"
+   },
+   "name": "customer_add"
+  },
+  {
+   "description": "רשימת הלקוחות והספקים",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "search": {
+      "description": "חיפוש לפי חלק משם, ת\"ז או ח.פ, עיר, איש קשר, טלפון או דוא\"ל",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "customer_list"
+  },
+  {
+   "description": "פרטי כרטיס",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "id": {
+      "description": "מספר הכרטיס",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "type": "object"
+   },
+   "name": "customer_show"
+  },
+  {
+   "description": "עדכון מרוכז של כרטיסים בטבלה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "cell": {
+      "description": "מספרי כרטיסים מופרדים בפסיק|שדה|ערך, אפשר לחזור על האפשרות. שדות: name, type, id-number, address, city, contact, phone, email, payment-days, withholding, active, vat-dealer",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "reason": {
+      "description": "סיבת העדכון",
+      "type": "string"
+     },
+     "user": {
+      "description": "שם המשתמש המעדכן",
+      "type": "string"
+     }
+    },
+    "required": [
+     "cell",
+     "user",
+     "reason"
+    ],
+    "type": "object"
+   },
+   "name": "customer_edit"
+  },
+  {
+   "description": "הוספת כרטיס פריט",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "cost": {
+      "description": "עלות בשקלים",
+      "type": "string"
+     },
+     "group": {
+      "description": "מספר קבוצת הפריטים",
+      "type": "integer"
+     },
+     "inactive": {
+      "description": "הפריט אינו פעיל",
+      "type": "boolean"
+     },
+     "name": {
+      "description": "שם הפריט",
+      "type": "string"
+     },
+     "number": {
+      "description": "מספר הפריט",
+      "type": "integer"
+     },
+     "part-number": {
+      "description": "מק\"ט",
+      "type": "string"
+     },
+     "price": {
+      "description": "מחיר מכירה בשקלים, לפני מע\"מ",
+      "type": "string"
+     },
+     "unit": {
+      "description": "יחידת מידה",
+      "type": "string"
+     },
+     "vat-code": {
+      "description": "קוד מע\"מ",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "number",
+     "name"
+    ],
+    "type": "object"
+   },
+   "name": "item_add"
+  },
+  {
+   "description": "רשימת הפריטים",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "search": {
+      "description": "חיפוש לפי חלק ממספר הפריט, מהשם או מהמק\"ט",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "item_list"
+  },
+  {
+   "description": "פרטי פריט",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "number": {
+      "description": "מספר הפריט",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "number"
+    ],
+    "type": "object"
+   },
+   "name": "item_show"
+  },
+  {
+   "description": "הוספת קבוצת פריטים",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "name": {
+      "description": "שם הקבוצה",
+      "type": "string"
+     }
+    },
+    "required": [
+     "name"
+    ],
+    "type": "object"
+   },
+   "name": "item_group_add"
+  },
+  {
+   "description": "רשימת קבוצות הפריטים",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "item_group_list"
+  },
+  {
+   "description": "הוספת פרויקט",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "code": {
+      "description": "קוד הפרויקט",
+      "type": "integer"
+     },
+     "inactive": {
+      "description": "פרויקט לא פעיל",
+      "type": "boolean"
+     },
+     "name": {
+      "description": "שם הפרויקט",
+      "type": "string"
+     }
+    },
+    "required": [
+     "code",
+     "name"
+    ],
+    "type": "object"
+   },
+   "name": "project_add"
+  },
+  {
+   "description": "רשימת הפרויקטים",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "project_list"
+  },
+  {
+   "description": "שורות הכרטיס ומצב ההתאמה שלהן",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "account": {
+      "description": "קוד החשבון",
+      "type": "integer"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "open": {
+      "description": "רק שורות פקודה פתוחה שאינן מותאמות",
+      "type": "boolean"
+     },
+     "to": {
+      "description": "עד תאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "account"
+    ],
+    "type": "object"
+   },
+   "name": "card_lines"
+  },
+  {
+   "description": "התאמת שורות של אותו כרטיס זו מול זו",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "account": {
+      "description": "קוד החשבון",
+      "type": "integer"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "line": {
+      "description": "שורת יומן בתבנית j12.1. יש לחזור על האפשרות לכל שורה",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "user": {
+      "description": "שם המשתמש. בלעדיו שם המשתמש של המערכת",
+      "type": "string"
+     }
+    },
+    "required": [
+     "account",
+     "line"
+    ],
+    "type": "object"
+   },
+   "name": "card_match"
+  },
+  {
+   "description": "הצעת התאמות אוטומטית. בלי --apply לא נרשם דבר",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "account": {
+      "description": "קוד החשבון",
+      "type": "integer"
+     },
+     "apply": {
+      "description": "רישום ההתאמות המוצעות",
+      "type": "boolean"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "days": {
+      "description": "המרחק הגדול ביותר בימים בין תאריכי השורות",
+      "type": "integer"
+     },
+     "user": {
+      "description": "שם המשתמש. בלעדיו שם המשתמש של המערכת",
+      "type": "string"
+     }
+    },
+    "required": [
+     "account"
+    ],
+    "type": "object"
+   },
+   "name": "card_auto"
+  },
+  {
+   "description": "ביטול התאמה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "number": {
+      "description": "מספר ההתאמה",
+      "type": "integer"
+     },
+     "reason": {
+      "description": "סיבת הביטול, חובה כשיש בהתאמה שורה מתקופה סגורה",
+      "type": "string"
+     },
+     "user": {
+      "description": "שם המשתמש. בלעדיו שם המשתמש של המערכת",
+      "type": "string"
+     }
+    },
+    "required": [
+     "number"
+    ],
+    "type": "object"
+   },
+   "name": "card_unmatch"
+  },
+  {
+   "description": "בקרת תקינות: התאמות שאינן עומדות בכללים",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "card_check"
+  },
+  {
+   "description": "הוספת חשבון",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "code": {
+      "description": "קוד חשבון",
+      "type": "integer"
+     },
+     "name": {
+      "description": "שם החשבון",
+      "type": "string"
+     },
+     "report-section": {
+      "description": "סעיף דוח: 1 נכסים, 2 התחייבויות, 3 הון, 4-7 רווח והפסד",
+      "type": "string"
+     },
+     "side": {
+      "description": "צד: חובה, זכות (ברירת המחדל לפי סוג החשבון)",
+      "type": "string"
+     },
+     "sort-code": {
+      "description": "קוד מיון",
+      "type": "integer"
+     },
+     "type": {
+      "description": "סוג: נכס, התחייבות, הון, הכנסה, הוצאה",
+      "type": "string"
+     },
+     "vat-code": {
+      "description": "קוד מע\"מ",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "code",
+     "name",
+     "type"
+    ],
+    "type": "object"
+   },
+   "name": "account_add"
+  },
+  {
+   "description": "תרשים החשבונות",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "account_list"
+  },
+  {
+   "description": "הגדרת קוד מיון וסיווג המע\"מ שלו",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "class": {
+      "description": "סיווג: חייבות, פטורות, תשומות, תשומות-ציוד, לא-בדוח",
+      "type": "string"
+     },
+     "code": {
+      "description": "קוד מיון",
+      "type": "integer"
+     },
+     "name": {
+      "description": "שם",
+      "type": "string"
+     },
+     "rate": {
+      "description": "שיעור מע\"מ באחוזים. בלעדיו: לפי הגדרות הספר בחייבות ובתשומות, אחרת 0",
+      "type": "string"
+     }
+    },
+    "required": [
+     "code",
+     "name",
+     "class"
+    ],
+    "type": "object"
+   },
+   "name": "account_sort-code"
+  },
+  {
+   "description": "קליטת תקציב לחשבון לחודש, במקום הסכום שנקלט קודם",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "account": {
+      "description": "קוד החשבון",
+      "type": "integer"
+     },
+     "amount": {
+      "description": "סכום בשקלים",
+      "type": "string"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "month": {
+      "description": "חודש (1-12)",
+      "type": "integer"
+     },
+     "year": {
+      "description": "שנה",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "account",
+     "year",
+     "month",
+     "amount"
+    ],
+    "type": "object"
+   },
+   "name": "budget_set"
+  },
+  {
+   "description": "קליטת פקודת יומן",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "credit": {
+      "description": "שורת זכות, אפשר לחזור על האפשרות",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "date": {
+      "description": "תאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "debit": {
+      "description": "שורת חובה, אפשר לחזור על האפשרות",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "description": {
+      "description": "תיאור",
+      "type": "string"
+     },
+     "draft": {
+      "description": "שמירה כטיוטה",
+      "type": "boolean"
+     },
+     "number": {
+      "description": "מספר הפקודה באסמכתא (ברירת מחדל: 1)",
+      "type": "integer"
+     },
+     "ref": {
+      "description": "אסמכתא",
+      "type": "string"
+     }
+    },
+    "required": [
+     "date",
+     "ref"
+    ],
+    "type": "object"
+   },
+   "name": "journal_post"
+  },
+  {
+   "description": "פקודות היומן, עם אפשרות לסינון",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "account": {
+      "description": "פקודות עם שורה בחשבון",
+      "type": "integer"
+     },
+     "amount": {
+      "description": "סכום של שורה או סה\\\"כ הפקודה",
+      "type": "string"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "from": {
+      "description": "מתאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "source": {
+      "description": "מקור: manual, document, receipt או bank",
+      "type": "string"
+     },
+     "text": {
+      "description": "טקסט באסמכתא או בתיאור",
+      "type": "string"
+     },
+     "to": {
+      "description": "עד תאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "journal_list"
+  },
+  {
+   "description": "פקודה אחת: שורות, מקור ונעילות",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "id": {
+      "description": "מזהה הפקודה, כפי שמופיע ב-journal list",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "type": "object"
+   },
+   "name": "journal_show"
+  },
+  {
+   "description": "עדכון פקודת יומן שנקלטה ידנית",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "credit": {
+      "description": "שורת זכות",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "date": {
+      "description": "תאריך חדש (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "debit": {
+      "description": "שורת חובה. שורות חדשות מחליפות את כל שורות הפקודה",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "description": {
+      "description": "תיאור חדש",
+      "type": "string"
+     },
+     "number": {
+      "description": "מספר הפקודה באסמכתא (ברירת מחדל: 1)",
+      "type": "integer"
+     },
+     "reason": {
+      "description": "סיבת העדכון",
+      "type": "string"
+     },
+     "ref": {
+      "description": "אסמכתא של הפקודה",
+      "type": "string"
+     },
+     "user": {
+      "description": "שם המשתמש המעדכן",
+      "type": "string"
+     }
+    },
+    "required": [
+     "ref",
+     "user",
+     "reason"
+    ],
+    "type": "object"
+   },
+   "name": "journal_edit"
+  },
+  {
+   "description": "מחיקת טיוטה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "id": {
+      "description": "מזהה הטיוטה, כפי שמופיע ב-journal list",
+      "type": "integer"
+     },
+     "reason": {
+      "description": "סיבת המחיקה",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "reason"
+    ],
+    "type": "object"
+   },
+   "name": "journal_delete"
+  },
+  {
+   "description": "קביעת יתרת פתיחה לחשבון בשנת מס",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "account": {
+      "description": "קוד החשבון",
+      "type": "integer"
+     },
+     "amount": {
+      "description": "סכום באגורות, אפס מוחק את היתרה",
+      "type": "integer"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "side": {
+      "description": "צד: debit (חובה) או credit (זכות)",
+      "type": "string"
+     },
+     "year": {
+      "description": "שנת המס",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "year",
+     "account",
+     "amount",
+     "side"
+    ],
+    "type": "object"
+   },
+   "name": "opening_set"
+  },
+  {
+   "description": "כרטסת חשבון לתקופה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "account_code": {
+      "description": "קוד החשבון",
+      "type": "integer"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "from": {
+      "description": "מתאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "to": {
+      "description": "עד תאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "account_code",
+     "from",
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "report_ledger"
+  },
+  {
+   "description": "מאזן בוחן לתקופה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "from": {
+      "description": "מתאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "opening": {
+      "description": "כולל יתרות פתיחה, ולא רק תנועות התקופה",
+      "type": "boolean"
+     },
+     "to": {
+      "description": "עד תאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "from",
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "report_trial-balance"
+  },
+  {
+   "description": "דוח רווח והפסד לתקופה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "from": {
+      "description": "מתאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "to": {
+      "description": "עד תאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "from",
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "report_pnl"
+  },
+  {
+   "description": "דוח תקציב: תקציב מול ביצוע לחשבון",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "from-month": {
+      "description": "מחודש",
+      "type": "integer"
+     },
+     "to-month": {
+      "description": "עד חודש",
+      "type": "integer"
+     },
+     "year": {
+      "description": "שנה",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "year"
+    ],
+    "type": "object"
+   },
+   "name": "report_budget"
+  },
+  {
+   "description": "דוח תקציב השוואתי: מול אותם חודשים בשנה הקודמת",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "from-month": {
+      "description": "מחודש",
+      "type": "integer"
+     },
+     "to-month": {
+      "description": "עד חודש",
+      "type": "integer"
+     },
+     "year": {
+      "description": "שנה",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "year"
+    ],
+    "type": "object"
+   },
+   "name": "report_budget-comparative"
+  },
+  {
+   "description": "דוח תקציב לפי חודשים",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "from-month": {
+      "description": "מחודש",
+      "type": "integer"
+     },
+     "to-month": {
+      "description": "עד חודש",
+      "type": "integer"
+     },
+     "year": {
+      "description": "שנה",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "year"
+    ],
+    "type": "object"
+   },
+   "name": "report_budget-monthly"
+  },
+  {
+   "description": "מאזן לתאריך",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "to": {
+      "description": "נכון לתאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "report_balance-sheet"
+  },
+  {
+   "description": "התאמת בנק: יתרות, הפרש ותנועות לא מותאמות לתאריך",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "account": {
+      "description": "בנק|סניף|מספר חשבון",
+      "type": "string"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "to": {
+      "description": "נכון לתאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "account",
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "report_bank-recon"
+  },
+  {
+   "description": "התאמת כרטסת: התאמות ושורות פתוחות לתאריך",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "account_code": {
+      "description": "קוד החשבון",
+      "type": "integer"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "to": {
+      "description": "נכון לתאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "account_code",
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "report_card-match"
+  },
+  {
+   "description": "יתרת לקוח",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "customer": {
+      "description": "מספר כרטיס הלקוח",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "customer"
+    ],
+    "type": "object"
+   },
+   "name": "report_customer-balance"
+  },
+  {
+   "description": "יתרות ספקים: חשבוניות הוצאה פתוחות",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "to": {
+      "description": "נכון לתאריך (YYYY-MM-DD, ברירת מחדל: היום)",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "report_supplier-balance"
+  },
+  {
+   "description": "דוח גיול יתרות לתאריך",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "to": {
+      "description": "נכון לתאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "report_aging"
+  },
+  {
+   "description": "מסמכים פתוחים של לקוח או של כל הלקוחות",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "customer": {
+      "description": "מספר כרטיס הלקוח (ללא לקוח: כל הלקוחות)",
+      "type": "integer"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "report_open-docs"
+  },
+  {
+   "description": "מסמכים לתשלום לפי מועד פירעון",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "to": {
+      "description": "מועד פירעון עד תאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "report_due-docs"
+  },
+  {
+   "description": "גיול חובות לפי חודשים",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "to": {
+      "description": "נכון לתאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "report_debt-aging"
+  },
+  {
+   "description": "דוח מע\"מ לחודש או לשנה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "month": {
+      "description": "חודש 1-12 (ללא חודש: כל השנה)",
+      "type": "integer"
+     },
+     "year": {
+      "description": "שנה",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "year"
+    ],
+    "type": "object"
+   },
+   "name": "report_vat"
+  },
+  {
+   "description": "דוח מע\"מ השוואתי: חודש מול החודש הקודם או אשתקד",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "against": {
+      "description": "השוואה מול: prev (החודש הקודם), last-year (אותו חודש אשתקד)",
+      "enum": [
+       "prev",
+       "last-year"
+      ],
+      "type": "string"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "month": {
+      "description": "חודש 1-12",
+      "type": "integer"
+     },
+     "year": {
+      "description": "שנה",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "year",
+     "month",
+     "against"
+    ],
+    "type": "object"
+   },
+   "name": "report_vat-comparative"
+  },
+  {
+   "description": "דוח יתרות מע\"מ מצטבר מתחילת השנה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "month": {
+      "description": "עד חודש 1-12, כולל",
+      "type": "integer"
+     },
+     "year": {
+      "description": "שנה",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "year",
+     "month"
+    ],
+    "type": "object"
+   },
+   "name": "report_vat-summary"
+  },
+  {
+   "description": "דוח ניכוי מס במקור מלקוחות או מספקים",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "from": {
+      "description": "מתאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "side": {
+      "description": "צד: customers (לקוחות), suppliers (ספקים)",
+      "enum": [
+       "customers",
+       "suppliers"
+      ],
+      "type": "string"
+     },
+     "to": {
+      "description": "עד תאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "side",
+     "from",
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "report_withholding"
+  },
+  {
+   "description": "דוח מכירות לפי חודש, לקוח או פריט",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "by": {
+      "description": "חלוקה: month (חודש), customer (לקוח), item (פריט)",
+      "enum": [
+       "month",
+       "customer",
+       "item"
+      ],
+      "type": "string"
+     },
+     "from": {
+      "description": "מתאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "to": {
+      "description": "עד תאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "by",
+     "from",
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "report_sales"
+  },
+  {
+   "description": "דוח רווח למסמכים, לפי פריטים או לפי לקוחות",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "by": {
+      "description": "חלוקה: doc (מסמך), item (פריט), customer (לקוח)",
+      "enum": [
+       "doc",
+       "item",
+       "customer"
+      ],
+      "type": "string"
+     },
+     "from": {
+      "description": "מתאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "to": {
+      "description": "עד תאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "by",
+     "from",
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "report_profit"
+  },
+  {
+   "description": "הכנסות והוצאות של פרויקט בתקופה, ותנועות שלא שויכו",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "code": {
+      "description": "קוד הפרויקט",
+      "type": "integer"
+     },
+     "from": {
+      "description": "מתאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "to": {
+      "description": "עד תאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "code",
+     "from",
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "report_project"
+  },
+  {
+   "description": "צ'קים לפי תאריך פרעון",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "from": {
+      "description": "מתאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "to": {
+      "description": "עד תאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "from",
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "report_checks"
+  },
+  {
+   "description": "איתור תנועות בהנהלת החשבונות",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "account": {
+      "description": "קוד החשבון",
+      "type": "integer"
+     },
+     "amount": {
+      "description": "סכום מדויק בשקלים, ללא סימן",
+      "type": "string"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "description": {
+      "description": "חלק מהתיאור",
+      "type": "string"
+     },
+     "from": {
+      "description": "מתאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "ref": {
+      "description": "חלק מהאסמכתא",
+      "type": "string"
+     },
+     "sort-code": {
+      "description": "קוד מיון של החשבון",
+      "type": "integer"
+     },
+     "to": {
+      "description": "עד תאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "from",
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "report_find-entries"
+  },
+  {
+   "description": "איתור תנועות בדפי הבנק לצורך התאמה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "account": {
+      "description": "בנק|סניף|מספר חשבון",
+      "type": "string"
+     },
+     "amount": {
+      "description": "סכום מדויק בשקלים, ללא סימן",
+      "type": "string"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "description": {
+      "description": "חלק מהתיאור",
+      "type": "string"
+     },
+     "from": {
+      "description": "מתאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "ref": {
+      "description": "חלק מהאסמכתא",
+      "type": "string"
+     },
+     "sort-code": {
+      "description": "קוד מיון של החשבון",
+      "type": "integer"
+     },
+     "to": {
+      "description": "עד תאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "from",
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "report_find-bank"
+  },
+  {
+   "description": "דוח מקדמות למס הכנסה לפי מחזור",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "month": {
+      "description": "עד חודש 1-12, כולל",
+      "type": "integer"
+     },
+     "rate": {
+      "description": "אחוז המקדמות מהמחזור",
+      "type": "string"
+     },
+     "year": {
+      "description": "שנה",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "year",
+     "month",
+     "rate"
+    ],
+    "type": "object"
+   },
+   "name": "report_advances"
+  },
+  {
+   "description": "דוח קניות לתקופה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "from": {
+      "description": "מתאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "to": {
+      "description": "עד תאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "from",
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "report_purchases"
+  },
+  {
+   "description": "דוח סכומים לגביה לפי לקוחות",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "to": {
+      "description": "נכון לתאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "report_collections"
+  },
+  {
+   "description": "מערכת 1000: סיכום קליטת קובץ התשובה, ללא עדכון הכרטיסים",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "as-of": {
+      "description": "תאריך בדיקת התוקף (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "file": {
+      "description": "קובץ תשובה: שורות של מספר זהות,אחוז ניכוי,בתוקף עד",
+      "type": "string"
+     }
+    },
+    "required": [
+     "file",
+     "as-of"
+    ],
+    "type": "object"
+   },
+   "name": "report_system-1000"
+  },
+  {
+   "description": "דוח אינדקס קודי מיון",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "report_sort-code-index"
+  },
+  {
+   "description": "דוח אינדקס כרטיסי חשבון",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "to": {
+      "description": "יתרות נכון לתאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "report_account-index"
+  },
+  {
+   "description": "דוח רציפות אסמכתאות לשנה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "year": {
+      "description": "שנה",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "year"
+    ],
+    "type": "object"
+   },
+   "name": "report_continuity"
+  },
+  {
+   "description": "דוח חישוב ריבית לחשבון",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "account": {
+      "description": "קוד החשבון",
+      "type": "integer"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "credit-rate": {
+      "description": "ריבית שנתית על יתרת זכות, באחוזים (ברירת מחדל: 0)",
+      "type": "string"
+     },
+     "from": {
+      "description": "מתאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "rate": {
+      "description": "ריבית שנתית על יתרת חובה, באחוזים",
+      "type": "string"
+     },
+     "to": {
+      "description": "עד תאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "account",
+     "rate",
+     "from",
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "report_interest"
+  },
+  {
+   "description": "דוח פקודות יומן בטיוטא",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "from": {
+      "description": "מתאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "to": {
+      "description": "עד תאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "from",
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "report_drafts"
+  },
+  {
+   "description": "דוח מסמכים שנקלטו",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "from": {
+      "description": "מתאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "to": {
+      "description": "עד תאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "report_imported-docs"
+  },
+  {
+   "description": "דוח פקודות יומן של מסמכים שנקלטו",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "from": {
+      "description": "מתאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "to": {
+      "description": "עד תאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "report_imported-journal"
+  },
+  {
+   "description": "קליטה או עדכון של שער",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "code": {
+      "description": "קוד המטבע",
+      "type": "string"
+     },
+     "date": {
+      "description": "תאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "rate": {
+      "description": "שקלים ליחידת מטבע אחת",
+      "type": "string"
+     }
+    },
+    "required": [
+     "code",
+     "date",
+     "rate"
+    ],
+    "type": "object"
+   },
+   "name": "fx_rate_set"
+  },
+  {
+   "description": "רשימת השערים",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "code": {
+      "description": "קוד המטבע (ללא קוד: כל המטבעות)",
+      "type": "string"
+     },
+     "from": {
+      "description": "מתאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "to": {
+      "description": "עד תאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "fx_rate_list"
+  },
+  {
+   "description": "הוספת קוד מטבע, או עדכון שמו",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "code": {
+      "description": "שלוש אותיות, למשל USD",
+      "type": "string"
+     },
+     "name": {
+      "description": "שם המטבע",
+      "type": "string"
+     }
+    },
+    "required": [
+     "code",
+     "name"
+    ],
+    "type": "object"
+   },
+   "name": "fx_code_add"
+  },
+  {
+   "description": "רשימת קודי המטבע",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "fx_code_list"
+  },
+  {
+   "description": "הוספת תנועה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "amount": {
+      "description": "סכום בשקלים, כולל מע\"מ",
+      "type": "string"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "date": {
+      "description": "תאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "description": {
+      "description": "תיאור",
+      "type": "string"
+     },
+     "ref": {
+      "description": "אסמכתא",
+      "type": "string"
+     },
+     "type": {
+      "description": "סוג תנועה: הכנסה או הוצאה",
+      "type": "string"
+     },
+     "vat-amount": {
+      "description": "סכום מע\"מ, אם שונה מהמחושב לפי השיעור",
+      "type": "string"
+     },
+     "vat-rate": {
+      "description": "שיעור מע\"מ באחוזים. בלעדיו לפי הגדרות הספר",
+      "type": "string"
+     },
+     "withholding": {
+      "description": "ניכוי מס במקור בשקלים",
+      "type": "string"
+     }
+    },
+    "required": [
+     "date",
+     "type",
+     "amount",
+     "ref"
+    ],
+    "type": "object"
+   },
+   "name": "cash_add"
+  },
+  {
+   "description": "תנועות של שנה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "year": {
+      "description": "שנה",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "year"
+    ],
+    "type": "object"
+   },
+   "name": "cash_list"
+  },
+  {
+   "description": "סיכום חודשי ושנתי",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "year": {
+      "description": "שנה",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "year"
+    ],
+    "type": "object"
+   },
+   "name": "cash_summary"
+  },
+  {
+   "description": "ספר קופה לפי תאריך",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "bank": {
+      "description": "מספר בנק של צ'ק או של הפקדה",
+      "type": "integer"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "customer": {
+      "description": "מספר כרטיס לקוח",
+      "type": "integer"
+     },
+     "from": {
+      "description": "מתאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "max": {
+      "description": "עד סכום (שקלים)",
+      "type": "string"
+     },
+     "method": {
+      "description": "אמצעי תשלום: cash, cheque, transfer, card",
+      "enum": [
+       "cash",
+       "cheque",
+       "transfer",
+       "card"
+      ],
+      "type": "string"
+     },
+     "min": {
+      "description": "מסכום (שקלים)",
+      "type": "string"
+     },
+     "to": {
+      "description": "עד תאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "cashbook_list"
+  },
+  {
+   "description": "איתור תנועות",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "amount": {
+      "description": "סכום בשקלים",
+      "type": "string"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "cheque": {
+      "description": "מספר צ'ק",
+      "type": "integer"
+     },
+     "customer": {
+      "description": "מספר כרטיס לקוח או חלק משמו",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "cashbook_find"
+  },
+  {
+   "description": "תיקון פרטי תנועה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "account": {
+      "description": "בנק|סניף|מספר חשבון (שורת הפקדה)",
+      "type": "string"
+     },
+     "amount": {
+      "description": "סכום בשקלים (שורת קבלה)",
+      "type": "string"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "date": {
+      "description": "תאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "id": {
+      "description": "מזהה השורה, כפי שמוצג בספר הקופה",
+      "type": "string"
+     },
+     "method": {
+      "description": "אמצעי תשלום: cash, transfer, card (שורת קבלה)",
+      "enum": [
+       "cash",
+       "transfer",
+       "card"
+      ],
+      "type": "string"
+     },
+     "notes": {
+      "description": "הערות",
+      "type": "string"
+     },
+     "ref": {
+      "description": "אסמכתא",
+      "type": "string"
+     },
+     "user": {
+      "description": "שם המשתמש",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "user"
+    ],
+    "type": "object"
+   },
+   "name": "cashbook_edit"
+  },
+  {
+   "description": "תיקון תאריכי פרעון",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "bank": {
+      "description": "מספר בנק, אם יש כמה צ'קים באותו מספר",
+      "type": "integer"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "branch": {
+      "description": "מספר סניף",
+      "type": "integer"
+     },
+     "date": {
+      "description": "תאריך הפרעון החדש (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "direction": {
+      "description": "כיוון הצ'ק: received (התקבל) או issued (הונפק)",
+      "enum": [
+       "received",
+       "issued"
+      ],
+      "type": "string"
+     },
+     "number": {
+      "description": "מספר הצ'ק",
+      "type": "integer"
+     },
+     "user": {
+      "description": "שם המשתמש. בלעדיו שם המשתמש של המערכת",
+      "type": "string"
+     }
+    },
+    "required": [
+     "number",
+     "date"
+    ],
+    "type": "object"
+   },
+   "name": "check_due-date"
+  },
+  {
+   "description": "הפקת מסמך",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "against": {
+      "description": "מספר תעודת המשלוח שאליה מפנה תעודת החזרה",
+      "type": "integer"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "currency": {
+      "description": "מטבע מחירי השורות. ההמרה לשקלים לפי השער של תאריך המסמך",
+      "type": "string"
+     },
+     "customer": {
+      "description": "מספר כרטיס הלקוח",
+      "type": "integer"
+     },
+     "date": {
+      "description": "תאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "due": {
+      "description": "תאריך פירעון (YYYY-MM-DD). בלעדיו לפי תנאי התשלום של הלקוח",
+      "type": "string"
+     },
+     "line": {
+      "description": "שורה: תיאור|כמות|מחיר ליחידה לפני מע\"מ, ואפשר |קוד מיון. אפשר לחזור על האפשרות",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "notes": {
+      "description": "הערות",
+      "type": "string"
+     },
+     "pad-number": {
+      "description": "מספר החשבונית בפנקס, לסוג pad-invoice",
+      "type": "integer"
+     },
+     "project": {
+      "description": "קוד פרויקט לכל שורות המסמך",
+      "type": "integer"
+     },
+     "type": {
+      "description": "סוג: invoice, invoice-receipt, proforma, delivery, return, quote, order, pad-invoice, stock-out, stock-in או השם בעברית",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "date",
+     "customer"
+    ],
+    "type": "object"
+   },
+   "name": "doc_add"
+  },
+  {
+   "description": "המרת הצעת מחיר או הזמנה לחשבונית",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "date": {
+      "description": "תאריך (YYYY-MM-DD), ברירת המחדל היום",
+      "type": "string"
+     },
+     "kind": {
+      "description": "סוג מסמך המקור: quote או order",
+      "type": "string"
+     },
+     "number": {
+      "description": "מספר מסמך המקור",
+      "type": "integer"
+     },
+     "to": {
+      "description": "סוג היעד: invoice או invoice-receipt",
+      "type": "string"
+     }
+    },
+    "required": [
+     "kind",
+     "number",
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "doc_convert"
+  },
+  {
+   "description": "הפקת חשבונית מתשלום דחוי: חשבונית מס/קבלה על סכום קבלה שלא נוצלה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "date": {
+      "description": "תאריך החשבונית (YYYY-MM-DD), ברירת המחדל היום",
+      "type": "string"
+     },
+     "kind": {
+      "description": "סוג התקבול: receipt או קבלה",
+      "type": "string"
+     },
+     "number": {
+      "description": "מספר הקבלה",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "kind",
+     "number"
+    ],
+    "type": "object"
+   },
+   "name": "doc_from-payment"
+  },
+  {
+   "description": "הפקת מסמכים מרוכזת: המרת כמה הצעות מחיר או הזמנות פתוחות",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "date": {
+      "description": "תאריך (YYYY-MM-DD), ברירת המחדל היום",
+      "type": "string"
+     },
+     "kind": {
+      "description": "סוג מסמכי המקור: quote או order",
+      "type": "string"
+     },
+     "numbers": {
+      "description": "מספרי מסמכי המקור",
+      "items": {
+       "type": "integer"
+      },
+      "maxItems": 18446744073709551615,
+      "minItems": 18446744073709551615,
+      "type": "array"
+     },
+     "to": {
+      "description": "סוג היעד: invoice או invoice-receipt",
+      "type": "string"
+     }
+    },
+    "required": [
+     "kind",
+     "numbers",
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "doc_batch"
+  },
+  {
+   "description": "העתקת מסמך, למספר חדש או לטיוטה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "date": {
+      "description": "תאריך ההעתק (YYYY-MM-DD), ברירת המחדל היום",
+      "type": "string"
+     },
+     "draft": {
+      "description": "שמירה כטיוטה בלי מספר",
+      "type": "boolean"
+     },
+     "kind": {
+      "description": "סוג המסמך",
+      "type": "string"
+     },
+     "number": {
+      "description": "מספר המסמך",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "kind",
+     "number"
+    ],
+    "type": "object"
+   },
+   "name": "doc_copy"
+  },
+  {
+   "description": "הפקת טיוטה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "id": {
+      "description": "מזהה הטיוטה",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "type": "object"
+   },
+   "name": "doc_issue"
+  },
+  {
+   "description": "הדפסת מסמך שהופק לקובצי HTML ו-PDF",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "copy": {
+      "description": "העתק ולא מקור",
+      "type": "boolean"
+     },
+     "kind": {
+      "description": "סוג המסמך",
+      "type": "string"
+     },
+     "number": {
+      "description": "מספר המסמך",
+      "type": "integer"
+     },
+     "out": {
+      "description": "תיקייה לשמירת הקבצים",
+      "type": "string"
+     }
+    },
+    "required": [
+     "kind",
+     "number",
+     "out"
+    ],
+    "type": "object"
+   },
+   "name": "doc_print"
+  },
+  {
+   "description": "עדכון הערה למסמך שהופק",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "kind": {
+      "description": "סוג המסמך",
+      "type": "string"
+     },
+     "note": {
+      "description": "ההערה החדשה",
+      "type": "string"
+     },
+     "number": {
+      "description": "מספר המסמך",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "kind",
+     "number",
+     "note"
+    ],
+    "type": "object"
+   },
+   "name": "doc_note"
+  },
+  {
+   "description": "דוח מסמכים לפי לקוח, אסמכתא וסכום",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "amount": {
+      "description": "הסכום המדויק כולל מע\"מ, בשקלים",
+      "type": "string"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "customer": {
+      "description": "חלק משם הלקוח",
+      "type": "string"
+     },
+     "from": {
+      "description": "מתאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "ref": {
+      "description": "חלק ממספר המסמך",
+      "type": "string"
+     },
+     "to": {
+      "description": "עד תאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "from",
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "doc_report"
+  },
+  {
+   "description": "חשבונית זיכוי, גם לביטול מסמך (זיכוי מלוא היתרה)",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "amount": {
+      "description": "סכום הזיכוי באגורות, כולל מע\"מ",
+      "type": "integer"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "date": {
+      "description": "תאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "ref": {
+      "description": "המסמך המקורי: סוג ומספר",
+      "items": {
+       "type": "string"
+      },
+      "maxItems": 2,
+      "minItems": 2,
+      "type": "array"
+     }
+    },
+    "required": [
+     "ref",
+     "amount",
+     "date"
+    ],
+    "type": "object"
+   },
+   "name": "doc_credit"
+  },
+  {
+   "description": "מסמכים מסוג אחד בתקופה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "from": {
+      "description": "מתאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "to": {
+      "description": "עד תאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "type": {
+      "description": "סוג: invoice, invoice-receipt, proforma, delivery, return, quote, order או השם בעברית",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "from",
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "doc_list"
+  },
+  {
+   "description": "מסמכים פתוחים של לקוח ויתרת הזכות שלו",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "customer": {
+      "description": "מספר כרטיס הלקוח",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "customer"
+    ],
+    "type": "object"
+   },
+   "name": "doc_open"
+  },
+  {
+   "description": "סגירת מסמכים ידנית כנגד קבלה או חשבונית זיכוי",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "amount": {
+      "description": "סכום לסגירה באגורות",
+      "type": "integer"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "credit": {
+      "description": "מספר חשבונית הזיכוי",
+      "type": "integer"
+     },
+     "kind": {
+      "description": "סוג המסמך: invoice או proforma",
+      "type": "string"
+     },
+     "number": {
+      "description": "מספר המסמך",
+      "type": "integer"
+     },
+     "reason": {
+      "description": "סיבה, נשמרת ביומן הפעולות",
+      "type": "string"
+     },
+     "receipt": {
+      "description": "מספר הקבלה",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "kind",
+     "number",
+     "reason",
+     "amount"
+    ],
+    "type": "object"
+   },
+   "name": "doc_close-manual"
+  },
+  {
+   "description": "ביטול סגירת מסמכים",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "credit": {
+      "description": "מספר חשבונית הזיכוי",
+      "type": "integer"
+     },
+     "kind": {
+      "description": "סוג המסמך: invoice או proforma",
+      "type": "string"
+     },
+     "number": {
+      "description": "מספר המסמך",
+      "type": "integer"
+     },
+     "reason": {
+      "description": "סיבה, נשמרת ביומן הפעולות",
+      "type": "string"
+     },
+     "receipt": {
+      "description": "מספר הקבלה",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "kind",
+     "number",
+     "reason"
+    ],
+    "type": "object"
+   },
+   "name": "doc_reopen"
+  },
+  {
+   "description": "ביטול מסמכים. המסמך ומספרו נשארים בספר",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "date": {
+      "description": "תאריך הביטול (YYYY-MM-DD), ברירת המחדל היום",
+      "type": "string"
+     },
+     "kind": {
+      "description": "סוג המסמך",
+      "type": "string"
+     },
+     "number": {
+      "description": "מספר המסמך",
+      "type": "integer"
+     },
+     "reason": {
+      "description": "סיבת הביטול",
+      "type": "string"
+     }
+    },
+    "required": [
+     "kind",
+     "number",
+     "reason"
+    ],
+    "type": "object"
+   },
+   "name": "doc_cancel"
+  },
+  {
+   "description": "הצגת מסמך",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "kind": {
+      "description": "סוג המסמך",
+      "type": "string"
+     },
+     "number": {
+      "description": "מספר המסמך",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "kind",
+     "number"
+    ],
+    "type": "object"
+   },
+   "name": "doc_show"
+  },
+  {
+   "description": "שיעור המע\"מ והחשבונות לרישום ביומן",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "bank": {
+      "description": "חשבון בנק (העברה בנקאית)",
+      "type": "integer"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "card": {
+      "description": "חשבון סליקת אשראי",
+      "type": "integer"
+     },
+     "cash": {
+      "description": "חשבון קופה (מזומן)",
+      "type": "integer"
+     },
+     "cheques": {
+      "description": "חשבון צ'קים",
+      "type": "integer"
+     },
+     "income": {
+      "description": "חשבון הכנסות לשורות בלי קוד מיון",
+      "type": "integer"
+     },
+     "receivable": {
+      "description": "חשבון לקוחות",
+      "type": "integer"
+     },
+     "vat-account": {
+      "description": "חשבון מע\"מ עסקאות",
+      "type": "integer"
+     },
+     "vat-rate": {
+      "description": "שיעור מע\"מ באחוזים",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "doc_settings"
+  },
+  {
+   "description": "רשימת סוגי המסמכים",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "doctype_list"
+  },
+  {
+   "description": "שינוי הגדרות של סוג מסמך",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "name": {
+      "description": "שם לתצוגה",
+      "type": "string"
+     },
+     "posting": {
+      "description": "רישום ביומן: true או false",
+      "enum": [
+       "true",
+       "false"
+      ],
+      "type": "string"
+     },
+     "sort-code": {
+      "description": "קוד מיון",
+      "type": "integer"
+     },
+     "type": {
+      "description": "סוג המסמך",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type"
+    ],
+    "type": "object"
+   },
+   "name": "doctype_set"
+  },
+  {
+   "description": "קליטת חשבונית הוצאה של ספק",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "allocation": {
+      "description": "מספר ההקצאה שמופיע בחשבונית",
+      "type": "string"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "date": {
+      "description": "תאריך החשבונית (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "due": {
+      "description": "תאריך פירעון (ברירת מחדל: לפי ימי האשראי בכרטיס הספק)",
+      "type": "string"
+     },
+     "line": {
+      "description": "תיאור|סכום לפני מע\"מ|חשבון (או מיון:קוד), ואפשר להוסיף |שיעור מע\"מ|סכום מע\"מ",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "number": {
+      "description": "מספר החשבונית של הספק",
+      "type": "string"
+     },
+     "scan": {
+      "description": "קובץ סרוק של החשבונית",
+      "type": "string"
+     },
+     "supplier": {
+      "description": "מספר כרטיס הספק",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "supplier",
+     "number",
+     "date",
+     "line"
+    ],
+    "type": "object"
+   },
+   "name": "expense_add"
+  },
+  {
+   "description": "עדכון חשבונית הוצאה שלא נסגרה בתשלום",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "date": {
+      "description": "תאריך החשבונית (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "due": {
+      "description": "תאריך פירעון",
+      "type": "string"
+     },
+     "invoice": {
+      "description": "מספר חשבונית ההוצאה בספר",
+      "type": "integer"
+     },
+     "line": {
+      "description": "שורה כמו ב-add. שורות חדשות מחליפות את כל שורות החשבונית",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "number": {
+      "description": "מספר החשבונית של הספק",
+      "type": "string"
+     },
+     "reason": {
+      "description": "סיבת העדכון",
+      "type": "string"
+     },
+     "supplier": {
+      "description": "כרטיס ספק חדש",
+      "type": "integer"
+     },
+     "user": {
+      "description": "שם המשתמש המעדכן",
+      "type": "string"
+     }
+    },
+    "required": [
+     "invoice",
+     "user",
+     "reason"
+    ],
+    "type": "object"
+   },
+   "name": "expense_edit"
+  },
+  {
+   "description": "הזנה או תיקון של מספר ההקצאה מהספק, גם אחרי תשלום או סגירת שנה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "invoice": {
+      "description": "מספר חשבונית ההוצאה בספר",
+      "type": "integer"
+     },
+     "number": {
+      "description": "מספר ההקצאה, 9 ספרות לפחות",
+      "type": "string"
+     }
+    },
+    "required": [
+     "invoice",
+     "number"
+    ],
+    "type": "object"
+   },
+   "name": "expense_allocation"
+  },
+  {
+   "description": "חשבוניות ההוצאה בתקופה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "from": {
+      "description": "מתאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "to": {
+      "description": "עד תאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "from",
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "expense_list"
+  },
+  {
+   "description": "חשבונות הספקים ומע\"מ התשומות",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "payable": {
+      "description": "חשבון ספקים",
+      "type": "integer"
+     },
+     "vat-input": {
+      "description": "חשבון מע\"מ תשומות",
+      "type": "integer"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "expense_accounts"
+  },
+  {
+   "description": "קליטת חשבונית עצמית על רכישה מספק בחו\"ל",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "account": {
+      "description": "חשבון ההוצאה",
+      "type": "integer"
+     },
+     "amount": {
+      "description": "סכום לפני מע\"מ",
+      "type": "string"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "date": {
+      "description": "תאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "supplier": {
+      "description": "מספר כרטיס הספק",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "supplier",
+     "date",
+     "amount",
+     "account"
+    ],
+    "type": "object"
+   },
+   "name": "self-invoice_add"
+  },
+  {
+   "description": "קליטת רשימון יבוא",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "account": {
+      "description": "חשבון ההוצאה",
+      "type": "integer"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "customs-number": {
+      "description": "מספר הרשימון במכס",
+      "type": "string"
+     },
+     "date": {
+      "description": "תאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "expenses": {
+      "description": "הוצאות יבוא החייבות במע\"מ",
+      "type": "string"
+     },
+     "goods": {
+      "description": "ערך הטובין",
+      "type": "string"
+     },
+     "supplier": {
+      "description": "מספר כרטיס הספק",
+      "type": "integer"
+     },
+     "vat": {
+      "description": "מע\"מ על היבוא",
+      "type": "string"
+     }
+    },
+    "required": [
+     "customs-number",
+     "date",
+     "supplier",
+     "goods",
+     "vat",
+     "account"
+    ],
+    "type": "object"
+   },
+   "name": "import-decl_add"
+  },
+  {
+   "description": "הגדרת חיוב תקופתי קבוע ללקוח",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "amount": {
+      "description": "סכום לפני מע\"מ",
+      "type": "string"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "customer": {
+      "description": "מספר כרטיס הלקוח",
+      "type": "integer"
+     },
+     "day": {
+      "description": "יום החיוב בחודש (1-31)",
+      "type": "integer"
+     },
+     "description": {
+      "description": "תיאור השורה בחשבונית",
+      "type": "string"
+     },
+     "from": {
+      "description": "פעיל מתאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "item": {
+      "description": "מספר פריט",
+      "type": "integer"
+     },
+     "no-vat": {
+      "description": "חיוב ללא מע\"מ",
+      "type": "boolean"
+     },
+     "to": {
+      "description": "פעיל עד תאריך (ברירת מחדל: ללא סיום)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "customer",
+     "amount",
+     "description",
+     "day",
+     "from"
+    ],
+    "type": "object"
+   },
+   "name": "retainer_add"
+  },
+  {
+   "description": "הריטיינרים, או החשבוניות שהופקו מהם",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "invoices": {
+      "description": "דוח החשבוניות שהופקו",
+      "type": "boolean"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "retainer_list"
+  },
+  {
+   "description": "הפקת החיוב התקופתי לחודש",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "month": {
+      "description": "חודש (1-12)",
+      "type": "integer"
+     },
+     "year": {
+      "description": "שנה",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "year",
+     "month"
+    ],
+    "type": "object"
+   },
+   "name": "retainer_run"
+  },
+  {
+   "description": "הפקת קבלה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "close": {
+      "description": "סגירת מסמך: סוג|מספר|סכום, אפשר לחזור על האפשרות",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "customer": {
+      "description": "מספר כרטיס הלקוח",
+      "type": "integer"
+     },
+     "date": {
+      "description": "תאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "notes": {
+      "description": "הערות",
+      "type": "string"
+     },
+     "pay": {
+      "description": "תשלום: cash|סכום, transfer|סכום, card|סכום או cheque|סכום|בנק|סניף|מספר|תאריך פירעון",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "type": {
+      "description": "סוג קבלה מהגדרות הקופה",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "date",
+     "customer"
+    ],
+    "type": "object"
+   },
+   "name": "receipt_add"
+  },
+  {
+   "description": "הדפסת קבלה לקובצי HTML ו-PDF",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "copy": {
+      "description": "העתק ולא מקור",
+      "type": "boolean"
+     },
+     "draft": {
+      "description": "טיוטה, גם לקבלת תרומה שעוד לא דווחה",
+      "type": "boolean"
+     },
+     "number": {
+      "description": "מספר הקבלה",
+      "type": "integer"
+     },
+     "out": {
+      "description": "תיקייה לשמירת הקבצים",
+      "type": "string"
+     }
+    },
+    "required": [
+     "number",
+     "out"
+    ],
+    "type": "object"
+   },
+   "name": "receipt_print"
+  },
+  {
+   "description": "ביטול קבלה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "date": {
+      "description": "תאריך הביטול (YYYY-MM-DD), ברירת המחדל היום",
+      "type": "string"
+     },
+     "kind": {
+      "description": "receipt (קבלה)",
+      "enum": [
+       "receipt",
+       "קבלה"
+      ],
+      "type": "string"
+     },
+     "number": {
+      "description": "מספר הקבלה",
+      "type": "integer"
+     },
+     "reason": {
+      "description": "סיבת הביטול",
+      "type": "string"
+     }
+    },
+    "required": [
+     "kind",
+     "number",
+     "reason"
+    ],
+    "type": "object"
+   },
+   "name": "receipt_cancel"
+  },
+  {
+   "description": "קבלות בתקופה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "from": {
+      "description": "מתאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "to": {
+      "description": "עד תאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "from",
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "receipt_list"
+  },
+  {
+   "description": "העתקת קבלה: קבלה חדשה עם אותן שורות תשלום, בלי לסגור מסמכים",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "date": {
+      "description": "תאריך הקבלה החדשה (YYYY-MM-DD), ברירת המחדל היום",
+      "type": "string"
+     },
+     "number": {
+      "description": "מספר הקבלה להעתקה",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "number"
+    ],
+    "type": "object"
+   },
+   "name": "receipt_copy"
+  },
+  {
+   "description": "דוח קבלות עם סיכומים",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "customer": {
+      "description": "קבלות של לקוח אחד בלבד",
+      "type": "integer"
+     },
+     "from": {
+      "description": "מתאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "to": {
+      "description": "עד תאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "from",
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "receipt_report"
+  },
+  {
+   "description": "ריכוז תרומות שנתי לפי תורם, עם פירוט הקבלות ומכתב לתורם",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "customer": {
+      "description": "תורם אחד בלבד",
+      "type": "integer"
+     },
+     "letter": {
+      "description": "תיקייה לשמירת מכתב לכל תורם, בקובצי HTML ו-PDF",
+      "type": "string"
+     },
+     "year": {
+      "description": "שנת המס. שיק דחוי שייך לשנת הפירעון שלו",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "year"
+    ],
+    "type": "object"
+   },
+   "name": "receipt_donations"
+  },
+  {
+   "description": "הוספה או עדכון של קוד",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "code": {
+      "description": "מספר הקוד",
+      "type": "integer"
+     },
+     "donation": {
+      "description": "סוג קבלה של תרומות ללא אישור סעיף 46",
+      "type": "boolean"
+     },
+     "list": {
+      "description": "טבלה",
+      "enum": [
+       "receipt-type",
+       "deposit-type",
+       "bank",
+       "payment-type"
+      ],
+      "type": "string"
+     },
+     "name": {
+      "description": "שם",
+      "type": "string"
+     },
+     "section46": {
+      "description": "סוג קבלה של תרומות (סעיף 46)",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "list",
+     "code",
+     "name"
+    ],
+    "type": "object"
+   },
+   "name": "receipt_settings_set"
+  },
+  {
+   "description": "ביטול שורה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "code": {
+      "description": "מספר הקוד",
+      "type": "integer"
+     },
+     "list": {
+      "description": "טבלה",
+      "enum": [
+       "receipt-type",
+       "deposit-type",
+       "bank",
+       "payment-type"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "list",
+     "code"
+    ],
+    "type": "object"
+   },
+   "name": "receipt_settings_remove"
+  },
+  {
+   "description": "הצגת טבלה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "list": {
+      "description": "טבלה",
+      "enum": [
+       "receipt-type",
+       "deposit-type",
+       "bank",
+       "payment-type"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "list"
+    ],
+    "type": "object"
+   },
+   "name": "receipt_settings_list"
+  },
+  {
+   "description": "תוקף אישור סעיף 46 של המוסד",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "date": {
+      "description": "תאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "date"
+    ],
+    "type": "object"
+   },
+   "name": "receipt_settings_section46-until"
+  },
+  {
+   "description": "חשבוניות ומצב מספר ההקצאה שלהן, הממתינות תחילה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "allocation_list"
+  },
+  {
+   "description": "מצב מספר ההקצאה של חשבונית",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "kind": {
+      "description": "סוג המסמך",
+      "type": "string"
+     },
+     "number": {
+      "description": "מספר המסמך",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "kind",
+     "number"
+    ],
+    "type": "object"
+   },
+   "name": "allocation_show"
+  },
+  {
+   "description": "הזנה או תיקון של מספר הקצאה שהתקבל ידנית",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "confirmation": {
+      "description": "מספר ההקצאה, 9 עד 30 ספרות",
+      "type": "string"
+     },
+     "kind": {
+      "description": "סוג המסמך",
+      "type": "string"
+     },
+     "number": {
+      "description": "מספר המסמך",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "kind",
+     "number",
+     "confirmation"
+    ],
+    "type": "object"
+   },
+   "name": "allocation_set"
+  },
+  {
+   "description": "רישום החלטה אחרי סירוב, שכבר דווחה לרשות. cancel ו-reverse מבטלים את החשבונית",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "choice": {
+      "description": "cancel (ביטול), continue (המשך בלי מספר), reverse (היפוך חיוב) או hearing (שימוע)",
+      "enum": [
+       "cancel",
+       "continue",
+       "reverse",
+       "hearing"
+      ],
+      "type": "string"
+     },
+     "kind": {
+      "description": "סוג המסמך",
+      "type": "string"
+     },
+     "number": {
+      "description": "מספר המסמך",
+      "type": "integer"
+     },
+     "reason": {
+      "description": "סיבת ההחלטה",
+      "type": "string"
+     },
+     "user": {
+      "description": "שם המשתמש. בלעדיו שם המשתמש של המערכת",
+      "type": "string"
+     }
+    },
+    "required": [
+     "kind",
+     "number",
+     "choice",
+     "reason"
+    ],
+    "type": "object"
+   },
+   "name": "allocation_decide"
+  },
+  {
+   "description": "הספים לפי תאריך",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "allocation_thresholds"
+  },
+  {
+   "description": "הוספה או החלפה של הסף מתאריך מסוים",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "amount": {
+      "description": "הסכום לפני מע\"מ בשקלים, מעליו נדרש מספר",
+      "type": "string"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "from": {
+      "description": "תאריך התחולה (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "from",
+     "amount"
+    ],
+    "type": "object"
+   },
+   "name": "allocation_set-threshold"
+  },
+  {
+   "description": "הוספת חשבון בנק",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "account": {
+      "description": "בנק|סניף|מספר חשבון",
+      "type": "string"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "ledger": {
+      "description": "חשבון הנהלת החשבונות של הבנק",
+      "type": "integer"
+     },
+     "nickname": {
+      "description": "כינוי",
+      "type": "string"
+     }
+    },
+    "required": [
+     "account",
+     "ledger"
+    ],
+    "type": "object"
+   },
+   "name": "bank_add"
+  },
+  {
+   "description": "רשימת חשבונות הבנק",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "bank_list"
+  },
+  {
+   "description": "הוספת שורה לדף בנק",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "account": {
+      "description": "בנק|סניף|מספר חשבון",
+      "type": "string"
+     },
+     "amount": {
+      "description": "סכום בשקלים: חיובי לזכות, שלילי לחובה",
+      "type": "string"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "date": {
+      "description": "תאריך ערך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "description": {
+      "description": "תיאור",
+      "type": "string"
+     },
+     "ref": {
+      "description": "אסמכתא",
+      "type": "string"
+     }
+    },
+    "required": [
+     "account",
+     "date",
+     "amount"
+    ],
+    "type": "object"
+   },
+   "name": "bank_row"
+  },
+  {
+   "description": "קליטת דף בנק מקובץ xls, xlsx או טקסט מופרד",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "account": {
+      "description": "בנק|סניף|מספר חשבון",
+      "type": "string"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "file": {
+      "description": "קובץ עם העמודות תאריך, סכום (עם סימן) או חובה וזכות, אסמכתא, תיאור",
+      "type": "string"
+     },
+     "preview": {
+      "description": "הצגת מה שייקלט, בלי לשמור",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "account",
+     "file"
+    ],
+    "type": "object"
+   },
+   "name": "bank_import"
+  },
+  {
+   "description": "ביטול קליטה של דף בנק",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "intake": {
+      "description": "מספר הקליטה",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "intake"
+    ],
+    "type": "object"
+   },
+   "name": "bank_undo"
+  },
+  {
+   "description": "דף בנק לתקופה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "account": {
+      "description": "בנק|סניף|מספר חשבון",
+      "type": "string"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "from": {
+      "description": "מתאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "to": {
+      "description": "עד תאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "account",
+     "from",
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "bank_page"
+  },
+  {
+   "description": "התאמת תנועה בספרים לשורת דף בנק",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "account": {
+      "description": "בנק|סניף|מספר חשבון",
+      "type": "string"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "book-line": {
+      "description": "תנועה בספרים, כמו שהיא מופיעה בדוח bank-recon",
+      "type": "string"
+     },
+     "days": {
+      "description": "הפרש הימים המרבי בין התאריכים (ברירת מחדל: 3)",
+      "type": "integer"
+     },
+     "statement-line": {
+      "description": "מזהה שורת דף הבנק",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "account",
+     "book-line",
+     "statement-line"
+    ],
+    "type": "object"
+   },
+   "name": "bank_match"
+  },
+  {
+   "description": "ביטול התאמה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "id": {
+      "description": "מספר ההתאמה",
+      "type": "integer"
+     },
+     "reason": {
+      "description": "סיבה, חובה בתקופה סגורה",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "type": "object"
+   },
+   "name": "bank_unmatch"
+  },
+  {
+   "description": "הוספת חשבון בנק של העסק",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "account": {
+      "description": "בנק|סניף|מספר חשבון",
+      "type": "string"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "ledger": {
+      "description": "חשבון הנהלת החשבונות של הבנק",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "account",
+     "ledger"
+    ],
+    "type": "object"
+   },
+   "name": "deposit_bank"
+  },
+  {
+   "description": "הפקדה חדשה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "account": {
+      "description": "בנק|סניף|מספר חשבון",
+      "type": "string"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "date": {
+      "description": "תאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "line": {
+      "description": "שורת תשלום: מספר קבלה|מספר שורה בקבלה, אפשר לחזור על האפשרות",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "type": {
+      "description": "cash (מזומן) או cheque (צ'קים)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "date",
+     "account"
+    ],
+    "type": "object"
+   },
+   "name": "deposit_add"
+  },
+  {
+   "description": "ביטול הפקדה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "date": {
+      "description": "תאריך הביטול (YYYY-MM-DD), ברירת המחדל היום",
+      "type": "string"
+     },
+     "number": {
+      "description": "מספר ההפקדה",
+      "type": "integer"
+     },
+     "reason": {
+      "description": "סיבת הביטול",
+      "type": "string"
+     },
+     "type": {
+      "description": "cash או cheque, חובה כשהמספר קיים בשני הסוגים",
+      "type": "string"
+     }
+    },
+    "required": [
+     "number",
+     "reason"
+    ],
+    "type": "object"
+   },
+   "name": "deposit_cancel"
+  },
+  {
+   "description": "הפקדות בתקופה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "from": {
+      "description": "מתאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "to": {
+      "description": "עד תאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "from",
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "deposit_list"
+  },
+  {
+   "description": "העתקת הפקדה: הפקדה חדשה עם אותן שורות, אחרי שהמקורית בוטלה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "account": {
+      "description": "חשבון בנק אחר, ברירת המחדל זה של המקור",
+      "type": "string"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "date": {
+      "description": "תאריך ההפקדה החדשה (YYYY-MM-DD), ברירת המחדל היום",
+      "type": "string"
+     },
+     "number": {
+      "description": "מספר ההפקדה להעתקה",
+      "type": "integer"
+     },
+     "type": {
+      "description": "cash או cheque, חובה כשהמספר קיים בשני הסוגים",
+      "type": "string"
+     }
+    },
+    "required": [
+     "number"
+    ],
+    "type": "object"
+   },
+   "name": "deposit_copy"
+  },
+  {
+   "description": "דוח הפקדות עם סיכום",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "from": {
+      "description": "מתאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "to": {
+      "description": "עד תאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "type": {
+      "description": "cash או cheque, בלעדיו שני הסוגים",
+      "type": "string"
+     }
+    },
+    "required": [
+     "from",
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "deposit_report"
+  },
+  {
+   "description": "פרטי הפקדה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "number": {
+      "description": "מספר ההפקדה",
+      "type": "integer"
+     },
+     "type": {
+      "description": "cash או cheque, בלעדיו מוצגים שני הסוגים",
+      "type": "string"
+     }
+    },
+    "required": [
+     "number"
+    ],
+    "type": "object"
+   },
+   "name": "deposit_show"
+  },
+  {
+   "description": "הצגת הגדרות הספר",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "settings_show"
+  },
+  {
+   "description": "עדכון הגדרות הספר",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "fiscal-start-month": {
+      "description": "חודש תחילת שנת המס, 1 עד 12",
+      "type": "integer"
+     },
+     "print-address": {
+      "description": "כתובת להדפסה",
+      "type": "string"
+     },
+     "print-email": {
+      "description": "דוא\"ל להדפסה",
+      "type": "string"
+     },
+     "print-name": {
+      "description": "שם העסק להדפסה",
+      "type": "string"
+     },
+     "print-number": {
+      "description": "מספר העסק להדפסה",
+      "type": "string"
+     },
+     "print-phone": {
+      "description": "טלפון להדפסה",
+      "type": "string"
+     },
+     "vat-rate": {
+      "description": "שיעור מע\"מ באחוזים, 0 עד 99",
+      "type": "string"
+     },
+     "withholding-payable": {
+      "description": "קוד חשבון לניכוי מס במקור מספקים",
+      "type": "integer"
+     },
+     "withholding-receivable": {
+      "description": "קוד חשבון לניכוי מס במקור מלקוחות",
+      "type": "integer"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "settings_set"
+  },
+  {
+   "description": "הצגת פרטי המוסד ותוקף האישור",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "settings_institution_show"
+  },
+  {
+   "description": "עדכון פרטי המוסד ותוקף האישור",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "income-account": {
+      "description": "קוד חשבון ההכנסות מתרומות",
+      "type": "integer"
+     },
+     "kind": {
+      "description": "סוג המוסד: association, public-company, trust, או none לעסק שאינו מוסד",
+      "enum": [
+       "association",
+       "public-company",
+       "trust",
+       "none"
+      ],
+      "type": "string"
+     },
+     "section46-from": {
+      "description": "תחילת תוקף אישור סעיף 46 (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "section46-until": {
+      "description": "היום האחרון של אישור סעיף 46 (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "tax-file": {
+      "description": "מספר תיק המוסד אצל פקיד השומה",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "settings_institution_set"
+  },
+  {
+   "description": "הצגת פריסת מסך הבית",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "settings_home_show"
+  },
+  {
+   "description": "עדכון פריסת מסך הבית",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "action": {
+      "description": "פעולה מהירה בתבנית מזהה:on|off, ואפשר להוסיף :מקום",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "card": {
+      "description": "כרטיס בתבנית מזהה:on|off, ואפשר להוסיף :מקום",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "preset": {
+      "description": "פריסה מוכנה: accountant או business. שינויים נוספים חלים עליה",
+      "enum": [
+       "accountant",
+       "business"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "settings_home_set"
+  },
+  {
+   "description": "הוספת קוד",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "code": {
+      "description": "מספר הקוד",
+      "type": "integer"
+     },
+     "group": {
+      "description": "קבוצה, בסעיפים לדוחות בלבד",
+      "type": "integer"
+     },
+     "list": {
+      "description": "רשימה",
+      "enum": [
+       "vat-code",
+       "business-status",
+       "card-type",
+       "report-group",
+       "report-section",
+       "balance-class",
+       "receipt-type",
+       "deposit-type",
+       "bank",
+       "payment-type"
+      ],
+      "type": "string"
+     },
+     "name": {
+      "description": "שם",
+      "type": "string"
+     }
+    },
+    "required": [
+     "list",
+     "code",
+     "name"
+    ],
+    "type": "object"
+   },
+   "name": "settings_code_add"
+  },
+  {
+   "description": "עדכון קוד קיים",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "code": {
+      "description": "מספר הקוד",
+      "type": "integer"
+     },
+     "group": {
+      "description": "קבוצה, בסעיפים לדוחות בלבד",
+      "type": "integer"
+     },
+     "list": {
+      "description": "רשימה",
+      "enum": [
+       "vat-code",
+       "business-status",
+       "card-type",
+       "report-group",
+       "report-section",
+       "balance-class",
+       "receipt-type",
+       "deposit-type",
+       "bank",
+       "payment-type"
+      ],
+      "type": "string"
+     },
+     "name": {
+      "description": "שם",
+      "type": "string"
+     }
+    },
+    "required": [
+     "list",
+     "code",
+     "name"
+    ],
+    "type": "object"
+   },
+   "name": "settings_code_update"
+  },
+  {
+   "description": "הצגת רשימה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "list": {
+      "description": "רשימה",
+      "enum": [
+       "vat-code",
+       "business-status",
+       "card-type",
+       "report-group",
+       "report-section",
+       "balance-class",
+       "receipt-type",
+       "deposit-type",
+       "bank",
+       "payment-type"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "list"
+    ],
+    "type": "object"
+   },
+   "name": "settings_code_list"
+  },
+  {
+   "description": "הוספת קוד מיון",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "class": {
+      "description": "סיווג: חייבות, פטורות, תשומות, תשומות-ציוד, לא-בדוח",
+      "type": "string"
+     },
+     "code": {
+      "description": "קוד מיון",
+      "type": "integer"
+     },
+     "name": {
+      "description": "שם",
+      "type": "string"
+     },
+     "rate": {
+      "description": "שיעור מע\"מ באחוזים. בלעדיו: לפי הגדרות הספר בחייבות ובתשומות, אחרת 0",
+      "type": "string"
+     }
+    },
+    "required": [
+     "code",
+     "name",
+     "class"
+    ],
+    "type": "object"
+   },
+   "name": "settings_sort-code_add"
+  },
+  {
+   "description": "עדכון קוד מיון קיים",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "class": {
+      "description": "סיווג: חייבות, פטורות, תשומות, תשומות-ציוד, לא-בדוח",
+      "type": "string"
+     },
+     "code": {
+      "description": "קוד מיון",
+      "type": "integer"
+     },
+     "name": {
+      "description": "שם",
+      "type": "string"
+     },
+     "rate": {
+      "description": "שיעור מע\"מ באחוזים. בלעדיו: לפי הגדרות הספר בחייבות ובתשומות, אחרת 0",
+      "type": "string"
+     }
+    },
+    "required": [
+     "code",
+     "name",
+     "class"
+    ],
+    "type": "object"
+   },
+   "name": "settings_sort-code_update"
+  },
+  {
+   "description": "רשימת קודי המיון",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "settings_sort-code_list"
+  },
+  {
+   "description": "רשימת סוגי המסמכים",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "settings_doctype_list"
+  },
+  {
+   "description": "שינוי הגדרות של סוג מסמך",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "name": {
+      "description": "שם לתצוגה",
+      "type": "string"
+     },
+     "posting": {
+      "description": "רישום ביומן: true או false",
+      "enum": [
+       "true",
+       "false"
+      ],
+      "type": "string"
+     },
+     "sort-code": {
+      "description": "קוד מיון",
+      "type": "integer"
+     },
+     "type": {
+      "description": "סוג המסמך",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type"
+    ],
+    "type": "object"
+   },
+   "name": "settings_doctype_set"
+  },
+  {
+   "description": "הגדרת מספר שיק לחשבון בנק",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "account": {
+      "description": "מספר חשבון",
+      "type": "integer"
+     },
+     "bank": {
+      "description": "קוד בנק",
+      "type": "integer"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "branch": {
+      "description": "סניף",
+      "type": "integer"
+     },
+     "next": {
+      "description": "מספר השיק הבא",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "bank",
+     "branch",
+     "account",
+     "next"
+    ],
+    "type": "object"
+   },
+   "name": "settings_cheques_add"
+  },
+  {
+   "description": "עדכון מספר השיק הבא",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "account": {
+      "description": "מספר חשבון",
+      "type": "integer"
+     },
+     "bank": {
+      "description": "קוד בנק",
+      "type": "integer"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "branch": {
+      "description": "סניף",
+      "type": "integer"
+     },
+     "next": {
+      "description": "מספר השיק הבא",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "bank",
+     "branch",
+     "account",
+     "next"
+    ],
+    "type": "object"
+   },
+   "name": "settings_cheques_update"
+  },
+  {
+   "description": "רשימת מספרי השיקים",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "settings_cheques_list"
+  },
+  {
+   "description": "עדכון הגדרות",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "values": {
+      "description": "הגדרה וערכה, לדוגמה copies=2",
+      "items": {
+       "type": "string"
+      },
+      "maxItems": 18446744073709551615,
+      "minItems": 18446744073709551615,
+      "type": "array"
+     }
+    },
+    "required": [
+     "values"
+    ],
+    "type": "object"
+   },
+   "name": "settings_print_set"
+  },
+  {
+   "description": "הצגת ההגדרות",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "settings_print_show"
+  },
+  {
+   "description": "עדכון הגדרות",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "values": {
+      "description": "הגדרה וערכה, לדוגמה copies=2",
+      "items": {
+       "type": "string"
+      },
+      "maxItems": 18446744073709551615,
+      "minItems": 18446744073709551615,
+      "type": "array"
+     }
+    },
+    "required": [
+     "values"
+    ],
+    "type": "object"
+   },
+   "name": "settings_mail_set"
+  },
+  {
+   "description": "הצגת ההגדרות",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "settings_mail_show"
+  },
+  {
+   "description": "עדכון פרטי ההזדהות",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "values": {
+      "description": "הגדרה וערכה, לדוגמה copies=2",
+      "items": {
+       "type": "string"
+      },
+      "maxItems": 18446744073709551615,
+      "minItems": 18446744073709551615,
+      "type": "array"
+     }
+    },
+    "required": [
+     "values"
+    ],
+    "type": "object"
+   },
+   "name": "settings_israel-invoices_set"
+  },
+  {
+   "description": "הצגת פרטי ההזדהות",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "settings_israel-invoices_show"
+  },
+  {
+   "description": "איפוס פרטי ההזדהות",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "settings_israel-invoices_reset"
+  },
+  {
+   "description": "הוספת משתמש. הסיסמה נקראת מהקלט הרגיל",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "name": {
+      "description": "שם מלא",
+      "type": "string"
+     },
+     "role": {
+      "description": "תפקיד, אפשר לחזור על האפשרות",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "username": {
+      "description": "שם המשתמש לכניסה",
+      "type": "string"
+     }
+    },
+    "required": [
+     "username",
+     "name"
+    ],
+    "type": "object"
+   },
+   "name": "user_add"
+  },
+  {
+   "description": "רשימת המשתמשים",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "user_list"
+  },
+  {
+   "description": "השבתת משתמש",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "username": {
+      "description": "שם המשתמש",
+      "type": "string"
+     }
+    },
+    "required": [
+     "username"
+    ],
+    "type": "object"
+   },
+   "name": "user_deactivate"
+  },
+  {
+   "description": "הוספת תפקיד",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "name": {
+      "description": "שם התפקיד",
+      "type": "string"
+     },
+     "permission": {
+      "description": "manage-settings, issue-documents, void-documents, manage-users או view-reports. אפשר לחזור על האפשרות",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "name"
+    ],
+    "type": "object"
+   },
+   "name": "role_add"
+  },
+  {
+   "description": "רשימת התפקידים והרשאותיהם",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "role_list"
+  },
+  {
+   "description": "מתן הרשאה לתפקיד",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "permission": {
+      "description": "manage-settings, issue-documents, void-documents, manage-users או view-reports",
+      "type": "string"
+     },
+     "role": {
+      "description": "שם התפקיד",
+      "type": "string"
+     }
+    },
+    "required": [
+     "role",
+     "permission"
+    ],
+    "type": "object"
+   },
+   "name": "role_grant"
+  },
+  {
+   "description": "גיבוי עסק אחד לקובץ אחד",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "protected": {
+      "description": "קובץ מוגן בסיסמה, לשליחה לרואה החשבון. הסיסמה נקראת מהקלט, פעמיים",
+      "type": "boolean"
+     },
+     "to": {
+      "description": "תיקיית הגיבויים",
+      "type": "string"
+     }
+    },
+    "required": [
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "backup_create"
+  },
+  {
+   "description": "שחזור קובץ גיבוי: עסק אל רשימת עוסקים, או קובץ מתיקיית גיבוי ישנה לנתיב חדש",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "as": {
+      "description": "שחזור תחת מספר עסק אחר",
+      "type": "string"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "file": {
+      "description": "קובץ הגיבוי",
+      "type": "string"
+     },
+     "to": {
+      "description": "בגיבוי של עסק: קובץ רשימת העוסקים. אחרת: נתיב שאינו קיים עדיין",
+      "type": "string"
+     }
+    },
+    "required": [
+     "file",
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "backup_restore"
+  },
+  {
+   "description": "הגיבויים שבתיקייה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "dir": {
+      "description": "תיקיית הגיבויים",
+      "type": "string"
+     }
+    },
+    "required": [
+     "dir"
+    ],
+    "type": "object"
+   },
+   "name": "backup_list"
+  },
+  {
+   "description": "בדיקה שאפשר לשחזר גיבוי",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "path": {
+      "description": "קובץ גיבוי או תיקיית גיבוי ישנה",
+      "type": "string"
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "type": "object"
+   },
+   "name": "backup_verify"
+  },
+  {
+   "description": "יצוא נתונים לתוכנה זרה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "to": {
+      "description": "התיקייה",
+      "type": "string"
+     }
+    },
+    "required": [
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "maintenance_foreign-export"
+  },
+  {
+   "description": "יבוא נתונים מתוכנה זרה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "from": {
+      "description": "קובץ הגיבוי שיוצא, או תיקייה ישנה",
+      "type": "string"
+     }
+    },
+    "required": [
+     "from"
+    ],
+    "type": "object"
+   },
+   "name": "maintenance_foreign-import"
+  },
+  {
+   "description": "יצוא נתונים למחשב אחר",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "to": {
+      "description": "התיקייה",
+      "type": "string"
+     }
+    },
+    "required": [
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "maintenance_pc-export"
+  },
+  {
+   "description": "יבוא נתונים ממחשב אחר",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "from": {
+      "description": "קובץ הגיבוי שיוצא, או תיקייה ישנה",
+      "type": "string"
+     }
+    },
+    "required": [
+     "from"
+    ],
+    "type": "object"
+   },
+   "name": "maintenance_pc-import"
+  },
+  {
+   "description": "העברת נתוני כרטיסים מעסק אחר",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "from": {
+      "description": "מספר העסק שממנו מעתיקים",
+      "type": "string"
+     }
+    },
+    "required": [
+     "from"
+    ],
+    "type": "object"
+   },
+   "name": "maintenance_transfer-cards"
+  },
+  {
+   "description": "העברת נתוני פריטים מעסק אחר",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "from": {
+      "description": "מספר העסק שממנו מעתיקים",
+      "type": "string"
+     }
+    },
+    "required": [
+     "from"
+    ],
+    "type": "object"
+   },
+   "name": "maintenance_transfer-items"
+  },
+  {
+   "description": "יבוא כרטיסי חשבון מקובץ טקסט",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "file": {
+      "description": "קובץ טקסט בקידוד UTF-8, מופרד בפסיקים או בטאבים, עם שורת כותרות",
+      "type": "string"
+     }
+    },
+    "required": [
+     "file"
+    ],
+    "type": "object"
+   },
+   "name": "maintenance_import-accounts"
+  },
+  {
+   "description": "יבוא כרטיסי פריטים מקובץ טקסט",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "file": {
+      "description": "קובץ טקסט בקידוד UTF-8, מופרד בפסיקים או בטאבים, עם שורת כותרות",
+      "type": "string"
+     }
+    },
+    "required": [
+     "file"
+    ],
+    "type": "object"
+   },
+   "name": "maintenance_import-items"
+  },
+  {
+   "description": "יבוא מסמכים מתוכנה זרה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "file": {
+      "description": "קובץ טקסט בקידוד UTF-8, מופרד בפסיקים או בטאבים, עם שורת כותרות",
+      "type": "string"
+     }
+    },
+    "required": [
+     "file"
+    ],
+    "type": "object"
+   },
+   "name": "maintenance_import-documents"
+  },
+  {
+   "description": "יבוא קבלות מתוכנה זרה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "file": {
+      "description": "קובץ טקסט בקידוד UTF-8, מופרד בפסיקים או בטאבים, עם שורת כותרות",
+      "type": "string"
+     }
+    },
+    "required": [
+     "file"
+    ],
+    "type": "object"
+   },
+   "name": "maintenance_import-receipts"
+  },
+  {
+   "description": "המדפסות המותקנות במחשב",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "maintenance_printer_list"
+  },
+  {
+   "description": "קביעת המדפסת של העסק",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "name": {
+      "description": "שם המדפסת",
+      "type": "string"
+     }
+    },
+    "required": [
+     "name"
+    ],
+    "type": "object"
+   },
+   "name": "maintenance_printer_set"
+  },
+  {
+   "description": "המדפסת שנבחרה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "maintenance_printer_show"
+  },
+  {
+   "description": "בדיקת תקינות הנתונים",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "maintenance_utility_check"
+  },
+  {
+   "description": "כיווץ קובץ הנתונים",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "maintenance_utility_compact"
+  },
+  {
+   "description": "העברת שנה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "profit-account": {
+      "description": "חשבון הון שאליו מועבר הרווח או ההפסד",
+      "type": "integer"
+     },
+     "year": {
+      "description": "שנת המס לסגירה",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "year",
+     "profit-account"
+    ],
+    "type": "object"
+   },
+   "name": "maintenance_year-transfer"
+  },
+  {
+   "description": "ההגדרות השמורות",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "maintenance_ui-layout_show"
+  },
+  {
+   "description": "שינוי הגדרות",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "density": {
+      "description": "comfortable או compact",
+      "type": "string"
+     },
+     "font-size": {
+      "description": "12 עד 24",
+      "type": "string"
+     },
+     "theme": {
+      "description": "light או dark",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "maintenance_ui-layout_set"
+  },
+  {
+   "description": "חזרה לברירת המחדל",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "maintenance_ui-layout_reset"
+  },
+  {
+   "description": "סריקת מקור: מבנה, עסק, שנים ומספר רשומות",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "path": {
+      "description": "תיקיית קובצי המבנה האחיד",
+      "type": "string"
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "type": "object"
+   },
+   "name": "import_scan"
+  },
+  {
+   "description": "בדיקת הייבוא בלי לכתוב לספר, ומתן מספר תוכנית",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "entity": {
+      "description": "סוג הנתונים בקובץ טבלה, במקום הזיהוי האוטומטי",
+      "enum": [
+       "accounts",
+       "cards",
+       "openings",
+       "journal",
+       "documents",
+       "receipts",
+       "items",
+       "stock-count",
+       "bank"
+      ],
+      "type": "string"
+     },
+     "into": {
+      "description": "יעד: new (עסק חדש לפי הקובץ) או current (העסק שנבחר)",
+      "enum": [
+       "new",
+       "current"
+      ],
+      "type": "string"
+     },
+     "path": {
+      "description": "תיקיית קובצי המבנה האחיד, או קובץ xls, xlsx או טקסט מופרד",
+      "type": "string"
+     },
+     "scope": {
+      "description": "היקף: opening, year או full",
+      "enum": [
+       "opening",
+       "year",
+       "full"
+      ],
+      "type": "string"
+     },
+     "template": {
+      "description": "שם תבנית שיוך שמורה לקובץ טבלה",
+      "type": "string"
+     },
+     "years": {
+      "description": "שנים לייבוא, מופרדות בפסיק",
+      "items": {
+       "type": "integer"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "type": "object"
+   },
+   "name": "import_preview"
+  },
+  {
+   "description": "שיוך עמודות של קובץ טבלה ושמירתו כתבנית",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "entity": {
+      "description": "סוג הנתונים בקובץ, במקום הזיהוי האוטומטי",
+      "enum": [
+       "accounts",
+       "cards",
+       "openings",
+       "journal",
+       "documents",
+       "receipts",
+       "items",
+       "stock-count",
+       "bank"
+      ],
+      "type": "string"
+     },
+     "path": {
+      "description": "קובץ xls, xlsx או טקסט מופרד",
+      "type": "string"
+     },
+     "save": {
+      "description": "שם התבנית",
+      "type": "string"
+     },
+     "set": {
+      "description": "שיוך בצורה עמודה=שדה, ולביטול שיוך עמודה=-. אפשר לחזור על האפשרות",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "path",
+     "save"
+    ],
+    "type": "object"
+   },
+   "name": "import_map"
+  },
+  {
+   "description": "רשימת התבניות",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "import_template_list"
+  },
+  {
+   "description": "השיוכים של תבנית",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "name": {
+      "description": "שם התבנית",
+      "type": "string"
+     }
+    },
+    "required": [
+     "name"
+    ],
+    "type": "object"
+   },
+   "name": "import_template_show"
+  },
+  {
+   "description": "ביצוע תוכנית שהתקבלה מ-preview",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "plan": {
+      "description": "מספר התוכנית",
+      "type": "string"
+     }
+    },
+    "required": [
+     "plan"
+    ],
+    "type": "object"
+   },
+   "name": "import_run"
+  },
+  {
+   "description": "ריצות הייבוא של העסק",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "import_list"
+  },
+  {
+   "description": "הדוח של ריצת ייבוא",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "run": {
+      "description": "מספר הריצה",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "run"
+    ],
+    "type": "object"
+   },
+   "name": "import_show"
+  },
+  {
+   "description": "ביטול ריצת ייבוא",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "run": {
+      "description": "מספר הריצה",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "run"
+    ],
+    "type": "object"
+   },
+   "name": "import_undo"
+  },
+  {
+   "description": "כרטסת חשבון לתקופה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "account_code": {
+      "description": "קוד החשבון",
+      "type": "integer"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "csv": {
+      "description": "קובץ ה-CSV לכתיבה",
+      "type": "string"
+     },
+     "force": {
+      "description": "החלפת קובץ CSV קיים",
+      "type": "boolean"
+     },
+     "from": {
+      "description": "מתאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "to": {
+      "description": "עד תאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "account_code",
+     "from",
+     "to",
+     "csv"
+    ],
+    "type": "object"
+   },
+   "name": "export_ledger"
+  },
+  {
+   "description": "התאמת כרטסת לתאריך",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "account_code": {
+      "description": "קוד החשבון",
+      "type": "integer"
+     },
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "csv": {
+      "description": "קובץ ה-CSV לכתיבה",
+      "type": "string"
+     },
+     "force": {
+      "description": "החלפת קובץ CSV קיים",
+      "type": "boolean"
+     },
+     "to": {
+      "description": "נכון לתאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "account_code",
+     "to",
+     "csv"
+    ],
+    "type": "object"
+   },
+   "name": "export_card-match"
+  },
+  {
+   "description": "מאזן בוחן לתקופה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "csv": {
+      "description": "קובץ ה-CSV לכתיבה",
+      "type": "string"
+     },
+     "force": {
+      "description": "החלפת קובץ CSV קיים",
+      "type": "boolean"
+     },
+     "from": {
+      "description": "מתאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "to": {
+      "description": "עד תאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "from",
+     "to",
+     "csv"
+    ],
+    "type": "object"
+   },
+   "name": "export_trial-balance"
+  },
+  {
+   "description": "רשימת הלקוחות והספקים",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "csv": {
+      "description": "קובץ ה-CSV לכתיבה",
+      "type": "string"
+     },
+     "force": {
+      "description": "החלפת קובץ CSV קיים",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "csv"
+    ],
+    "type": "object"
+   },
+   "name": "export_customers"
+  },
+  {
+   "description": "דוח רווח והפסד לתקופה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "csv": {
+      "description": "קובץ ה-CSV לכתיבה",
+      "type": "string"
+     },
+     "force": {
+      "description": "החלפת קובץ CSV קיים",
+      "type": "boolean"
+     },
+     "from": {
+      "description": "מתאריך (YYYY-MM-DD)",
+      "type": "string"
+     },
+     "to": {
+      "description": "עד תאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "from",
+     "to",
+     "csv"
+    ],
+    "type": "object"
+   },
+   "name": "export_pnl"
+  },
+  {
+   "description": "דוח מע\"מ לחודש או לשנה",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "csv": {
+      "description": "קובץ ה-CSV לכתיבה",
+      "type": "string"
+     },
+     "force": {
+      "description": "החלפת קובץ CSV קיים",
+      "type": "boolean"
+     },
+     "month": {
+      "description": "חודש 1-12 (ללא חודש: כל השנה)",
+      "type": "integer"
+     },
+     "year": {
+      "description": "שנה",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "year",
+     "csv"
+    ],
+    "type": "object"
+   },
+   "name": "export_vat"
+  },
+  {
+   "description": "ריכוז תרומות שנתי לפי תורם",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "csv": {
+      "description": "קובץ ה-CSV לכתיבה",
+      "type": "string"
+     },
+     "customer": {
+      "description": "תורם אחד בלבד",
+      "type": "integer"
+     },
+     "force": {
+      "description": "החלפת קובץ CSV קיים",
+      "type": "boolean"
+     },
+     "year": {
+      "description": "שנת המס",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "year",
+     "csv"
+    ],
+    "type": "object"
+   },
+   "name": "export_donations"
+  },
+  {
+   "description": "דוח גיול יתרות לתאריך",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "book": {
+      "description": "מספר העסק שספרו נבחר",
+      "type": "string"
+     },
+     "csv": {
+      "description": "קובץ ה-CSV לכתיבה",
+      "type": "string"
+     },
+     "force": {
+      "description": "החלפת קובץ CSV קיים",
+      "type": "boolean"
+     },
+     "to": {
+      "description": "נכון לתאריך (YYYY-MM-DD)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "to",
+     "csv"
+    ],
+    "type": "object"
+   },
+   "name": "export_aging"
+  }
+ ]
+}

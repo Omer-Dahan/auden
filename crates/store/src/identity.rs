@@ -11,6 +11,8 @@ pub enum Channel {
     Ui,
     Cli,
     Mcp,
+    /// A connection opened for the AI, whichever program holds it.
+    Ai,
 }
 
 impl Channel {
@@ -19,6 +21,7 @@ impl Channel {
             Self::Ui => "ui",
             Self::Cli => "cli",
             Self::Mcp => "mcp",
+            Self::Ai => "ai",
         }
     }
 }
@@ -38,14 +41,19 @@ pub(crate) struct Actor {
 }
 
 impl Actor {
+    /// The operating system user, through the program's own channel.
     pub(crate) fn current() -> Self {
+        Self::through(CHANNEL.get().copied())
+    }
+
+    pub(crate) fn through(channel: Option<Channel>) -> Self {
         Self {
             os_user: std::env::var("USER")
                 .or_else(|_| std::env::var("USERNAME"))
                 .ok()
                 .map(|name| name.trim().to_owned())
                 .filter(|name| !name.is_empty()),
-            channel: CHANNEL.get().copied(),
+            channel,
         }
     }
 

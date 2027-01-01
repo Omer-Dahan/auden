@@ -545,6 +545,7 @@ dependencies = [
  "chrono",
  "clap",
  "rust_xlsxwriter",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.27",
  "zip",
