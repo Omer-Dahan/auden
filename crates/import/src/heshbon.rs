@@ -4,6 +4,9 @@
 //! A file that cannot be read is refused, naming the record. A movement that can be read but
 //! does not add up gives blocking issues.
 //!
+//! Amounts are written in agorot. A movement record may hold one side only, so consecutive
+//! records make one voucher, which closes when its debits equal its credits.
+//!
 //! `HESHIN.PRM` holds the record size on its first line, and on line n the position of field n
 //! of the published table: either the 1 based first position, or the first and last positions.
 //! Zero or an empty line means the field is absent. Only the account key (line 2, 15
@@ -17,7 +20,7 @@ use std::path::{Path, PathBuf};
 use auden_core::account::{Account, AccountType, Side};
 use auden_core::import::{Digest, ImportBatch, Issue, Row, Section, Severity, Source};
 use auden_core::journal::{EntryStatus, JournalEntry, JournalLine};
-use auden_core::money::{format_agorot, parse_agorot};
+use auden_core::money::format_agorot;
 use chrono::NaiveDate;
 
 use crate::encoding::{self, Charset};
@@ -145,6 +148,7 @@ pub fn read_movements(
         };
         reader.movement(record.number, movement);
     }
+    reader.unclosed_voucher();
     if declared != 0 && declared != found {
         return Err(HeshbonError::Count {
             file: file.name.clone(),
@@ -301,25 +305,14 @@ impl Record<'_> {
             .flatten()
     }
 
-    /// A shekel or foreign amount in agorot. Blank is zero.
+    /// A shekel or foreign amount, written as signed whole agorot. Blank is zero.
     fn amount(&self, start: usize) -> Result<i64, HeshbonError> {
         let field = self.text(start, 12);
         if field.is_empty() {
             return Ok(0);
         }
-        let (sign, digits) = match field.strip_prefix('-') {
-            Some(digits) => (-1, digits),
-            None => (1, field.strip_prefix('+').unwrap_or(&field)),
-        };
-        // Programs write `.50` for half a shekel.
-        let digits = if digits.starts_with('.') {
-            format!("0{digits}")
-        } else {
-            digits.to_owned()
-        };
-        parse_agorot(&digits)
-            .map(|value| sign * value)
-            .map_err(|_| self.corrupt(format!("סכום לא תקין בעמדה {start}")))
+        let invalid = || self.corrupt(format!("סכום לא תקין בעמדה {start}"));
+        field.parse().map_err(|_| invalid())
     }
 
     /// A DDMMYY date. `None` when the field is blank or zeros.
@@ -369,11 +362,16 @@ impl Movement {
             amount,
             foreign,
         };
+        let mut postings = vec![posting(Side::Debit, 1), posting(Side::Credit, 9)];
+        // A record of one side leaves the other account empty, and the amount is not its own.
+        if postings.iter().any(|p| !is_blank(&p.account)) {
+            postings.retain(|p| !is_blank(&p.account));
+        }
         Ok(Self {
             date: movement_date(record, 22, 33)?,
             reference: record.text(17, 5),
             details: record.text(54, 22),
-            postings: vec![posting(Side::Debit, 1), posting(Side::Credit, 9)],
+            postings,
         })
     }
 
@@ -506,8 +504,26 @@ struct Reader {
     batch: ImportBatch,
     issues: Vec<Issue>,
     digest: Digest,
-    /// Movements seen per reference, which numbers them.
+    /// Vouchers seen per reference, which numbers them.
     numbers: BTreeMap<String, u32>,
+    /// The voucher whose debits do not yet equal its credits.
+    open: Option<Voucher>,
+    /// Account cards kept, by key, with the record that holds each.
+    cards: BTreeMap<String, usize>,
+}
+
+/// Consecutive movement records, gathered until they balance.
+struct Voucher {
+    /// Number of the first record.
+    first: usize,
+    date: NaiveDate,
+    latest: NaiveDate,
+    reference: String,
+    details: String,
+    lines: Vec<JournalLine>,
+    debit: i64,
+    credit: i64,
+    issues: Vec<(Severity, String)>,
 }
 
 impl Reader {
@@ -517,6 +533,8 @@ impl Reader {
             issues: Vec::new(),
             digest: Digest::default(),
             numbers: BTreeMap::new(),
+            open: None,
+            cards: BTreeMap::new(),
         }
     }
 
@@ -541,44 +559,52 @@ impl Reader {
     }
 
     fn movement(&mut self, record: usize, movement: Movement) {
-        let reference = if movement.reference.is_empty() {
-            format!("רשומה {record}")
-        } else {
-            movement.reference
-        };
-        let number = self.numbers.entry(reference.clone()).or_default();
-        *number += 1;
-        let number = *number;
-        let key = format!("{}:{reference}:{number}", movement.date);
+        let voucher = self.open.get_or_insert_with(|| Voucher {
+            first: record,
+            date: movement.date,
+            latest: movement.date,
+            reference: String::new(),
+            details: String::new(),
+            lines: Vec::new(),
+            debit: 0,
+            credit: 0,
+            issues: Vec::new(),
+        });
+        voucher.date = voucher.date.min(movement.date);
+        voucher.latest = voucher.latest.max(movement.date);
+        if voucher.reference.is_empty() {
+            voucher.reference = movement.reference;
+        }
+        if voucher.details.is_empty() {
+            voucher.details = movement.details;
+        }
 
         let mut problems = Vec::new();
-        let mut lines = Vec::new();
-        let (mut debit, mut credit) = (0_i64, 0_i64);
-        for posting in &movement.postings {
-            match posting.side {
-                Side::Debit => debit += posting.amount,
-                Side::Credit => credit += posting.amount,
-            }
-        }
         for (side, label) in [(Side::Debit, "חובה"), (Side::Credit, "זכות")] {
             let mut of_side = movement.postings.iter().filter(|p| p.side == side);
-            if of_side.clone().all(|p| is_blank(&p.account)) {
-                problems.push(format!("חסר חשבון {label}"));
-            } else if of_side.any(|p| is_blank(&p.account) && p.amount != 0) {
+            if of_side.any(|p| is_blank(&p.account) && p.amount != 0) {
                 problems.push(format!("יש סכום {label} בלי חשבון"));
             }
         }
         if movement.postings.iter().all(|p| p.amount == 0) {
             problems.push("חסר סכום".to_owned());
-        } else if debit != credit {
-            problems.push(format!(
-                "התנועה אינה מאוזנת: חובה {}, זכות {}",
-                format_agorot(debit),
-                format_agorot(credit)
-            ));
         }
         for posting in &movement.postings {
-            if is_blank(&posting.account) || posting.amount == 0 {
+            if posting.amount == 0 {
+                continue;
+            }
+            // A negative amount is the same line on the other side.
+            let side = match (posting.side, posting.amount < 0) {
+                (Side::Debit, false) | (Side::Credit, true) => Side::Debit,
+                _ => Side::Credit,
+            };
+            // An amount without an account still counts, so that the vouchers after it
+            // keep their bounds.
+            match side {
+                Side::Debit => voucher.debit += posting.amount.abs(),
+                Side::Credit => voucher.credit += posting.amount.abs(),
+            }
+            if is_blank(&posting.account) {
                 continue;
             }
             let code = account_code(&posting.account);
@@ -586,12 +612,7 @@ impl Reader {
                 // The key itself is free text in a foreign file, so it is not quoted.
                 problems.push("מפתח החשבון אינו מספר".to_owned());
             }
-            // A negative amount is the same line on the other side.
-            let side = match (posting.side, posting.amount < 0) {
-                (Side::Debit, false) | (Side::Credit, true) => Side::Debit,
-                _ => Side::Credit,
-            };
-            lines.push(JournalLine {
+            voucher.lines.push(JournalLine {
                 account: code.unwrap_or(0),
                 side,
                 amount: posting.amount.abs(),
@@ -603,21 +624,63 @@ impl Reader {
         }
         for problem in problems {
             let message = format!("רשומה {record}: {problem}");
-            self.issue(Section::Entry, &key, Severity::Blocking, message);
+            voucher.issues.push((Severity::Blocking, message));
         }
         if movement.postings.iter().any(|p| p.foreign != 0) {
             let message = format!("רשומה {record}: סכום המט\"ח אינו נשמר, נרשם הסכום בשקלים");
-            self.issue(Section::Entry, &key, Severity::Warning, message);
+            voucher.issues.push((Severity::Warning, message));
+        }
+        if voucher.debit == voucher.credit {
+            self.close_voucher();
+        }
+    }
+
+    /// Blocks on a voucher that the end of the file leaves unbalanced.
+    fn unclosed_voucher(&mut self) {
+        if let Some(voucher) = &mut self.open {
+            let message = format!(
+                "רשומה {}: התנועה אינה מאוזנת עד סוף הקובץ: חובה {}, זכות {}",
+                voucher.first,
+                format_agorot(voucher.debit),
+                format_agorot(voucher.credit)
+            );
+            voucher.issues.push((Severity::Blocking, message));
+            self.close_voucher();
+        }
+    }
+
+    fn close_voucher(&mut self) {
+        let Some(mut voucher) = self.open.take() else {
+            return;
+        };
+        let reference = if voucher.reference.is_empty() {
+            format!("רשומה {}", voucher.first)
+        } else {
+            voucher.reference
+        };
+        let number = self.numbers.entry(reference.clone()).or_default();
+        *number += 1;
+        let number = *number;
+        let key = format!("{}:{reference}:{number}", voucher.date);
+        if voucher.date != voucher.latest {
+            let message = format!(
+                "רשומה {}: שורות הפקודה בתאריכים שונים. הפקודה נקלטת בתאריך המוקדם",
+                voucher.first
+            );
+            voucher.issues.push((Severity::Warning, message));
+        }
+        for (severity, message) in voucher.issues {
+            self.issue(Section::Entry, &key, severity, message);
         }
         self.batch.entries.push(Row {
             key,
             value: JournalEntry {
-                date: movement.date,
+                date: voucher.date,
                 reference,
                 number,
-                description: movement.details,
+                description: voucher.details,
                 status: EntryStatus::Open,
-                lines,
+                lines: voucher.lines,
             },
         });
     }
@@ -625,6 +688,19 @@ impl Reader {
     fn account(&mut self, record: &Record<'_>, parameters: &Parameters) {
         let read = |(start, length)| record.text(start, length);
         let key = read(parameters.key);
+        // A key of zeros is the empty card an export keeps as a template.
+        if !key.is_empty() && is_blank(&key) {
+            return;
+        }
+        if let Some(&kept) = self.cards.get(&key) {
+            let message = format!(
+                "רשומה {}: מפתח החשבון כבר מופיע ברשומה {kept}. הכרטיס לא נקלט",
+                record.number
+            );
+            self.issue(Section::Account, &key, Severity::Warning, message);
+            return;
+        }
+        self.cards.insert(key.clone(), record.number);
         let code = account_code(&key);
         if code.is_none() {
             let message = format!(

@@ -94,7 +94,7 @@ fn blocking(reading: &Reading) -> Vec<&Issue> {
 
 #[test]
 fn short_layout_is_read() {
-    let reading = read(&movements(90, "1", &[short("      117.50")])).unwrap();
+    let reading = read(&movements(90, "1", &[short("+00000011750")])).unwrap();
     assert_eq!(reading.summary.layout, Layout::ShortMovements);
     assert_eq!(reading.summary.encoding, TextEncoding::Windows1255);
     assert_eq!(reading.summary.records, 1);
@@ -117,7 +117,7 @@ fn short_layout_is_read() {
 
 #[test]
 fn detailed_layout_is_read_and_a_zero_count_is_unknown() {
-    let balanced = detailed(["100.00", "17.00"], ["117.00", ""]);
+    let balanced = detailed(["10000", "1700"], ["11700", ""]);
     let reading = read(&movements(180, "0", &[balanced])).unwrap();
     assert_eq!(reading.summary.layout, Layout::DetailedMovements);
     assert!(blocking(&reading).is_empty());
@@ -128,29 +128,112 @@ fn detailed_layout_is_read_and_a_zero_count_is_unknown() {
 }
 
 #[test]
-fn one_agora_moved_is_unbalanced() {
-    let moved = detailed(["100.01", "17.00"], ["117.00", ""]);
-    let reading = read(&movements(180, "1", &[moved])).unwrap();
+fn an_amount_is_whole_agorot() {
+    let reading = read(&movements(90, "1", &[short("+00000061500")])).unwrap();
+    assert_eq!(reading.batch.entries[0].value.lines[0].amount, 61_500);
+    let error = read(&movements(90, "1", &[short("615.00")])).unwrap_err();
+    assert!(matches!(error, HeshbonError::Corrupt { record: 2, .. }));
+}
+
+/// A detailed record of one side.
+fn one_side(account: usize, amount: usize, key: &str, value: &str) -> String {
+    let fields = [
+        (4, "88"),
+        (9, "050226"),
+        (20, "050226"),
+        (account, key),
+        (amount, value),
+    ];
+    record(180, &fields)
+}
+
+fn debit(value: &str) -> String {
+    one_side(51, 83, "5000", value)
+}
+
+fn credit(value: &str) -> String {
+    one_side(67, 107, "2000", value)
+}
+
+fn lines(reading: &Reading, entry: usize) -> Vec<(u32, Side, i64)> {
+    reading.batch.entries[entry]
+        .value
+        .lines
+        .iter()
+        .map(|line| (line.account, line.side, line.amount))
+        .collect()
+}
+
+#[test]
+fn one_sided_records_close_into_one_voucher() {
+    let records = [debit("+00000061500"), credit("+00000061500")];
+    let reading = read(&movements(180, "2", &records)).unwrap();
+    assert!(reading.issues.is_empty());
+    assert!(reading.batch.validate().is_empty());
+    assert_eq!(reading.summary.records, 2);
+    assert_eq!(reading.batch.entries.len(), 1);
+    assert_eq!(
+        lines(&reading, 0),
+        [(5000, Side::Debit, 61_500), (2000, Side::Credit, 61_500)]
+    );
+}
+
+#[test]
+fn one_sided_short_records_close_too() {
+    let side = |at| record(90, &[(at, "1001"), (22, "050226"), (39, "500")]);
+    let reading = read(&movements(90, "2", &[side(1), side(9)])).unwrap();
+    assert!(reading.issues.is_empty());
+    assert_eq!(reading.batch.entries.len(), 1);
+    assert_eq!(
+        lines(&reading, 0),
+        [(1001, Side::Debit, 500), (1001, Side::Credit, 500)]
+    );
+}
+
+#[test]
+fn a_voucher_may_have_many_lines() {
+    let records = [
+        debit("10000"),
+        credit("4000"),
+        credit("6000"),
+        debit("700"),
+        credit("700"),
+    ];
+    let reading = read(&movements(180, "5", &records)).unwrap();
+    assert!(reading.issues.is_empty());
+    assert!(reading.batch.validate().is_empty());
+    assert_eq!(reading.batch.entries.len(), 2);
+    assert_eq!(lines(&reading, 0).len(), 3);
+    assert_eq!(lines(&reading, 1).len(), 2);
+    assert_ne!(reading.batch.entries[0].key, reading.batch.entries[1].key);
+}
+
+#[test]
+fn an_unclosed_tail_blocks() {
+    let records = [debit("500"), credit("500"), debit("10001"), credit("10000")];
+    let reading = read(&movements(180, "4", &records)).unwrap();
     let issues = blocking(&reading);
     assert_eq!(issues.len(), 1);
     assert!(issues[0].message.contains("אינה מאוזנת"));
-    assert_eq!(issues[0].key, reading.batch.entries[0].key);
+    assert!(issues[0].message.contains("רשומה 4"));
+    assert_eq!(issues[0].key, reading.batch.entries[1].key);
 }
 
 #[test]
 fn missing_account_and_amount_block() {
-    let no_account = record(90, &[(1, "1001"), (22, "050226"), (39, "5.00")]);
+    let no_account = record(90, &[(22, "050226"), (39, "500")]);
     let no_amount = short("");
     let reading = read(&movements(90, "2", &[no_account, no_amount])).unwrap();
     let messages: Vec<_> = blocking(&reading).iter().map(|i| &i.message).collect();
-    assert_eq!(messages.len(), 2);
-    assert!(messages[0].contains("חסר חשבון זכות"));
-    assert!(messages[1].contains("חסר סכום"));
+    assert_eq!(messages.len(), 3);
+    assert!(messages[0].contains("חובה בלי חשבון"));
+    assert!(messages[1].contains("זכות בלי חשבון"));
+    assert!(messages[2].contains("חסר סכום"));
 }
 
 #[test]
 fn a_count_that_disagrees_is_refused() {
-    let error = read(&movements(90, "2", &[short("1.00")])).unwrap_err();
+    let error = read(&movements(90, "2", &[short("100")])).unwrap_err();
     assert!(matches!(
         error,
         HeshbonError::Count {
@@ -165,7 +248,7 @@ fn a_count_that_disagrees_is_refused() {
 #[test]
 fn a_short_line_and_an_unknown_shape_are_refused() {
     let cut = record(89, &[(1, "1001")]);
-    let error = read(&movements(90, "2", &[short("1.00"), cut])).unwrap_err();
+    let error = read(&movements(90, "2", &[short("100"), cut])).unwrap_err();
     assert!(matches!(error, HeshbonError::Corrupt { record: 3, .. }));
 
     let error = read(&movements(100, "0", &[])).unwrap_err();
@@ -179,7 +262,7 @@ fn a_short_line_and_an_unknown_shape_are_refused() {
 
 #[test]
 fn the_caller_names_another_encoding() {
-    let text = record(90, &[(1, "  0")]) + &short("1.00");
+    let text = record(90, &[(1, "  0")]) + &short("100");
     let (_folder, path) = folder(&[("MOVEIN.DAT", text.as_bytes())]);
     let reading = read_movements(&path, Some(TextEncoding::Utf8)).unwrap();
     assert_eq!(reading.summary.encoding, TextEncoding::Utf8);
@@ -210,6 +293,34 @@ fn accounts_are_read_by_their_parameter_file() {
     assert_eq!(account.code, 1001);
     assert_eq!(account.name, "קופה ראשית");
     assert_eq!(account.report_section, "810");
+}
+
+#[test]
+fn the_template_card_is_skipped_and_a_repeated_key_is_warned() {
+    let card = |key, name| record(80, &[(1, key), (16, name)]);
+    let cards = [
+        card("0", "תבנית"),
+        card("7056", "ראשון"),
+        card("7056", "שני"),
+        card("7056", "שלישי"),
+    ]
+    .concat();
+    let (_folder, path) = folder(&[
+        ("HESHIN.DAT", &cp1255(&cards)),
+        ("heshin.prm", parameters().as_bytes()),
+    ]);
+    let reading = read_accounts(&path, None).unwrap();
+    assert!(blocking(&reading).is_empty());
+    assert_eq!(reading.batch.accounts.len(), 1);
+    assert_eq!(reading.batch.accounts[0].value.name, "ראשון");
+    assert!(reading.issues.iter().all(|issue| issue.key == "7056"));
+    let repeated: Vec<_> = reading
+        .issues
+        .iter()
+        .filter(|issue| issue.message.contains("כבר מופיע ברשומה 2"))
+        .map(|issue| issue.message.split(':').next().unwrap())
+        .collect();
+    assert_eq!(repeated, ["רשומה 3", "רשומה 4"]);
 }
 
 #[test]

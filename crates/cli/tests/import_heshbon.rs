@@ -46,8 +46,8 @@ fn movements(detailed: bool) -> String {
         };
         let slots: Vec<_> = (0..8).map(|i| (83 + 12 * i, nines.as_str())).collect();
         record(180, &[(1, "0")])
-            + &movement("1001", "4000", "+100.00")
-            + &movement("4000", "1001", "+17.50")
+            + &movement("1001", "4000", "+00000010000")
+            + &movement("4000", "1001", "+00000001750")
             + &record(180, &slots)
     } else {
         let movement = |debit: &str, credit: &str, amount: &str| {
@@ -63,8 +63,8 @@ fn movements(detailed: bool) -> String {
             )
         };
         record(90, &[(1, "0")])
-            + &movement("1001", "4000", "100.00")
-            + &movement("4000", "1001", "17.50")
+            + &movement("1001", "4000", "10000")
+            + &movement("4000", "1001", "1750")
             + &record(90, &[(39, &nines), (76, &nines)])
     }
 }
