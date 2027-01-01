@@ -250,6 +250,9 @@ fn expected() -> ImportBatch {
         side,
         amount,
         project: None,
+        value_date: None,
+        second_reference: None,
+        sort_code: None,
     };
     let entry = |key: &str, number, reference: &str, lines| {
         row(
