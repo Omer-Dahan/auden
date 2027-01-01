@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use auden_core::business::{Business, BusinessNumber, BusinessType};
 use auden_core::import::{Digest, ImportBatch, Issue, Mapping, Section, Severity};
 use auden_import::columns::MappingError;
+use auden_import::heshbon::HeshbonError;
 use auden_import::sa12::Sa12Error;
 use auden_import::table::TableError;
 use auden_import::uniform::{self, Summary, UniformError};
@@ -24,6 +25,7 @@ use crate::journal::CliError;
 use legacy::Kind;
 use tables::{TableRun, TemplateCommand};
 
+mod heshbon;
 mod legacy;
 mod tables;
 
@@ -86,6 +88,16 @@ pub enum Refusal {
     UnknownField(String, String),
     #[error("בקובץ אין שורת כותרות, ולכן אי אפשר לשמור לו תבנית")]
     NoHeaderTemplate,
+    #[error(transparent)]
+    Heshbon(#[from] HeshbonError),
+    #[error("מתיקיית חשבשבת אפשר לייבא רק לעסק חדש (--into new)")]
+    HeshbonIntoCurrent,
+    #[error("בתיקיית חשבשבת יש לציין את מספר העסק ואת שמו: --number ו---name")]
+    HeshbonBusiness,
+    #[error("האפשרויות --number ו---name מתאימות לתיקיית חשבשבת בלבד")]
+    NotHeshbon,
+    #[error("ביצוע ייבוא מתיקיית חשבשבת עדיין אינו נתמך, ודבר לא נשמר")]
+    HeshbonRun,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -109,7 +121,7 @@ pub enum ImportCommand {
     /// סריקת מקור: מבנה, עסק, שנים ומספר רשומות
     #[command(help_template = TEMPLATE, override_usage = "auden import scan <מקור>")]
     Scan {
-        /// תיקיית קובצי המבנה האחיד, או קובץ מסד נתונים של SQL Anywhere
+        /// תיקיית קובצי המבנה האחיד, תיקיית ייצוא של חשבשבת, או קובץ מסד נתונים של SQL Anywhere
         #[arg(value_name = "מקור")]
         path: PathBuf,
     },
@@ -169,7 +181,7 @@ pub enum ImportCommand {
 
 #[derive(Args)]
 pub struct PreviewArgs {
-    /// תיקיית מבנה אחיד, קובץ SQL Anywhere, או קובץ xls, xlsx או טקסט מופרד
+    /// תיקיית מבנה אחיד או ייצוא חשבשבת, קובץ SQL Anywhere, או קובץ xls, xlsx או טקסט מופרד
     #[arg(value_name = "מקור")]
     path: PathBuf,
     /// סוג הנתונים בקובץ טבלה, במקום הזיהוי האוטומטי
@@ -192,6 +204,12 @@ pub struct PreviewArgs {
         hide_default_value = true
     )]
     scope: Scope,
+    /// מספר העסק החדש, לתיקיית חשבשבת
+    #[arg(long, value_name = "מספר")]
+    number: Option<String>,
+    /// שם העסק החדש, לתיקיית חשבשבת
+    #[arg(long, value_name = "שם")]
+    name: Option<String>,
 }
 
 /// One year, or a range of them.
@@ -338,6 +356,12 @@ impl Request {
 pub fn run(command: ImportCommand, db_path: &Path, book: Option<&str>) -> Result<(), CliError> {
     match command {
         ImportCommand::Scan { path } => scan(&path),
+        ImportCommand::Preview(args) if heshbon::is_export(&args.path) => {
+            heshbon::preview(args, db_path)
+        }
+        ImportCommand::Preview(args) if args.number.is_some() || args.name.is_some() => {
+            Err(Refusal::NotHeshbon.into())
+        }
         ImportCommand::Preview(args) if args.path.is_dir() => preview(args, db_path, book),
         ImportCommand::Preview(args) => match legacy::kind(&args.path) {
             Kind::Legacy => legacy::preview(args, db_path),
@@ -411,6 +435,9 @@ fn scan(path: &Path) -> Result<(), CliError> {
             Kind::SqlServer => Err(Refusal::SqlServer.into()),
             Kind::Other => Err(Refusal::UnknownSource.into()),
         };
+    }
+    if heshbon::is_export(path) {
+        return heshbon::scan(path);
     }
     let reading = uniform::read(path).map_err(Refusal::from)?;
     let summary = &reading.summary;
@@ -577,6 +604,9 @@ fn execute(token: &str, db_path: &Path) -> Result<(), CliError> {
     let file = plan_folder(db_path).join(token);
     let text = fs::read_to_string(&file).map_err(|_| Refusal::UnknownPlan)?;
     let request = Request::decode(&text).ok_or(Refusal::UnknownPlan)?;
+    if heshbon::is_export(&request.path) {
+        return Err(Refusal::HeshbonRun.into());
+    }
     if request.table.is_none() && legacy::is_legacy(&request.path) {
         legacy::execute(&request, token, db_path)?;
         fs::remove_file(&file)?;

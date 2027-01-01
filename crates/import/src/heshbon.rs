@@ -88,14 +88,28 @@ pub struct Summary {
     pub records: usize,
 }
 
-/// Reads a `MOVEIN.DAT`. The layout is told by the record length. Text is Windows-1255 unless
-/// `encoding` says otherwise.
+/// A closing record, which some exports add, has this in every amount slot.
+const TRAILER_AMOUNT: &str = "999999999999";
+
+/// DOS exports write Hebrew in CP862 and Windows ones in Windows-1255. The two keep the
+/// letters in different byte ranges, so the more frequent range tells them apart.
+fn detect(bytes: &[u8]) -> TextEncoding {
+    let count = |from, to| bytes.iter().filter(|&&b| b >= from && b <= to).count();
+    if count(0x80, 0x9A) > count(0xE0, 0xFA) {
+        TextEncoding::Cp862
+    } else {
+        TextEncoding::Windows1255
+    }
+}
+
+/// Reads a `MOVEIN.DAT`. The layout is told by the record length. The encoding is told by the
+/// text unless `encoding` says otherwise.
 pub fn read_movements(
     path: &Path,
     encoding: Option<TextEncoding>,
 ) -> Result<Reading, HeshbonError> {
-    let encoding = encoding.unwrap_or(TextEncoding::Windows1255);
     let file = File::load(path)?;
+    let encoding = encoding.unwrap_or_else(|| detect(&file.bytes));
     let raw = file.lines();
     let first = raw.first().copied().unwrap_or_default();
     let length = first.len();
@@ -115,10 +129,15 @@ pub fn read_movements(
 
     let mut reader = Reader::new();
     reader.digest(&opening);
+    let mut found = raw.len() - 1;
     for (index, bytes) in raw.iter().enumerate().skip(1) {
         let record = file.record(index + 1, bytes, encoding)?;
         record.expect_length(size)?;
         reader.digest(&record);
+        if index == raw.len() - 1 && record.is_trailer(layout) {
+            found -= 1;
+            continue;
+        }
         let movement = if layout == Layout::ShortMovements {
             Movement::short(&record)?
         } else {
@@ -126,7 +145,6 @@ pub fn read_movements(
         };
         reader.movement(record.number, movement);
     }
-    let found = raw.len() - 1;
     if declared != 0 && declared != found {
         return Err(HeshbonError::Count {
             file: file.name.clone(),
@@ -140,9 +158,9 @@ pub fn read_movements(
 
 /// Reads a `HESHIN.DAT` by the `HESHIN.PRM` that stands next to it.
 pub fn read_accounts(path: &Path, encoding: Option<TextEncoding>) -> Result<Reading, HeshbonError> {
-    let encoding = encoding.unwrap_or(TextEncoding::Windows1255);
     let parameters = Parameters::load(path)?;
     let file = File::load(path)?;
+    let encoding = encoding.unwrap_or_else(|| detect(&file.bytes));
     let mut reader = Reader::new();
     let raw = file.lines();
     for (index, bytes) in raw.iter().enumerate() {
@@ -199,7 +217,18 @@ impl File {
             TextEncoding::Utf8 | TextEncoding::Utf8Bom => encoding::decode(bytes, Charset::Utf8),
             TextEncoding::Windows1255 => bytes.iter().map(|&b| encoding::cp1255(b)).collect(),
             TextEncoding::Iso8859_8 => encoding::decode(bytes, Charset::Iso8859_8),
-            TextEncoding::Cp862 => encoding::decode(bytes, Charset::Cp862),
+            // Stray drawing characters turn up in free text. An amount or a date that holds
+            // one is still refused.
+            TextEncoding::Cp862 => Some(
+                bytes
+                    .iter()
+                    .map(|&b| {
+                        encoding::decode(&[b], Charset::Cp862)
+                            .and_then(|text| text.chars().next())
+                            .unwrap_or(char::REPLACEMENT_CHARACTER)
+                    })
+                    .collect(),
+            ),
         };
         let corrupt = |reason: &str| HeshbonError::Corrupt {
             file: self.name.clone(),
@@ -246,6 +275,16 @@ impl Record<'_> {
         field.trim().to_owned()
     }
 
+    fn is_trailer(&self, layout: Layout) -> bool {
+        let slots: &[usize] = match layout {
+            Layout::ShortMovements => &[39, 76],
+            _ => &[83, 95, 107, 119, 131, 143, 155, 167],
+        };
+        slots
+            .iter()
+            .all(|&start| self.text(start, 12) == TRAILER_AMOUNT)
+    }
+
     /// The movement count of an opening record, `None` when this is not such a record.
     fn opening_count(&self) -> Option<usize> {
         let body = self.chars.strip_suffix(&['\r', '\n'])?;
@@ -254,7 +293,7 @@ impl Record<'_> {
             return None;
         }
         let count: String = count.iter().collect();
-        let digits = count.trim_start();
+        let digits = count.trim();
         digits
             .bytes()
             .all(|b| b.is_ascii_digit())
@@ -270,7 +309,7 @@ impl Record<'_> {
         }
         let (sign, digits) = match field.strip_prefix('-') {
             Some(digits) => (-1, digits),
-            None => (1, field.as_str()),
+            None => (1, field.strip_prefix('+').unwrap_or(&field)),
         };
         // Programs write `.50` for half a shekel.
         let digits = if digits.starts_with('.') {
@@ -544,7 +583,8 @@ impl Reader {
             }
             let code = account_code(&posting.account);
             if code.is_none() {
-                problems.push(format!("מפתח החשבון {} אינו מספר", posting.account));
+                // The key itself is free text in a foreign file, so it is not quoted.
+                problems.push("מפתח החשבון אינו מספר".to_owned());
             }
             // A negative amount is the same line on the other side.
             let side = match (posting.side, posting.amount < 0) {

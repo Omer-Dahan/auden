@@ -5648,7 +5648,7 @@
       "type": "string"
      },
      "path": {
-      "description": "תיקיית קובצי המבנה האחיד, או קובץ מסד נתונים של SQL Anywhere",
+      "description": "תיקיית קובצי המבנה האחיד, תיקיית ייצוא של חשבשבת, או קובץ מסד נתונים של SQL Anywhere",
       "type": "string"
      }
     },
@@ -5691,8 +5691,16 @@
       ],
       "type": "string"
      },
+     "name": {
+      "description": "שם העסק החדש, לתיקיית חשבשבת",
+      "type": "string"
+     },
+     "number": {
+      "description": "מספר העסק החדש, לתיקיית חשבשבת",
+      "type": "string"
+     },
      "path": {
-      "description": "תיקיית מבנה אחיד, קובץ SQL Anywhere, או קובץ xls, xlsx או טקסט מופרד",
+      "description": "תיקיית מבנה אחיד או ייצוא חשבשבת, קובץ SQL Anywhere, או קובץ xls, xlsx או טקסט מופרד",
       "type": "string"
      },
      "scope": {
