@@ -12,7 +12,7 @@
 //! Zero or an empty line means the field is absent. Only the account key (line 2, 15
 //! characters), the name (line 3, 50) and the sort code (line 4, 9) are read.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -174,6 +174,54 @@ pub fn read_accounts(path: &Path, encoding: Option<TextEncoding>) -> Result<Read
         reader.account(&record, &parameters);
     }
     Ok(reader.finish(Layout::Accounts, encoding, raw.len()))
+}
+
+/// Adds a placeholder account for each one that the movements use and the cards lack, and
+/// returns a warning for each. `batch` holds both the cards and the movements.
+pub fn add_missing_accounts(batch: &mut ImportBatch) -> Vec<Issue> {
+    let listed: BTreeSet<u32> = batch.accounts.iter().map(|row| row.value.code).collect();
+    // Code 0 stands for a key that is not a number, which already blocks its voucher.
+    let missing: BTreeSet<u32> = batch
+        .entries
+        .iter()
+        .flat_map(|row| &row.value.lines)
+        .map(|line| line.account)
+        .filter(|&code| code > 0 && !listed.contains(&code))
+        .collect();
+    let mut issues = Vec::new();
+    for code in missing {
+        let key = code.to_string();
+        let account = placeholder(code);
+        issues.push(Issue {
+            section: Section::Account,
+            key: key.clone(),
+            severity: Severity::Warning,
+            message: format!(
+                "לחשבון {key} אין כרטיס בקובץ הכרטיסים, ונקלט בשם \"{}\" כ{}. יש לבדוק",
+                account.name,
+                account.kind.label()
+            ),
+        });
+        batch.accounts.push(Row {
+            key,
+            value: account,
+        });
+    }
+    issues
+}
+
+/// An account of which only the code is known.
+fn placeholder(code: u32) -> Account {
+    let kind = AccountType::Asset;
+    Account {
+        code,
+        name: format!("חשבון {code}"),
+        side: kind.normal_side(),
+        kind,
+        sort_code: None,
+        vat_code: None,
+        report_section: String::new(),
+    }
 }
 
 struct File {

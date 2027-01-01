@@ -5,7 +5,9 @@ use std::path::PathBuf;
 
 use auden_core::account::Side;
 use auden_core::import::{Issue, Severity};
-use auden_import::heshbon::{HeshbonError, Layout, Reading, read_accounts, read_movements};
+use auden_import::heshbon::{
+    HeshbonError, Layout, Reading, add_missing_accounts, read_accounts, read_movements,
+};
 use auden_import::table::TextEncoding;
 use chrono::NaiveDate;
 use tempfile::TempDir;
@@ -329,4 +331,30 @@ fn a_missing_parameter_file_is_refused() {
     let error = read_accounts(&path, None).unwrap_err();
     assert!(matches!(error, HeshbonError::MissingFile("HESHIN.PRM")));
     assert!(error.to_string().contains("HESHIN.PRM"));
+}
+
+#[test]
+fn an_account_missing_from_the_cards_gets_a_placeholder() {
+    let cards = record(80, &[(1, "1001"), (16, "קופה ראשית")]);
+    let moved = movements(90, "1", &[short("500")]);
+    let (_folder, path) = folder(&[
+        ("HESHIN.DAT", &cp1255(&cards)),
+        ("heshin.prm", parameters().as_bytes()),
+        ("MOVEIN.DAT", &moved),
+    ]);
+    let mut batch = read_movements(&path.with_file_name("MOVEIN.DAT"), None)
+        .unwrap()
+        .batch;
+    batch.accounts = read_accounts(&path, None).unwrap().batch.accounts;
+    let issues = add_missing_accounts(&mut batch);
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].severity, Severity::Warning);
+    assert_eq!(issues[0].key, "4000");
+    let names: Vec<_> = batch
+        .accounts
+        .iter()
+        .map(|row| (row.value.code, row.value.name.as_str()))
+        .collect();
+    assert_eq!(names, [(1001, "קופה ראשית"), (4000, "חשבון 4000")]);
+    assert!(batch.validate().is_empty());
 }

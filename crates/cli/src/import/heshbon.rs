@@ -86,6 +86,7 @@ fn read(folder: &Path) -> Result<Export, Refusal> {
     batch.source.fingerprint.clone_from(&fingerprint);
     let mut issues = cards.issues;
     issues.extend(moved.issues);
+    issues.extend(heshbon::add_missing_accounts(&mut batch));
     Ok(Export {
         batch,
         issues,
