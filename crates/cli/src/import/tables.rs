@@ -410,6 +410,7 @@ pub(super) fn preview(
         years,
         scope: args.scope,
         table: Some(chosen.mapping.to_fields(&sheet)),
+        name: None,
     };
     // Read the way `run` will read it.
     let reading = request.read(&db)?;

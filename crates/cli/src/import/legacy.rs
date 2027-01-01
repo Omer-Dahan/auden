@@ -243,7 +243,7 @@ fn write(book: &BookDb, legacy: &Legacy) -> Result<(i64, String), CliError> {
 }
 
 /// Takes away a business whose run failed.
-fn discard(db: &BusinessDb, number: &BusinessNumber) -> Result<(), CliError> {
+pub(super) fn discard(db: &BusinessDb, number: &BusinessNumber) -> Result<(), CliError> {
     // Refused only when the failure came after the batch was committed.
     if db.delete_business(number).is_err() {
         let book = db.open_book(number)?;
@@ -351,6 +351,7 @@ pub(super) fn preview(args: PreviewArgs, db_path: &Path) -> Result<(), CliError>
         years: args.years(),
         scope: args.scope,
         table: None,
+        name: None,
     };
     // The same filtering of years and scope that every request gets.
     let mut legacy = load(&request)?;

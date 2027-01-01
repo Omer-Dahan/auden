@@ -4,6 +4,10 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
+use auden_core::business::{Business, BusinessNumber, BusinessType};
+use auden_core::report::Period;
+use auden_store::BusinessDb;
+use chrono::NaiveDate;
 use tempfile::TempDir;
 
 /// A record of `size` characters, CR+LF included.
@@ -154,10 +158,99 @@ fn both_layouts_are_scanned_and_previewed_without_the_trailer_or_names() {
             .unwrap();
         // Preview writes no book, and the same folder gives the same plan.
         assert!(out(&preview(data.path(), folder.path())).contains(token));
-        let run = auden(data.path(), &["import", "run", token]);
-        assert!(!run.status.success());
-        assert!(err(&run).contains("עדיין אינו נתמך"), "{}", err(&run));
     }
+}
+
+const NUMBER: &str = "000000018";
+
+fn planned(data: &Path, folder: &Path) -> String {
+    let plan = preview(data, folder);
+    assert!(plan.status.success(), "{}{}", out(&plan), err(&plan));
+    out(&plan)
+        .lines()
+        .find_map(|line| line.strip_prefix("תוכנית: "))
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn a_run_creates_the_business_and_undo_takes_it_back() {
+    let (data, folder) = (tempfile::tempdir().unwrap(), export(true));
+    let token = planned(data.path(), folder.path());
+    let run = auden(data.path(), &["import", "run", &token]);
+    assert!(run.status.success(), "{}{}", out(&run), err(&run));
+    let report = out(&run);
+    for expected in [
+        "2025 | 117.50 | 117.50 | 117.50 | 117.50",
+        "סה\"כ התנועות תואם למקור",
+        "כל 2 החשבונות תואמים למקור",
+        "מקור ניסיוני",
+    ] {
+        assert!(report.contains(expected), "{expected}: {report}");
+    }
+    assert!(!report.contains("סודי"), "{report}");
+
+    let number = BusinessNumber::parse(NUMBER, BusinessType::Licensed).unwrap();
+    let db = BusinessDb::open(data.path().join("auden.db")).unwrap();
+    assert_eq!(db.find_business(&number).unwrap().name, "עסק");
+    let day = |month, day| NaiveDate::from_ymd_opt(2025, month, day).unwrap();
+    let year = Period::new(day(1, 1), day(12, 31)).unwrap();
+    let book = db.open_book(&number).unwrap();
+    let totals = book.opened_trial_balance(year).unwrap().totals;
+    assert_eq!((totals.debit, totals.credit), (11_750, 11_750));
+    drop((book, db));
+
+    for args in [["list", ""], ["show", "1"], ["undo", "1"]] {
+        let mut full = vec!["--book", NUMBER, "import"];
+        full.extend(args.into_iter().filter(|arg| !arg.is_empty()));
+        let output = auden(data.path(), &full);
+        assert!(output.status.success(), "{args:?}: {}", err(&output));
+    }
+    let db = BusinessDb::open(data.path().join("auden.db")).unwrap();
+    assert!(db.list_businesses().unwrap().is_empty());
+}
+
+#[test]
+fn a_failure_mid_run_leaves_no_business() {
+    let (data, folder) = (tempfile::tempdir().unwrap(), export(false));
+    let token = planned(data.path(), folder.path());
+    // A book waiting where the new one goes, which fails at the first movement, after the
+    // accounts were already written.
+    let scratch = tempfile::tempdir().unwrap();
+    let db = BusinessDb::open(scratch.path().join("auden.db")).unwrap();
+    let number = BusinessNumber::parse(NUMBER, BusinessType::Licensed).unwrap();
+    db.add_business(&Business {
+        number: number.clone(),
+        name: "עסק".to_owned(),
+        kind: BusinessType::Licensed,
+        address: String::new(),
+        phone: String::new(),
+        email: String::new(),
+        start_year: None,
+        active: true,
+        vat_status: BusinessType::Licensed.default_vat_status(),
+    })
+    .unwrap();
+    drop(db.open_book(&number).unwrap());
+    let made = db.book_path(&number).unwrap();
+    rusqlite::Connection::open(&made)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER broken BEFORE INSERT ON journal_entry \
+             BEGIN SELECT RAISE(ABORT, 'broken on purpose'); END",
+        )
+        .unwrap();
+    let books = data.path().join("books");
+    fs::create_dir_all(&books).unwrap();
+    let target = books.join(made.file_name().unwrap());
+    fs::copy(&made, &target).unwrap();
+
+    let run = auden(data.path(), &["import", "run", &token]);
+    assert!(!run.status.success(), "{}", out(&run));
+    assert!(err(&run).contains("broken on purpose"), "{}", err(&run));
+    let db = BusinessDb::open(data.path().join("auden.db")).unwrap();
+    assert!(db.list_businesses().unwrap().is_empty());
+    assert!(!target.exists());
 }
 
 #[test]

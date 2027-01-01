@@ -96,8 +96,6 @@ pub enum Refusal {
     HeshbonBusiness,
     #[error("האפשרויות --number ו---name מתאימות לתיקיית חשבשבת בלבד")]
     NotHeshbon,
-    #[error("ביצוע ייבוא מתיקיית חשבשבת עדיין אינו נתמך, ודבר לא נשמר")]
-    HeshbonRun,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -243,6 +241,8 @@ struct Request {
     scope: Scope,
     /// The column mapping of a table file, as templates save it.
     table: Option<BTreeMap<String, String>>,
+    /// The name of the new business, for a source that does not hold it.
+    name: Option<String>,
 }
 
 /// A source read according to a request.
@@ -274,6 +274,10 @@ impl Request {
         for (key, value) in self.table.iter().flatten() {
             let _ = writeln!(text, "{key}\t{value}");
         }
+        // Under the empty key, which no column has.
+        if let Some(name) = &self.name {
+            let _ = writeln!(text, "\t{name}");
+        }
         Ok(text)
     }
 
@@ -289,10 +293,11 @@ impl Request {
             .map(|year| year.parse().ok())
             .collect::<Option<_>>()?;
         let path = lines.next()?.into();
-        let table: BTreeMap<_, _> = lines
+        let mut table: BTreeMap<_, _> = lines
             .map(|line| line.split_once('\t'))
             .map(|pair| pair.map(|(key, value)| (key.to_owned(), value.to_owned())))
             .collect::<Option<_>>()?;
+        let name = table.remove("");
         Some(Self {
             path,
             into,
@@ -300,6 +305,7 @@ impl Request {
             years,
             scope,
             table: (!table.is_empty()).then_some(table),
+            name,
         })
     }
 
@@ -400,8 +406,9 @@ fn undo(run: i64, db_path: &Path, book: Option<&str>) -> Result<(), CliError> {
     open.undo_import(run)?;
     println!("ריצת ייבוא {run} בוטלה");
     drop(open);
-    // A legacy run always creates its business, so taking the run back takes that too.
-    if legacy::is_legacy_system(&system)
+    // A legacy or a חשבשבת run always creates its business, so taking the run back takes
+    // that too.
+    if (legacy::is_legacy_system(&system) || heshbon::is_heshbon_system(&system))
         && let Some(number) = book
     {
         let number = number.parse().map_err(StoreError::from)?;
@@ -530,6 +537,7 @@ fn preview(args: PreviewArgs, db_path: &Path, book: Option<&str>) -> Result<(), 
         years: args.years(),
         scope: args.scope,
         table: None,
+        name: None,
     };
     let db = BusinessDb::open(db_path)?;
     let reading = request.read(&db)?;
@@ -605,7 +613,9 @@ fn execute(token: &str, db_path: &Path) -> Result<(), CliError> {
     let text = fs::read_to_string(&file).map_err(|_| Refusal::UnknownPlan)?;
     let request = Request::decode(&text).ok_or(Refusal::UnknownPlan)?;
     if heshbon::is_export(&request.path) {
-        return Err(Refusal::HeshbonRun.into());
+        heshbon::execute(&request, token, db_path)?;
+        fs::remove_file(&file)?;
+        return Ok(());
     }
     if request.table.is_none() && legacy::is_legacy(&request.path) {
         legacy::execute(&request, token, db_path)?;
