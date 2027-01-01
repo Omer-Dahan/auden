@@ -45,6 +45,8 @@ pub struct Field {
     latin: bool,
     focus: FocusHandle,
     held: Option<Held>,
+    /// A key or a password: shown as stars, and not copied out.
+    secret: bool,
 }
 
 impl Field {
@@ -59,6 +61,21 @@ impl Field {
             latin,
             focus: cx.focus_handle().tab_index(0).tab_stop(true),
             held: None,
+            secret: false,
+        }
+    }
+
+    /// The box shows a star for each byte, so the caret stays where it is in the real text.
+    pub fn secret(mut self) -> Self {
+        self.secret = true;
+        self
+    }
+
+    fn displayed(&self) -> String {
+        if self.secret {
+            "*".repeat(self.text.len())
+        } else {
+            self.text.clone()
         }
     }
 
@@ -103,7 +120,9 @@ impl Field {
     }
 
     fn copy_selection(&self, cx: &mut Context<Self>) {
-        if let Some(range) = self.selection() {
+        if let Some(range) = self.selection()
+            && !self.secret
+        {
             let item = ClipboardItem::new_string(self.text[range].to_owned());
             cx.write_to_clipboard(item);
         }
@@ -385,16 +404,17 @@ impl Render for Field {
             Some(held) => held == Held::Focused,
             None => self.focus.is_focused(window),
         };
-        let shown: Option<SharedString> = (!self.text.is_empty()).then(|| {
+        let displayed = self.displayed();
+        let shown: Option<SharedString> = (!displayed.is_empty()).then(|| {
             if self.latin {
-                ltr(&self.text).into()
+                ltr(&displayed).into()
             } else {
-                t(&self.text)
+                t(&displayed)
             }
         });
         // Drawn over the text, measured with the font the text itself gets.
         let caret = focused.then(|| {
-            let (text, at, rtl) = (self.text.clone(), self.caret, !self.latin);
+            let (text, at, rtl) = (displayed.clone(), self.caret, !self.latin);
             let selected = self.selection();
             canvas(
                 |_, _, _| (),

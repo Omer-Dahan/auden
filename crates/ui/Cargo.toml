@@ -11,8 +11,10 @@ chrono.workspace = true
 image = { version = "0.25", default-features = false, features = ["png"] }
 auden-core = { path = "../core" }
 auden-import = { path = "../import" }
+auden-ai = { path = "../ai" }
 auden-store = { path = "../store" }
 tempfile.workspace = true
+serde_json.workspace = true
 unicode-bidi.workspace = true
 
 [dev-dependencies]

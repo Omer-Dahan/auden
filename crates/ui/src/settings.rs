@@ -11,6 +11,7 @@ use gpui::{
     prelude::*, px,
 };
 
+use crate::ai_settings::AiAssistant;
 use crate::dashboard;
 use crate::doc_new::{self, FormKey};
 use crate::documents::day;
@@ -148,7 +149,14 @@ fn write(db: &Path, number: &str, draft: &Draft, vat_rate: u32) -> Result<(), St
     book.save_home_layout(&draft.home)
 }
 
+const TABS: [&str; 2] = ["העסק", "עוזר AI"];
+
 pub struct Settings {
+    /// The assistant's settings, the second view of the page.
+    ai: Entity<AiAssistant>,
+    assistant: bool,
+    /// The page was just opened: the focus goes past the tabs to the first field.
+    land: bool,
     db: PathBuf,
     book: Option<String>,
     /// The values as stored; `Err` when the book cannot be read.
@@ -177,6 +185,8 @@ pub struct Settings {
 
 impl Settings {
     pub fn new(db: PathBuf, book: Option<String>, cx: &mut Context<Self>) -> Self {
+        let ai = cx.new(|cx| AiAssistant::new(db.clone(), book.clone(), cx));
+        cx.observe(&ai, |_, _, cx| cx.notify()).detach();
         let mut field = |latin| {
             let field = cx.new(|cx| Field::new(latin, cx));
             // Typing lights Save and changes what the rows say.
@@ -196,6 +206,9 @@ impl Settings {
             field
         };
         let mut this = Settings {
+            ai,
+            assistant: false,
+            land: false,
             db,
             book,
             stored: Err(String::new()),
@@ -272,8 +285,28 @@ impl Settings {
     }
 
     pub fn open_book(&mut self, book: Option<String>, cx: &mut Context<Self>) {
-        self.book = book;
+        self.book = book.clone();
+        self.ai.update(cx, |ai, cx| ai.open_book(book, cx));
         self.visit(cx);
+    }
+
+    /// The page is opened from the navigation.
+    pub fn enter(&mut self, cx: &mut Context<Self>) {
+        self.assistant = false;
+        self.land = true;
+        self.visit(cx);
+    }
+
+    pub fn show_assistant(&mut self, cx: &mut Context<Self>) {
+        kit::close_menu();
+        self.assistant = true;
+        self.land = false;
+        self.ai.update(cx, |ai, cx| ai.visit(cx));
+        cx.notify();
+    }
+
+    pub fn take_land(&mut self, cx: &gpui::App) -> Option<gpui::FocusHandle> {
+        std::mem::take(&mut self.land).then(|| self.vat.focus_handle(cx))
     }
 
     fn draft(&self, cx: &gpui::App) -> Draft {
@@ -313,6 +346,16 @@ impl Settings {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.assistant {
+            let taken = self
+                .ai
+                .update(cx, |ai, cx| ai.screen_key(event, window, cx));
+            if taken {
+                cx.stop_propagation();
+                window.prevent_default();
+            }
+            return;
+        }
         let taken = match doc_new::form_key(event, cx) {
             Some(FormKey::Save) => {
                 self.save(cx);
@@ -343,7 +386,7 @@ impl Settings {
 
     /// Drops what was typed and not saved, on the second press.
     pub fn escape(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if !doc_new::is_escape(event) || !self.dirty(cx) {
+        if self.assistant || !doc_new::is_escape(event) || !self.dirty(cx) {
             return;
         }
         if self.leaving {
@@ -388,6 +431,11 @@ impl Settings {
     /// `AUDEN_DIALOG=changed|saved|invalid|month|home-changed|home-saved|home-off`: a scripted
     /// run, for screenshots and checks.
     pub fn script(&mut self, step: &str, cx: &mut Context<Self>) {
+        if step.starts_with("ai-") {
+            self.show_assistant(cx);
+            self.ai.update(cx, |ai, cx| ai.script(step, cx));
+            return;
+        }
         match step {
             "changed" | "saved" => {
                 self.vat.update(cx, |f, cx| f.set("17", cx));
@@ -437,6 +485,9 @@ impl Settings {
     /// Save, beside the page title.
     pub fn actions(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.stored.as_ref().ok()?;
+        if self.assistant {
+            return None;
+        }
         let save = if self.dirty(cx) {
             kit::button("settings-save", t("שמירה"), Variant::Primary)
                 .on_click(cx.listener(|this, _, _, cx| this.save(cx)))
@@ -447,6 +498,32 @@ impl Settings {
     }
 
     pub fn body(&mut self, cx: &mut Context<Self>) -> Div {
+        let view = cx.entity();
+        let tabs = kit::tabs(
+            "settings-tabs",
+            TABS.map(t).to_vec(),
+            usize::from(self.assistant),
+            move |i, _, cx| {
+                view.update(cx, |this, cx| {
+                    if i == 1 {
+                        this.show_assistant(cx);
+                    } else {
+                        kit::close_menu();
+                        this.assistant = false;
+                        cx.notify();
+                    }
+                })
+            },
+        );
+        let page = if self.assistant {
+            self.ai.update(cx, |ai, cx| ai.body(cx))
+        } else {
+            self.book_settings(cx)
+        };
+        kit::groups().child(tabs).child(page)
+    }
+
+    fn book_settings(&mut self, cx: &mut Context<Self>) -> Div {
         if let Err(e) = &self.stored {
             let title = t("אי אפשר לקרוא את הגדרות הספר");
             return kit::banner(Tone::Bad, title, Some(t(e)));

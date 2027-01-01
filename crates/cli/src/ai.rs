@@ -4,9 +4,9 @@ use std::collections::BTreeSet;
 use std::io::BufRead;
 use std::path::Path;
 
+use auden_ai::Endpoint;
 use auden_ai::actions::ACTIONS;
 use auden_ai::actions::bank_match::{self, Gathered, Proposal, Scope, Source};
-use auden_ai::{AiError, ApiKey, Endpoint, Gate};
 use auden_core::bank_match::MAX_SEARCH_DAYS;
 use auden_core::business::BusinessNumber;
 use auden_core::money::{format_agorot, parse_agorot};
@@ -284,7 +284,9 @@ fn run_action(db: &BusinessDb, number: &BusinessNumber, args: RunArgs) -> Result
         return Ok(());
     }
 
-    let run = bank_match::propose(db, &book, number, &scope, || gate(db, number))?;
+    let run = bank_match::propose(db, &book, number, &scope, || {
+        auden_ai::gate_for(db, number, &KeyStore::for_user()?)
+    })?;
     let proposals = &run.checked.proposals;
     for (at, proposal) in proposals.iter().enumerate() {
         print_proposal(at + 1, proposal, &run.gathered);
@@ -317,7 +319,7 @@ fn run_action(db: &BusinessDb, number: &BusinessNumber, args: RunArgs) -> Result
         let mut saved = 0;
         for (at, result) in bank_match::apply(&book, &scope, proposals, selected, &user()) {
             match result {
-                Ok(()) => saved += 1,
+                Ok(_) => saved += 1,
                 Err(error) => {
                     println!("הצעה {} לא נשמרה: {error}", at + 1);
                     failed = Some(error);
@@ -371,23 +373,6 @@ fn choose(line: &str, waiting: &BTreeSet<usize>) -> Result<BTreeSet<usize>, CliE
                 .ok_or_else(|| CliError::AiChoice(part.to_owned()))
         })
         .collect()
-}
-
-fn gate(db: &BusinessDb, number: &BusinessNumber) -> Result<Gate, AiError> {
-    let settings = db.ai_settings()?;
-    if settings.server.is_empty() || settings.model.is_empty() {
-        return Err(AiError::NotConfigured);
-    }
-    let endpoint = Endpoint::parse(&settings.server)?;
-    if !endpoint.is_local() && !db.ai_book(number)?.consent {
-        return Err(AiError::NoConsent);
-    }
-    let key = KeyStore::for_user()?.key_for(&settings.server)?;
-    if key.is_none() && !endpoint.is_local() {
-        return Err(AiError::NoKey);
-    }
-    let key = key.map(|key| ApiKey::new(key.reveal()));
-    Ok(Gate::new(endpoint, settings.model, key))
 }
 
 fn print_proposal(number: usize, proposal: &Proposal, gathered: &Gathered) {

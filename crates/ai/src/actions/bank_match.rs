@@ -3,6 +3,7 @@
 //! The model never gives an amount, and what it picks is checked again.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use auden_core::bank_match::{Bounds, Item, MAX_CANDIDATES, MAX_ITEMS, combinations};
 use auden_core::bank_recon::{BookLineId, StatementItem};
@@ -541,6 +542,45 @@ impl Tokens {
     }
 }
 
+/// Lets a screen follow a run from another thread and stop it. A request that has left is not
+/// recalled: its answer is dropped.
+#[derive(Debug, Default)]
+pub struct Control {
+    stop: AtomicBool,
+    stage: AtomicU8,
+}
+
+/// What a run is doing, in the order it happens.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Stage {
+    #[default]
+    Gathering,
+    Asking,
+    Checking,
+}
+
+impl Control {
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+
+    pub fn stage(&self) -> Stage {
+        match self.stage.load(Ordering::SeqCst) {
+            0 => Stage::Gathering,
+            1 => Stage::Asking,
+            _ => Stage::Checking,
+        }
+    }
+
+    pub fn reach(&self, stage: Stage) {
+        self.stage.store(stage as u8, Ordering::SeqCst);
+    }
+}
+
 /// Counts and logs every request, and holds the run to its caps.
 struct Log<'a> {
     registry: &'a BusinessDb,
@@ -550,10 +590,15 @@ struct Log<'a> {
     run_cap: u64,
     month_cap: u64,
     tokens: Tokens,
+    control: &'a Control,
 }
 
 impl Observer for Log<'_> {
     fn before(&mut self) -> Result<(), AiError> {
+        if self.control.stopped() {
+            return Err(AiError::Stopped);
+        }
+        self.control.reach(Stage::Asking);
         if self.tokens.total() >= self.run_cap {
             return Err(AiError::RunCap);
         }
@@ -647,49 +692,167 @@ pub fn propose(
     scope: &Scope,
     gate: impl FnOnce() -> Result<Gate, AiError>,
 ) -> Result<Run, AiError> {
+    let control = Control::default();
+    let (run, failed) = propose_watched(registry, book, number, scope, gate, &control)?;
+    failed.map_or(Ok(run), Err)
+}
+
+/// [`propose`] for a screen: when the model cannot be asked or does not answer, what the code
+/// found by itself is still returned, beside the reason.
+pub fn propose_watched(
+    registry: &BusinessDb,
+    book: &BookDb,
+    number: &BusinessNumber,
+    scope: &Scope,
+    gate: impl FnOnce() -> Result<Gate, AiError>,
+    control: &Control,
+) -> Result<(Run, Option<AiError>), AiError> {
     let action = &ACTIONS[0];
     let mut masker = Masker::new(registry, book)?;
     let gathered = (action.gather)(book, &masker, scope)?;
-    let mut checked = Checked {
-        proposals: gathered.certain_proposals(),
-        rejected: Vec::new(),
+    let mut run = Run {
+        checked: Checked {
+            proposals: gathered.certain_proposals(),
+            rejected: Vec::new(),
+        },
+        gathered,
+        tokens: Tokens::default(),
+        stopped: false,
     };
-    let mut tokens = Tokens::default();
-    let mut stopped = false;
+    let Some(outbound) = question(&mut masker, &run.gathered) else {
+        return Ok((run, None));
+    };
+    let failed = ask(
+        registry,
+        book,
+        number,
+        &mut masker,
+        outbound,
+        gate,
+        control,
+        &mut run,
+    )
+    .err();
+    Ok((run, failed))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ask(
+    registry: &BusinessDb,
+    book: &BookDb,
+    number: &BusinessNumber,
+    masker: &mut Masker,
+    outbound: Outbound,
+    gate: impl FnOnce() -> Result<Gate, AiError>,
+    control: &Control,
+    run: &mut Run,
+) -> Result<(), AiError> {
+    let gate = gate()?;
+    let settings = registry.ai_settings()?;
+    let mut log = Log {
+        registry,
+        number,
+        server: settings.server,
+        model: settings.model,
+        run_cap: u64::from(settings.run_tokens),
+        month_cap: u64::from(settings.month_tokens),
+        tokens: run.tokens,
+        control,
+    };
+    let mut host = Host {
+        book,
+        gathered: &run.gathered,
+    };
+    let outcome = run_observed(&gate, masker, outbound, &mut host, &mut log);
+    run.tokens = log.tokens;
+    let outcome = outcome?;
+    if control.stopped() {
+        return Err(AiError::Stopped);
+    }
+    control.reach(Stage::Checking);
+    match outcome.text {
+        Some(text) => {
+            let reply = json_array(&text).ok_or(AiError::BadReply)?;
+            let picks = (ACTIONS[0].check)(&run.gathered, masker, &reply);
+            run.checked.proposals.extend(picks.proposals);
+            run.checked.rejected = picks.rejected;
+        }
+        None => run.stopped = true,
+    }
+    Ok(())
+}
+
+/// What the screen shows before a first send: each row as it is here and as it would leave.
+pub struct Preview {
+    /// What the code found by itself, with no request.
+    pub local: Vec<Proposal>,
+    pub gathered: Gathered,
+    /// Each text of a row or a book line as it is here, and what is sent for it. Card names
+    /// stand in « » where a random code is sent.
+    pub texts: Vec<(String, String)>,
+}
+
+pub fn prepare(registry: &BusinessDb, book: &BookDb, scope: &Scope) -> Result<Preview, StoreError> {
+    let mut masker = Masker::new(registry, book)?;
+    let gathered = (ACTIONS[0].gather)(book, &masker, scope)?;
+    let mut texts = Vec::new();
     if let Some(outbound) = question(&mut masker, &gathered) {
-        let gate = gate()?;
-        let settings = registry.ai_settings()?;
-        let mut log = Log {
-            registry,
-            number,
-            server: settings.server,
-            model: settings.model,
-            run_cap: u64::from(settings.run_tokens),
-            month_cap: u64::from(settings.month_tokens),
-            tokens,
-        };
-        let mut host = Host {
-            book,
-            gathered: &gathered,
-        };
-        let outcome = run_observed(&gate, &mut masker, outbound, &mut host, &mut log)?;
-        tokens = log.tokens;
-        match outcome.text {
-            Some(text) => {
-                let reply = json_array(&text).ok_or(AiError::BadReply)?;
-                let picks = (action.check)(&gathered, &masker, &reply);
-                checked.proposals.extend(picks.proposals);
-                checked.rejected = picks.rejected;
+        let request = outbound.preview("");
+        let sent = request["messages"][1]["content"]
+            .as_str()
+            .and_then(|content| serde_json::from_str::<Value>(content).ok())
+            .unwrap_or_default();
+        let mut add = |original: &str, entry: &Value| {
+            let text = entry["text"].as_str().unwrap_or_default();
+            let pair = (original.trim().to_owned(), named(&masker, text));
+            if !texts.contains(&pair) {
+                texts.push(pair);
             }
-            None => stopped = true,
+        };
+        for entry in sent.as_array().into_iter().flatten() {
+            let token =
+                |value: &Value, key: &str| value[key].as_str().and_then(|t| masker.resolve(t));
+            let Some(Target::Ref(RefKind::BankRow, id)) = token(entry, "row") else {
+                continue;
+            };
+            let Some(row) = gathered.rows.get(&id) else {
+                continue;
+            };
+            add(&format!("{} {}", row.description, row.reference), entry);
+            for candidate in entry["candidates"].as_array().into_iter().flatten() {
+                let Some(Target::Ref(RefKind::Candidate, at)) = token(candidate, "candidate")
+                else {
+                    continue;
+                };
+                let found = usize::try_from(at)
+                    .ok()
+                    .and_then(|at| gathered.candidates.get(at));
+                let lines = found.into_iter().flat_map(|c| &c.lines);
+                let sent_lines = candidate["lines"].as_array().into_iter().flatten();
+                for (line, entry) in lines.zip(sent_lines) {
+                    if let Some(open) = gathered.lines.get(line) {
+                        add(&open.line.description, entry);
+                    }
+                }
+            }
         }
     }
-    Ok(Run {
+    Ok(Preview {
+        local: gathered.certain_proposals(),
         gathered,
-        checked,
-        tokens,
-        stopped,
+        texts,
     })
+}
+
+/// The masked text with each party's token shown as the name it stands for.
+fn named(masker: &Masker, sent: &str) -> String {
+    sent.split(' ')
+        .map(|word| match masker.resolve(word) {
+            Some(Target::Party(_)) => format!("«{}»", masker.restore(word).text),
+            _ => word.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The array in a reply, which models like to wrap in prose or a code fence.
@@ -709,6 +872,13 @@ pub fn saves_unasked(registry: &BusinessDb, number: &BusinessNumber) -> Result<b
     Ok(choices.approval == Approval::Auto && choices.auto_actions.iter().any(|a| a == ID))
 }
 
+/// A match that was written, by the number the store gave it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Saved {
+    Line(i64),
+    Group(i64),
+}
+
 /// Saves the proposals at `selected`, and no other. Each is its own transaction and is checked
 /// again by the store, so one that fails leaves the others saved.
 pub fn apply(
@@ -717,7 +887,7 @@ pub fn apply(
     proposals: &[Proposal],
     selected: &BTreeSet<usize>,
     user: &str,
-) -> Vec<(usize, Result<(), StoreError>)> {
+) -> Vec<(usize, Result<Saved, StoreError>)> {
     selected
         .iter()
         .filter_map(|&at| {
@@ -727,10 +897,35 @@ pub fn apply(
         .collect()
 }
 
-fn save(book: &BookDb, scope: &Scope, candidate: &Candidate, user: &str) -> Result<(), StoreError> {
+/// Takes back what a run saved. Each is its own transaction, like in [`apply`].
+pub fn undo(book: &BookDb, saved: &[Saved], user: &str) -> Vec<(Saved, Result<(), StoreError>)> {
+    saved
+        .iter()
+        .map(|&one| {
+            let result = match one {
+                Saved::Line(id) => book.unmatch_bank_line(id, user, REASON),
+                Saved::Group(id) => book.undo_bank_group(
+                    id,
+                    Signature {
+                        user,
+                        reason: REASON,
+                    },
+                ),
+            };
+            (one, result)
+        })
+        .collect()
+}
+
+fn save(
+    book: &BookDb,
+    scope: &Scope,
+    candidate: &Candidate,
+    user: &str,
+) -> Result<Saved, StoreError> {
     if let ([row], [line], 0) = (&candidate.rows[..], &candidate.lines[..], candidate.fee) {
-        book.match_bank_line(scope.account, *line, *row, scope.window, user)?;
-        return Ok(());
+        let id = book.match_bank_line(scope.account, *line, *row, scope.window, user)?;
+        return Ok(Saved::Line(id));
     }
     let group = NewBankGroup {
         account: scope.account,
@@ -743,6 +938,5 @@ fn save(book: &BookDb, scope: &Scope, candidate: &Candidate, user: &str) -> Resu
         user,
         reason: REASON,
     };
-    book.match_bank_group(&group, by)?;
-    Ok(())
+    Ok(Saved::Group(book.match_bank_group(&group, by)?))
 }

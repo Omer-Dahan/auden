@@ -28,6 +28,10 @@
 # On bank, with AUDEN_DEMO=1, empty|statement|reconciled|report shows an account with no
 # statement, with open rows, fully matched, or the reconciliation report; match|entry|undo opens
 # that panel of a row.
+# There ai-preview|ai-running|ai-proposals|ai-none|ai-failed|ai-saved shows the search for matches:
+# what would leave, a run, its proposals, none left, no connection and the strip of an automatic
+# save. On settings ai-empty|ai-key-saved|ai-refused shows the assistant's settings. All need
+# AUDEN_DEMO=1, answer from a script and touch neither the network nor the user's key folder.
 # On donations, with AUDEN_DEMO=1, sample issues a few donations; sample-export writes the CSV.
 # On backup, with AUDEN_DEMO=1, empty|list|damaged|failed shows the page with no backups, a few,
 # an unreadable one or a failed run, summary|replace the restore of a backup, and

@@ -622,6 +622,7 @@ dependencies = [
 name = "auden-ui"
 version = "0.1.0"
 dependencies = [
+ "auden-ai",
  "auden-core",
  "auden-import",
  "auden-store",
@@ -630,6 +631,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "image",
+ "serde_json",
  "tempfile",
  "unicode-bidi",
 ]

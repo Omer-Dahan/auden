@@ -24,6 +24,10 @@
 //! On bank, with `AUDEN_DEMO=1`, `empty|statement|match|entry|undo|reconciled|report` enters the demo company
 //! and shows an account with no
 //! statement, with open rows, fully matched, or the reconciliation report.
+//! There `ai-preview|ai-running|ai-proposals|ai-none|ai-failed|ai-saved` shows a state of the
+//! search for matches, and on settings `ai-empty|ai-key-saved|ai-refused` the assistant's
+//! settings; with `AUDEN_DEMO=1` every answer comes from a script and no key folder of the user
+//! is touched.
 //! On backup, with `AUDEN_DEMO=1`, `empty|list|damaged|failed` shows the page with no backups,
 //! a few, an unreadable one or a failed run, and `closing|close-ask|close-failed` the question of
 //! a closing window, and `summary|replace` the restore of the newest backup. On the launcher
@@ -46,8 +50,10 @@
 //! `AUDEN_DIALOG=help` opens the shortcuts sheet, on any page.
 //! `AUDEN_PAGE=kit` is the components gallery, for visual review only.
 
+mod ai_settings;
 mod backup;
 mod bank;
+mod bank_ai;
 mod brand;
 mod businesses;
 mod card_match;

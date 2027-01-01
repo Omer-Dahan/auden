@@ -47,6 +47,8 @@ pub enum AiError {
     RunCap,
     #[error("נוצלה תקרת הטוקנים החודשית")]
     MonthCap,
+    #[error("הריצה נעצרה")]
+    Stopped,
     #[error(transparent)]
     Store(#[from] StoreError),
 }

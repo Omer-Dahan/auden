@@ -374,7 +374,12 @@ impl Shell {
                 .update(cx, |shell, cx| shell.should_close(window, cx))
                 .unwrap_or(true)
         });
-        cx.subscribe(&bank, |this, _, &bank::Event::Import(account), cx| {
+        cx.subscribe(&bank, |this, _, event: &bank::Event, cx| {
+            let bank::Event::Import(account) = *event else {
+                this.show(Page::Settings, cx);
+                this.settings.update(cx, |view, cx| view.show_assistant(cx));
+                return;
+            };
             this.show(Page::Import, cx);
             this.import.update(cx, |view, cx| {
                 view.start_statement(account, cx);
@@ -643,6 +648,7 @@ impl Shell {
         if self.closing.is_some() {
             return false;
         }
+        self.bank.update(cx, |view, cx| view.cancel_search(cx));
         let Some(number) = self.entered().filter(|_| self.close_backup) else {
             return true;
         };
@@ -897,7 +903,7 @@ impl Shell {
             Page::Reports => self.reports.update(cx, |view, cx| view.visit(cx)),
             Page::Sales => self.sales.update(cx, |view, cx| view.visit(cx)),
             Page::Ledger => self.ledger.update(cx, |view, cx| view.visit(cx)),
-            Page::Settings => self.settings.update(cx, |view, cx| view.visit(cx)),
+            Page::Settings => self.settings.update(cx, |view, cx| view.enter(cx)),
             // A source that was already read stays while the user looks elsewhere.
             Page::Import => {}
         }
@@ -1386,6 +1392,11 @@ impl Render for Shell {
             Page::Deposits => self
                 .deposits
                 .update(cx, |view, cx| view.take_land(window, cx)),
+            Page::Settings => self.settings.update(cx, |view, cx| view.take_land(cx)),
+            Page::Bank => {
+                self.bank.update(cx, |view, cx| view.take_land(window, cx));
+                None
+            }
             _ => None,
         };
         if let Some(land) = land {
@@ -1961,6 +1972,82 @@ mod tests {
         walk!("ctrl-1", journal);
         walk!("ctrl-2", documents);
         walk!("ctrl-5", customers);
+    }
+
+    #[gpui::test]
+    fn matches_are_searched_and_confirmed_without_the_mouse(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (shell, cx) = open(cx, dir.path(), "");
+        let db = shell.read_with(cx, |shell, _| shell.source.db.clone());
+        let book = crate::reports::open_book(&db, crate::demo::COMPANY).unwrap();
+        crate::bank::sample(&book, "ai").unwrap();
+        let bank = shell.read_with(cx, |shell, _| shell.bank.clone());
+        bank.update(cx, |view, cx| {
+            view.open_book(Some(crate::demo::COMPANY.to_owned()), cx)
+        });
+        press(cx, "ctrl-8");
+        cx.run_until_parked();
+        let search = bank.read_with(cx, |view, _| view.search());
+        let state = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| search.read(cx).state(window))
+        };
+        let tab_to_start = |cx: &mut VisualTestContext| {
+            for _ in 0..60 {
+                if state(cx).3 == Some("start") {
+                    return;
+                }
+                press(cx, "tab");
+            }
+            panic!("the search button was not reached");
+        };
+        let matches = || book.bank_matches().unwrap().len();
+        let before = matches();
+
+        // No server is configured: the reason, and what the code found by itself.
+        tab_to_start(cx);
+        press(cx, "enter");
+        assert_eq!(state(cx), ("done", 1, 0, Some("row")));
+        press(cx, "escape");
+        assert_eq!(state(cx), ("closed", 0, 0, Some("start")));
+
+        // With a provider: the first send of the business shows what would leave.
+        search.update(cx, |ai, _| ai.answers = crate::ai_settings::Answers::Picks);
+        press(cx, "enter");
+        assert_eq!(state(cx).0, "preview");
+        press(cx, "enter");
+        let (step, proposals, marked, focus) = state(cx);
+        assert_eq!((step, marked, focus), ("done", 0, Some("row")));
+        assert!(proposals >= 2, "{proposals}");
+
+        press(cx, "space");
+        assert_eq!(state(cx).2, 1);
+        press(cx, "down space");
+        assert_eq!(state(cx).2, 2);
+        assert_eq!(matches(), before);
+        press(cx, "ctrl-enter");
+        assert_eq!(matches(), before + 2);
+        assert_eq!(state(cx).1, proposals - 2);
+        press(cx, "escape");
+        assert_eq!(state(cx).0, "closed");
+
+        // A run: Esc stops it, the next Esc closes.
+        let account = book.list_bank_accounts().unwrap()[0].account;
+        search.update(cx, |ai, cx| ai.script("ai-running", account, cx));
+        let control = search.read_with(cx, |ai, _| ai.running()).expect("a run");
+        tab_to_start(cx);
+        press(cx, "escape");
+        assert!(control.stopped());
+        assert_eq!(state(cx).0, "done");
+        press(cx, "escape");
+        assert_eq!(state(cx).0, "closed");
+
+        // Another business cancels the run and drops what it held.
+        search.update(cx, |ai, cx| ai.script("ai-running", account, cx));
+        let control = search.read_with(cx, |ai, _| ai.running()).expect("a run");
+        bank.update(cx, |view, cx| view.open_book(None, cx));
+        assert!(control.stopped());
+        assert_eq!(state(cx).0, "closed");
     }
 
     #[gpui::test]

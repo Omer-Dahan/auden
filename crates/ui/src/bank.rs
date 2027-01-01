@@ -19,6 +19,7 @@ use gpui::{
     div, prelude::*, px,
 };
 
+use crate::bank_ai::{self, BankAi};
 use crate::card_match::report_text;
 use crate::doc_new::{self, FormKey};
 use crate::documents::{day, ils, parse_day};
@@ -171,6 +172,8 @@ pub(crate) fn account_label(card: &BankAccountCard) -> String {
 pub enum Event {
     /// Take a statement file into this account.
     Import(BankAccount),
+    /// Open the assistant's settings.
+    AiSettings,
 }
 
 pub struct Banking {
@@ -201,10 +204,13 @@ pub struct Banking {
     failed: Option<(&'static str, String)>,
     done: Option<String>,
     exported: Option<Progress>,
+    /// The search for matches the rules do not close.
+    ai: Entity<BankAi>,
 }
 
 const KEYS: &str = "חצים בין השורות, Enter לאישור הצעה או לפעולה על השורה, \
-                    Ctrl+Enter לשמירה בחלונית, Esc לסגירתה";
+                    Ctrl+Enter לשמירה בחלונית, Esc לסגירתה. בחיפוש התאמות: רווח לסימון, Ctrl+Enter לאישור, \
+                    Esc לעצירה";
 
 impl EventEmitter<Event> for Banking {}
 
@@ -237,6 +243,13 @@ impl Banking {
         cx.observe(&description, |_, _, cx| cx.notify()).detach();
         let reason = cx.new(|cx| Field::new(false, cx));
         cx.observe(&reason, |_, _, cx| cx.notify()).detach();
+        let ai = cx.new(|cx| BankAi::new(db.clone(), book.clone(), cx));
+        cx.observe(&ai, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&ai, |this, _, event: &bank_ai::Event, cx| match event {
+            bank_ai::Event::Saved => this.reload(cx),
+            bank_ai::Event::Settings => cx.emit(Event::AiSettings),
+        })
+        .detach();
         let mut this = Banking {
             db,
             book,
@@ -260,6 +273,7 @@ impl Banking {
             failed: None,
             done: None,
             exported: None,
+            ai,
         };
         this.reload(cx);
         this
@@ -350,6 +364,8 @@ impl Banking {
         self.tab = Tab::Statement;
         self.nav = RowNav::default();
         self.reason.update(cx, |f, cx| f.set("", cx));
+        let book = self.book.clone();
+        self.ai.update(cx, |ai, cx| ai.open_book(book, cx));
         self.visit(cx);
     }
 
@@ -364,7 +380,18 @@ impl Banking {
         self.selected = index;
         self.contra_code = None;
         self.forget();
+        self.ai.update(cx, |ai, cx| ai.close(cx));
         self.reload(cx);
+    }
+
+    /// Where the focus goes after a run.
+    pub fn take_land(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ai.update(cx, |ai, cx| ai.take_land(window, cx));
+    }
+
+    /// The window is closing: a run is cancelled and what it showed is dropped.
+    pub fn cancel_search(&mut self, cx: &mut Context<Self>) {
+        self.ai.update(cx, |ai, cx| ai.close(cx));
     }
 
     fn row(&self, id: i64) -> Option<&StatementRow> {
@@ -641,6 +668,14 @@ impl Banking {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.panel.is_none()
+            && matches!(doc_new::form_key(event, cx), Some(FormKey::Save))
+            && self.ai.update(cx, |ai, cx| ai.confirm(window, cx))
+        {
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         let taken = match (doc_new::form_key(event, cx), self.panel) {
             (Some(FormKey::Save), Some(Panel::Entry(row))) => {
                 self.post(row, window, cx);
@@ -671,8 +706,13 @@ impl Banking {
     }
 
     pub fn escape(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if doc_new::is_escape(event) && self.panel.is_some() {
+        if !doc_new::is_escape(event) {
+            return;
+        }
+        if self.panel.is_some() {
             self.close_panel(window, cx);
+            cx.stop_propagation();
+        } else if self.ai.update(cx, |ai, cx| ai.escape(window, cx)) {
             cx.stop_propagation();
         }
     }
@@ -682,6 +722,9 @@ impl Banking {
     /// fully matched, and the report.
     pub fn script(&mut self, step: &str, cx: &mut Context<Self>) {
         let demo = std::env::var("AUDEN_DEMO").is_ok_and(|v| v == "1");
+        if demo && step.starts_with("ai-") {
+            return self.script_search(step, cx);
+        }
         let known = [
             "empty",
             "statement",
@@ -725,6 +768,22 @@ impl Banking {
         }
     }
 
+    /// The states of the search for matches, on a sample made for them.
+    fn script_search(&mut self, step: &str, cx: &mut Context<Self>) {
+        let sample_of = if step == "ai-none" { "statement" } else { "ai" };
+        let Ok(book) = self.open() else {
+            return;
+        };
+        if let Err(error) = sample(&book, sample_of) {
+            eprintln!("the bank sample was not made: {error}");
+        }
+        self.reload(cx);
+        let Some(account) = self.card().map(|card| card.account) else {
+            return;
+        };
+        self.ai.update(cx, |ai, cx| ai.script(step, account, cx));
+    }
+
     pub fn body(&mut self, cx: &mut Context<Self>) -> Div {
         if self.book.is_none() {
             return div().child(kit::no_business(Icon::Book, "דף הבנק נפתח אחרי בחירת עסק"));
@@ -765,7 +824,20 @@ impl Banking {
             .then(|| self.import_button(Variant::Standard, cx))
             .flatten();
         // Level with the fields, which carry a label above them.
-        let filters = filters.children(import.map(|button| div().self_end().child(button)));
+        let search = self.card().map(|card| {
+            let (account, ai) = (card.account, self.ai.clone());
+            let button = self
+                .ai
+                .read(cx)
+                .start_button()
+                .on_click(move |_, window, cx| {
+                    ai.update(cx, |ai, cx| ai.start(account, window, cx))
+                });
+            div().self_end().child(button)
+        });
+        let filters = filters
+            .children(search)
+            .children(import.map(|button| div().self_end().child(button)));
         let date_error = self.period().err();
         let filters = kit::card()
             .child(filters)
@@ -803,7 +875,9 @@ impl Banking {
                     Tab::Matched => self.statement(data, true, cx),
                     Tab::Report => self.report(data, cx),
                 };
+                let search = self.ai.update(cx, |ai, cx| ai.body(cx));
                 page.child(balances)
+                    .children(search)
                     .child(tabs)
                     .children(done)
                     .children(failed)
@@ -1204,6 +1278,10 @@ impl Banking {
         [&self.nav, &self.proposal_nav, &self.candidate_nav].map(|nav| nav.focused(window))
     }
 
+    pub fn search(&self) -> Entity<BankAi> {
+        self.ai.clone()
+    }
+
     /// Whether a panel is open and the box of it, if any, that has the focus.
     pub fn panel_focus(&self, window: &Window, cx: &gpui::App) -> (bool, Option<&'static str>) {
         let boxes = [
@@ -1281,6 +1359,29 @@ pub(crate) fn sample(book: &BookDb, step: &str) -> Result<(), Box<dyn std::error
         }
         let id = row(line.date, line.amount, &line.reference, &line.description)?;
         book.match_bank_line(account, line.id, id, 0, &journal::user())?;
+    }
+    if step == "ai" {
+        // A name that appears in a row and in the book: certain without asking anyone.
+        book.add_customer(&auden_core::customer::Customer {
+            name: "נגריית אלון".to_owned(),
+            kind: auden_core::customer::CardKind::Customer,
+            tax_id: None,
+            address: String::new(),
+            city: String::new(),
+            contact: String::new(),
+            phone: String::new(),
+            email: String::new(),
+            payment_days: 30,
+            withholding: Default::default(),
+            active: true,
+            vat_dealer: None,
+        })?;
+        post(3, 351_000, "תקבול נגריית אלון")?;
+        row(today, 351_000, "77120", "העברה מאת נגריית אלון 054-1234567")?;
+        // Two lines of one amount: the model is asked which.
+        post(4, 99_000, "תקבול בשיק")?;
+        post(5, 99_000, "תקבול בהעברה")?;
+        row(today, 99_000, "40018", "הפקדת שיק")?;
     }
     if step != "reconciled" {
         // One row with a single candidate, one the book does not know about.
