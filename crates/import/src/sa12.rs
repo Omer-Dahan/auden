@@ -166,6 +166,11 @@ impl Book {
 
 /// Reads the whole file into memory and never writes to it.
 pub fn read(path: &Path) -> Result<Book, Sa12Error> {
+    parse(&read_bytes(path)?)
+}
+
+/// The bytes of a file small enough to be a database, for [`parse`].
+pub fn read_bytes(path: &Path) -> Result<Vec<u8>, Sa12Error> {
     let failed = |source| Sa12Error::Io {
         path: path.to_owned(),
         source,
@@ -173,7 +178,13 @@ pub fn read(path: &Path) -> Result<Book, Sa12Error> {
     if fs::metadata(path).map_err(failed)?.len() > MAX_FILE_BYTES {
         return Err(Sa12Error::TooLarge);
     }
-    parse(&fs::read(path).map_err(failed)?)
+    fs::read(path).map_err(failed)
+}
+
+/// Whether the first bytes of a file are those of a SQL Anywhere database. Whether this reader
+/// supports it is for [`parse`] to say.
+pub fn has_header(start: &[u8]) -> bool {
+    u32_at(start, MAGIC_AT) == Some(MAGIC)
 }
 
 pub fn parse(file: &[u8]) -> Result<Book, Sa12Error> {

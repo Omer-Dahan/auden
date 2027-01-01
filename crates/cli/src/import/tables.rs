@@ -381,10 +381,11 @@ pub(super) fn preview(
     db_path: &Path,
     book_number: Option<&str>,
 ) -> Result<(), CliError> {
-    if args.into == Target::New {
+    if args.into == Some(Target::New) {
         return Err(Refusal::TableIntoNew.into());
     }
-    if args.scope == Scope::Year && args.years.is_empty() {
+    let years = args.years();
+    if args.scope == Scope::Year && years.is_empty() {
         return Err(Refusal::ScopeNeedsYears.into());
     }
     let business: BusinessNumber = book_number
@@ -406,7 +407,7 @@ pub(super) fn preview(
         path: fs::canonicalize(&args.path)?,
         into: Target::Current,
         business,
-        years: args.years,
+        years,
         scope: args.scope,
         table: Some(chosen.mapping.to_fields(&sheet)),
     };

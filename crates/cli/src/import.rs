@@ -2,7 +2,7 @@
 //! writes only what that plan described. Scan and preview never print customer rows.
 //! Directories are uniform exports; single files are tables, handled with [`tables`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use auden_core::business::{Business, BusinessNumber, BusinessType};
 use auden_core::import::{Digest, ImportBatch, Issue, Mapping, Section, Severity};
 use auden_import::columns::MappingError;
+use auden_import::sa12::Sa12Error;
 use auden_import::table::TableError;
 use auden_import::uniform::{self, Summary, UniformError};
 use auden_store::{
@@ -20,8 +21,10 @@ use chrono::{Datelike, NaiveDate};
 use clap::{Args, Subcommand, ValueEnum};
 
 use crate::journal::CliError;
+use legacy::Kind;
 use tables::{TableRun, TemplateCommand};
 
+mod legacy;
 mod tables;
 
 const TEMPLATE: &str =
@@ -49,6 +52,20 @@ pub enum Refusal {
     NoSuchYear(i32),
     #[error("נתיב המקור אינו נתמך")]
     BadPath,
+    #[error(
+        "הקובץ אינו מקור נתמך לסריקה: נדרשת תיקיית מבנה אחיד או קובץ מסד נתונים של SQL Anywhere"
+    )]
+    UnknownSource,
+    #[error("זהו מסד נתונים של SQL Server, וקריאה שלו אינה נתמכת")]
+    SqlServer,
+    #[error(transparent)]
+    Legacy(#[from] Sa12Error),
+    #[error("מקובץ זה אפשר לייבא רק לעסק חדש (--into new). יבוא לעסק הנוכחי אינו נתמך בשלב זה")]
+    LegacyIntoCurrent,
+    #[error("ביצוע ייבוא מקובץ זה אינו נתמך עדיין, ודבר לא נשמר")]
+    LegacyRun,
+    #[error("בקובץ אין נתונים לשנים שנבחרו. שנות הקובץ: {0}")]
+    NoSuchYears(String),
     #[error(transparent)]
     Table(#[from] TableError),
     #[error(transparent)]
@@ -92,10 +109,10 @@ pub enum Scope {
 #[derive(Subcommand)]
 pub enum ImportCommand {
     /// סריקת מקור: מבנה, עסק, שנים ומספר רשומות
-    #[command(help_template = TEMPLATE, override_usage = "auden import scan <תיקייה>")]
+    #[command(help_template = TEMPLATE, override_usage = "auden import scan <מקור>")]
     Scan {
-        /// תיקיית קובצי המבנה האחיד
-        #[arg(value_name = "תיקייה")]
+        /// תיקיית קובצי המבנה האחיד, או קובץ מסד נתונים של SQL Anywhere
+        #[arg(value_name = "מקור")]
         path: PathBuf,
     },
     /// בדיקת הייבוא בלי לכתוב לספר, ומתן מספר תוכנית
@@ -154,7 +171,7 @@ pub enum ImportCommand {
 
 #[derive(Args)]
 pub struct PreviewArgs {
-    /// תיקיית קובצי המבנה האחיד, או קובץ xls, xlsx או טקסט מופרד
+    /// תיקיית מבנה אחיד, קובץ SQL Anywhere, או קובץ xls, xlsx או טקסט מופרד
     #[arg(value_name = "מקור")]
     path: PathBuf,
     /// סוג הנתונים בקובץ טבלה, במקום הזיהוי האוטומטי
@@ -164,16 +181,11 @@ pub struct PreviewArgs {
     #[arg(long, value_name = "שם", conflicts_with = "entity")]
     template: Option<String>,
     /// יעד: new (עסק חדש לפי הקובץ) או current (העסק שנבחר)
-    #[arg(
-        long,
-        value_name = "יעד",
-        default_value = "current",
-        hide_default_value = true
-    )]
-    into: Target,
-    /// שנים לייבוא, מופרדות בפסיק
-    #[arg(long, value_name = "שנים", value_delimiter = ',')]
-    years: Vec<i32>,
+    #[arg(long, value_name = "יעד")]
+    into: Option<Target>,
+    /// שנים לייבוא, מופרדות בפסיק, ואפשר טווח: 2019-2023
+    #[arg(long, value_name = "שנים", value_delimiter = ',', value_parser = year_span)]
+    years: Vec<YearSpan>,
     /// היקף: opening, year או full
     #[arg(
         long,
@@ -182,6 +194,27 @@ pub struct PreviewArgs {
         hide_default_value = true
     )]
     scope: Scope,
+}
+
+/// One year, or a range of them.
+#[derive(Debug, Clone)]
+pub struct YearSpan(i32, i32);
+
+fn year_span(text: &str) -> Result<YearSpan, String> {
+    let (from, to) = text.split_once('-').unwrap_or((text, text));
+    match (from.trim().parse(), to.trim().parse()) {
+        (Ok(from), Ok(to)) if from <= to && (1900..=2200).contains(&from) && to <= 2200 => {
+            Ok(YearSpan(from, to))
+        }
+        _ => Err("שנה או טווח שנים, למשל 2023 או 2019-2023".to_owned()),
+    }
+}
+
+impl PreviewArgs {
+    fn years(&self) -> Vec<i32> {
+        let spans = self.years.iter().flat_map(|span| span.0..=span.1);
+        spans.collect::<BTreeSet<_>>().into_iter().collect()
+    }
 }
 
 /// What `preview` was asked, which `run` has to repeat exactly.
@@ -262,6 +295,25 @@ impl Request {
         Ok(digest.hex())
     }
 
+    /// Drops what the years and the scope leave out.
+    fn keep_asked(&self, loaded: &mut Loaded) {
+        let years = match (self.years.is_empty(), self.scope) {
+            (false, _) => self.years.clone(),
+            (true, Scope::Year) => vec![loaded.year],
+            (true, _) => Vec::new(),
+        };
+        let kept = |date: NaiveDate| years.is_empty() || years.contains(&date.year());
+        let batch = &mut loaded.batch;
+        batch.entries.retain(|row| kept(row.value.date));
+        batch.documents.retain(|row| kept(row.value.date));
+        batch.receipts.retain(|row| kept(row.value.date));
+        if self.scope == Scope::Opening {
+            batch.entries.clear();
+            batch.documents.clear();
+            batch.receipts.clear();
+        }
+    }
+
     /// Reads the source and keeps what the years and the scope ask for.
     fn read(&self, db: &BusinessDb) -> Result<Loaded, CliError> {
         let mut loaded = match &self.table {
@@ -280,21 +332,7 @@ impl Request {
                 }
             }
         };
-        let years = match (self.years.is_empty(), self.scope) {
-            (false, _) => self.years.clone(),
-            (true, Scope::Year) => vec![loaded.year],
-            (true, _) => Vec::new(),
-        };
-        let kept = |date: NaiveDate| years.is_empty() || years.contains(&date.year());
-        let batch = &mut loaded.batch;
-        batch.entries.retain(|row| kept(row.value.date));
-        batch.documents.retain(|row| kept(row.value.date));
-        batch.receipts.retain(|row| kept(row.value.date));
-        if self.scope == Scope::Opening {
-            batch.entries.clear();
-            batch.documents.clear();
-            batch.receipts.clear();
-        }
+        self.keep_asked(&mut loaded);
         Ok(loaded)
     }
 }
@@ -303,7 +341,11 @@ pub fn run(command: ImportCommand, db_path: &Path, book: Option<&str>) -> Result
     match command {
         ImportCommand::Scan { path } => scan(&path),
         ImportCommand::Preview(args) if args.path.is_dir() => preview(args, db_path, book),
-        ImportCommand::Preview(args) => tables::preview(args, db_path, book),
+        ImportCommand::Preview(args) => match legacy::kind(&args.path) {
+            Kind::Legacy => legacy::preview(args, db_path),
+            Kind::SqlServer => Err(Refusal::SqlServer.into()),
+            Kind::Other => tables::preview(args, db_path, book),
+        },
         ImportCommand::Map(args) => tables::map(args, db_path, book),
         ImportCommand::Template(command) => tables::template(command, &open_book(db_path, book)?),
         ImportCommand::Run { plan } => execute(&plan, db_path),
@@ -351,6 +393,13 @@ fn run_line(run: &RunRecord) -> String {
 }
 
 fn scan(path: &Path) -> Result<(), CliError> {
+    if path.is_file() {
+        return match legacy::kind(path) {
+            Kind::Legacy => legacy::scan(path),
+            Kind::SqlServer => Err(Refusal::SqlServer.into()),
+            Kind::Other => Err(Refusal::UnknownSource.into()),
+        };
+    }
     let reading = uniform::read(path).map_err(Refusal::from)?;
     let summary = &reading.summary;
     println!("מבנה: מבנה אחיד 1.31");
@@ -417,7 +466,8 @@ fn preview(args: PreviewArgs, db_path: &Path, book: Option<&str>) -> Result<(), 
         return Err(Refusal::NotTable.into());
     }
     let source = uniform::read(&args.path).map_err(Refusal::from)?.summary;
-    let business = match args.into {
+    let into = args.into.unwrap_or(Target::Current);
+    let business = match into {
         Target::New => new_business(&source)?.number,
         Target::Current => {
             let number: BusinessNumber = book
@@ -436,9 +486,9 @@ fn preview(args: PreviewArgs, db_path: &Path, book: Option<&str>) -> Result<(), 
     };
     let request = Request {
         path: fs::canonicalize(&args.path)?,
-        into: args.into,
+        into,
         business,
-        years: args.years,
+        years: args.years(),
         scope: args.scope,
         table: None,
     };
@@ -486,15 +536,21 @@ fn preview(args: PreviewArgs, db_path: &Path, book: Option<&str>) -> Result<(), 
 }
 
 fn save_plan(request: &Request, basis: &str, db_path: &Path) -> Result<(), CliError> {
+    let token = write_plan(request, basis, db_path)?;
+    println!("תוכנית: {token}");
+    println!("לביצוע: auden import run {token}");
+    Ok(())
+}
+
+/// Keeps the request under its plan number, which is returned.
+fn write_plan(request: &Request, basis: &str, db_path: &Path) -> Result<String, CliError> {
     let token = request.token(basis)?;
     let folder = plan_folder(db_path);
     create_data_dirs(&folder)?;
     let file = folder.join(&token);
     create_data_file(&file)?;
     fs::write(&file, request.encode()?)?;
-    println!("תוכנית: {token}");
-    println!("לביצוע: auden import run {token}");
-    Ok(())
+    Ok(token)
 }
 
 fn plan_folder(db_path: &Path) -> PathBuf {
@@ -509,6 +565,9 @@ fn execute(token: &str, db_path: &Path) -> Result<(), CliError> {
     let file = plan_folder(db_path).join(token);
     let text = fs::read_to_string(&file).map_err(|_| Refusal::UnknownPlan)?;
     let request = Request::decode(&text).ok_or(Refusal::UnknownPlan)?;
+    if request.table.is_none() && legacy::is_legacy(&request.path) {
+        return Err(Refusal::LegacyRun.into());
+    }
     let db = BusinessDb::open(db_path)?;
     let reading = request.read(&db)?;
     // Only a uniform export describes a business that can be created.

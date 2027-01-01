@@ -1,7 +1,7 @@
 //! Maps the general ledger of a legacy business file into the import model. Nothing is
 //! repaired: what cannot be mapped is an issue that blocks the batch.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use auden_core::account::{Account, AccountType, Side};
 use auden_core::customer::{CardKind, Customer, TaxId, WithholdingRate};
@@ -54,6 +54,22 @@ pub struct Reading {
     pub issues: Vec<Issue>,
     /// Ledger rows with no amount, which are dropped.
     pub zero_rows: usize,
+    pub summary: Summary,
+}
+
+/// What the ledger holds, counted before anything is refused for its voucher.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Summary {
+    /// Rows of `t_acc` per value of its `year` column, zero rows included.
+    pub years: BTreeMap<i64, usize>,
+    /// Runs of rows that closed with debits equal to credits.
+    pub vouchers: usize,
+    /// Rows after the last voucher that closed.
+    pub open_rows: usize,
+    /// In agorot, as are the credits.
+    pub debit: i128,
+    pub credit: i128,
+    pub accounts: BTreeSet<u32>,
 }
 
 /// One ledger row with a positive amount.
@@ -77,7 +93,12 @@ pub fn map(book: &Book) -> Reading {
         },
         issues: Vec::new(),
         zero_rows: 0,
+        summary: Summary::default(),
     };
+    for row in rows(book, "t_acc") {
+        let year = integer(row.get("year")).unwrap_or(0);
+        *mapper.summary.years.entry(year).or_default() += 1;
+    }
     if mapper.has_required_columns() {
         let known_sort_codes = mapper.sort_codes();
         let accounts = mapper.accounts(&known_sort_codes);
@@ -88,6 +109,7 @@ pub fn map(book: &Book) -> Reading {
         batch: mapper.batch,
         issues: mapper.issues,
         zero_rows: mapper.zero_rows,
+        summary: mapper.summary,
     }
 }
 
@@ -190,6 +212,7 @@ struct Mapper<'a> {
     batch: ImportBatch,
     issues: Vec<Issue>,
     zero_rows: usize,
+    summary: Summary,
 }
 
 impl<'a> Mapper<'a> {
@@ -513,16 +536,25 @@ impl<'a> Mapper<'a> {
         let mut balance = 0_i128;
         for movement in movements {
             let amount = i128::from(movement.line.amount);
+            self.summary.accounts.insert(movement.line.account);
             balance += match movement.line.side {
-                Side::Debit => amount,
-                Side::Credit => -amount,
+                Side::Debit => {
+                    self.summary.debit += amount;
+                    amount
+                }
+                Side::Credit => {
+                    self.summary.credit += amount;
+                    -amount
+                }
             };
             voucher.push(movement);
             if balance == 0 {
+                self.summary.vouchers += 1;
                 self.voucher(std::mem::take(&mut voucher), 0);
             }
         }
         if !voucher.is_empty() {
+            self.summary.open_rows = voucher.len();
             self.voucher(voucher, balance);
         }
     }

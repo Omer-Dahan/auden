@@ -5648,7 +5648,7 @@
       "type": "string"
      },
      "path": {
-      "description": "תיקיית קובצי המבנה האחיד",
+      "description": "תיקיית קובצי המבנה האחיד, או קובץ מסד נתונים של SQL Anywhere",
       "type": "string"
      }
     },
@@ -5692,7 +5692,7 @@
       "type": "string"
      },
      "path": {
-      "description": "תיקיית קובצי המבנה האחיד, או קובץ xls, xlsx או טקסט מופרד",
+      "description": "תיקיית מבנה אחיד, קובץ SQL Anywhere, או קובץ xls, xlsx או טקסט מופרד",
       "type": "string"
      },
      "scope": {
@@ -5709,9 +5709,9 @@
       "type": "string"
      },
      "years": {
-      "description": "שנים לייבוא, מופרדות בפסיק",
+      "description": "שנים לייבוא, מופרדות בפסיק, ואפשר טווח: 2019-2023",
       "items": {
-       "type": "integer"
+       "type": "string"
       },
       "type": "array"
      }

@@ -12,6 +12,7 @@ path = "src/main.rs"
 chrono.workspace = true
 clap.workspace = true
 serde_json.workspace = true
+sha2 = "0.11"
 auden-ai = { path = "../ai" }
 auden-core = { path = "../core" }
 auden-import = { path = "../import" }
