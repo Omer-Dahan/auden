@@ -133,6 +133,9 @@ impl Remaining {
             project,
             side: Side::Debit,
             amount,
+            value_date: None,
+            second_reference: None,
+            sort_code: None,
         };
         let mut lines: Vec<JournalLine> = income
             .iter()
@@ -148,6 +151,9 @@ impl Remaining {
             account: self.receivable,
             side: Side::Credit,
             amount: lines.iter().map(|line| line.amount).sum(),
+            value_date: None,
+            second_reference: None,
+            sort_code: None,
         });
         lines
     }

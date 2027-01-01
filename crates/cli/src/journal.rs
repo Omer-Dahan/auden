@@ -448,6 +448,9 @@ fn parse_line(text: &str, side: Side) -> Result<JournalLine, CliError> {
         side,
         amount: parse_agorot(amount)?,
         project,
+        value_date: None,
+        second_reference: None,
+        sort_code: None,
     })
 }
 

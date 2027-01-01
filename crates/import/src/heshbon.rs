@@ -556,6 +556,9 @@ impl Reader {
                 side,
                 amount: posting.amount.abs(),
                 project: None,
+                value_date: None,
+                second_reference: None,
+                sort_code: None,
             });
         }
         for problem in problems {

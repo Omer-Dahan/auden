@@ -40,6 +40,9 @@ fn entry(book: &BookDb, date: &str, reference: &str, status: EntryStatus, lines:
         side,
         amount,
         project: None,
+        value_date: None,
+        second_reference: None,
+        sort_code: None,
     };
     book.post_entry(&JournalEntry {
         date: parse_date(date).unwrap(),

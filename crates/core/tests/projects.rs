@@ -115,6 +115,9 @@ fn expense(book: &BookDb, number: u32, amount: i64, project: Option<u32>) {
         side,
         amount,
         project,
+        value_date: None,
+        second_reference: None,
+        sort_code: None,
     };
     book.post_entry(&JournalEntry {
         date: date(5),

@@ -128,6 +128,9 @@ pub fn posting(receivable: u32, payments: &[(u32, i64)]) -> Vec<JournalLine> {
             account,
             side: Side::Debit,
             amount,
+            value_date: None,
+            second_reference: None,
+            sort_code: None,
         })
         .collect();
     lines.push(JournalLine {
@@ -135,6 +138,9 @@ pub fn posting(receivable: u32, payments: &[(u32, i64)]) -> Vec<JournalLine> {
         account: receivable,
         side: Side::Credit,
         amount: total,
+        value_date: None,
+        second_reference: None,
+        sort_code: None,
     });
     lines
 }

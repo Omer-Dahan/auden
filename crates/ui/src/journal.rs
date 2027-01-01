@@ -611,8 +611,12 @@ impl Journal {
                     .child(kit::small(t(side.label())))
             }
         };
+        let mut notes: Vec<String> = entry.lines.iter().flat_map(imported_notes).collect();
+        notes.sort();
+        notes.dedup();
         let description = kit::col()
             .child(t(&entry.description))
+            .children((!notes.is_empty()).then(|| kit::small(t(&notes.join(" · ")))))
             .children(
                 (entry.status == EntryStatus::Draft)
                     .then(|| kit::status(t(status_label(entry.status)), Tone::Warn)),
@@ -735,10 +739,12 @@ fn detail(loaded: &Loaded, shown: &Shown, refused: Option<&str>, cx: &mut Contex
         for line in entry.lines.iter().filter(|l| l.side == side) {
             let project = line
                 .project
-                .map(|code| t(&format!("פרויקט {}", ltr(code.to_string()))));
+                .map(|code| format!("פרויקט {}", ltr(code.to_string())));
+            let notes: Vec<String> = project.into_iter().chain(imported_notes(line)).collect();
+            let notes = (!notes.is_empty()).then(|| t(&notes.join(" · ")));
             rows.push(
                 kit::setting(t(&loaded.account(line.account)))
-                    .sub(project)
+                    .sub(notes)
                     .end(kit::money(line.amount)),
             );
         }
@@ -765,12 +771,39 @@ fn detail(loaded: &Loaded, shown: &Shown, refused: Option<&str>, cx: &mut Contex
 
 // ---------------------------------------------------------------- entry form
 
+/// What an import filled in on a line. The form does not show it for typing, only keeps it.
+#[derive(Clone, Default, PartialEq)]
+struct Imported {
+    value_date: Option<NaiveDate>,
+    second_reference: Option<String>,
+    sort_code: Option<u32>,
+}
+
+/// The imported values a line has, each with its label.
+fn imported_notes(line: &JournalLine) -> Vec<String> {
+    let value_date = line
+        .value_date
+        .map(|date| format!("תאריך ערך {}", ltr(day(date))));
+    let reference = line
+        .second_reference
+        .as_ref()
+        .map(|reference| format!("אסמכתא 2 {}", ltr(reference.clone())));
+    let sort_code = line
+        .sort_code
+        .map(|code| format!("קוד מיון {}", ltr(code.to_string())));
+    [value_date, reference, sort_code]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
 /// One row as typed.
 #[derive(Clone, Default, PartialEq)]
 struct LineText {
     account: Option<u32>,
     /// Not typed in the form, carried over from the entry being changed.
     project: Option<u32>,
+    imported: Imported,
     debit: String,
     credit: String,
 }
@@ -921,6 +954,9 @@ impl Draft {
                         side,
                         amount,
                         project: text.project,
+                        value_date: text.imported.value_date,
+                        second_reference: text.imported.second_reference.clone(),
+                        sort_code: text.imported.sort_code,
                     }),
                 }
             }
@@ -1049,6 +1085,7 @@ fn copied(draft: &Draft, previous: Option<&JournalEntry>, cell: Cell) -> Option<
             LineText {
                 account: Some(line.account),
                 project: None,
+                imported: Imported::default(),
                 debit: amount(Side::Debit),
                 credit: amount(Side::Credit),
             }
@@ -1069,6 +1106,7 @@ struct LineFields {
     id: u64,
     account: Option<u32>,
     project: Option<u32>,
+    imported: Imported,
     picker: Entity<AccountPicker>,
     debit: Entity<Field>,
     credit: Entity<Field>,
@@ -1105,6 +1143,7 @@ impl Form {
                 .map(|l| LineText {
                     account: l.account,
                     project: l.project,
+                    imported: l.imported.clone(),
                     debit: text(&l.debit),
                     credit: text(&l.credit),
                 })
@@ -1203,6 +1242,7 @@ impl Journal {
                 id,
                 account: None,
                 project: None,
+                imported: Imported::default(),
                 picker,
                 debit,
                 credit,
@@ -1812,6 +1852,7 @@ mod tests {
         LineText {
             account: Some(account),
             project: None,
+            imported: Imported::default(),
             debit: debit.to_owned(),
             credit: credit.to_owned(),
         }

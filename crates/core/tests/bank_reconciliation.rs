@@ -60,6 +60,9 @@ fn receive(book: &BookDb, number: u32, day: u32, amount: i64) -> BookLineId {
         account,
         side,
         amount,
+        value_date: None,
+        second_reference: None,
+        sort_code: None,
     };
     let posted = book
         .post_entry(&JournalEntry {

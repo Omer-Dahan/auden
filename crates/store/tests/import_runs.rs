@@ -62,6 +62,9 @@ fn entry(number: u32, debit: u32, credit: u32) -> JournalEntry {
         side,
         amount: 5_000,
         project: None,
+        value_date: None,
+        second_reference: None,
+        sort_code: None,
     };
     JournalEntry {
         date: date(3, 1),

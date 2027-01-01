@@ -95,6 +95,9 @@ pub fn posting(bank: u32, source: u32, total: i64) -> Vec<JournalLine> {
         account,
         side,
         amount: total,
+        value_date: None,
+        second_reference: None,
+        sort_code: None,
     };
     vec![line(bank, Side::Debit), line(source, Side::Credit)]
 }

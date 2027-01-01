@@ -38,6 +38,9 @@ fn entry(on: NaiveDate, debit: u32, credit: u32, amount: i64) -> JournalEntry {
         account,
         side,
         amount,
+        value_date: None,
+        second_reference: None,
+        sort_code: None,
     };
     JournalEntry {
         date: on,

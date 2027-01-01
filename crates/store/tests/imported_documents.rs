@@ -20,6 +20,9 @@ fn entry(number: u32, when: NaiveDate, supplier: u32) -> JournalEntry {
         side,
         amount,
         project: None,
+        value_date: None,
+        second_reference: None,
+        sort_code: None,
     };
     JournalEntry {
         date: when,

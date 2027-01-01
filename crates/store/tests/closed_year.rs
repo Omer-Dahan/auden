@@ -56,6 +56,9 @@ fn post(book: &BookDb, reference: &str, on: NaiveDate) -> Result<(), StoreError>
         account,
         side,
         amount: 100,
+        value_date: None,
+        second_reference: None,
+        sort_code: None,
     };
     book.post_entry(&JournalEntry {
         date: on,

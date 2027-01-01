@@ -56,6 +56,9 @@ fn post(book: &BookDb, on: NaiveDate, debit: u32, credit: u32, amount: i64, draf
         account,
         side,
         amount,
+        value_date: None,
+        second_reference: None,
+        sort_code: None,
     };
     let entry = JournalEntry {
         date: on,

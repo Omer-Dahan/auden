@@ -147,7 +147,7 @@ fn remaining(
             .iter()
             .map(|line| ((line.account, line.project), line.amount))
             .collect(),
-        vat_account: vat_line.map(|line| line.account),
+        vat_account: vat_line.as_ref().map(|line| line.account),
         vat: vat_line.map_or(0, |line| line.amount),
     };
     let posted_vat = remaining.vat;

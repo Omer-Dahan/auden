@@ -139,6 +139,9 @@ fn line(account: u32, side: Side, amount: i64) -> JournalLine {
         account,
         side,
         amount,
+        value_date: None,
+        second_reference: None,
+        sort_code: None,
     }
 }
 

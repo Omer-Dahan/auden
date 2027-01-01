@@ -53,6 +53,9 @@ fn post(book: &BookDb, year: i32, number: u32, status: EntryStatus) -> i64 {
         side,
         amount: 10_000,
         project: None,
+        value_date: None,
+        second_reference: None,
+        sort_code: None,
     };
     book.post_entry(&JournalEntry {
         date: NaiveDate::from_ymd_opt(year, 3, 1).unwrap(),

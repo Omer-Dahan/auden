@@ -116,6 +116,9 @@ impl Demo {
             account,
             side,
             amount,
+            value_date: None,
+            second_reference: None,
+            sort_code: None,
         };
         self.book
             .post_entry(&JournalEntry {

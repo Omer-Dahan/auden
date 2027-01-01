@@ -626,6 +626,9 @@ impl<'a> Reader<'a> {
                     side,
                     amount,
                     project: None,
+                    value_date: None,
+                    second_reference: None,
+                    sort_code: None,
                 });
                 let document_type = record.small(81, 3)?;
                 if document_type != 0 {

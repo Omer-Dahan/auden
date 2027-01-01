@@ -75,7 +75,7 @@ impl FromStr for EntryStatus {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct JournalLine {
     pub account: u32,
     pub side: Side,
@@ -83,6 +83,12 @@ pub struct JournalLine {
     pub amount: i64,
     /// Project code, absent for a line that belongs to no project.
     pub project: Option<u32>,
+    /// תאריך ערך. Filled by imports, as are the two fields below.
+    pub value_date: Option<NaiveDate>,
+    /// אסמכתא 2
+    pub second_reference: Option<String>,
+    /// קוד מיון, as the imported file gave it.
+    pub sort_code: Option<u32>,
 }
 
 /// One entry. `reference` and `number` together identify it within a book.

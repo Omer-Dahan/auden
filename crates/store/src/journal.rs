@@ -763,15 +763,19 @@ pub(crate) fn insert_lines(
             project::require(conn, code)?;
         }
         conn.execute(
-            "INSERT INTO journal_line (entry_id, line_no, account, side, amount, project) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO journal_line (entry_id, line_no, account, side, amount, project, \
+             value_date, second_reference, sort_code) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 id,
                 line_no,
                 line.account,
                 line.side.code(),
                 line.amount,
-                line.project
+                line.project,
+                line.value_date.map(|date| date.to_string()),
+                line.second_reference,
+                line.sort_code,
             ],
         )?;
     }
@@ -824,7 +828,8 @@ pub(crate) fn entry_lines(
 
 pub(crate) fn read_lines(conn: &Connection, entry_id: i64) -> Result<Vec<JournalLine>, StoreError> {
     let mut statement = conn.prepare_cached(
-        "SELECT account, side, amount, project FROM journal_line WHERE entry_id = ?1 ORDER BY line_no",
+        "SELECT account, side, amount, project, value_date, second_reference, sort_code \
+         FROM journal_line WHERE entry_id = ?1 ORDER BY line_no",
     )?;
     let rows = statement.query_map([entry_id], |row| {
         Ok(JournalLine {
@@ -835,6 +840,13 @@ pub(crate) fn read_lines(conn: &Connection, entry_id: i64) -> Result<Vec<Journal
                 .map_err(|err| conversion(1, err))?,
             amount: row.get(2)?,
             project: row.get(3)?,
+            value_date: row
+                .get::<_, Option<String>>(4)?
+                .map(|date| parse_date(&date))
+                .transpose()
+                .map_err(|err| conversion(4, err))?,
+            second_reference: row.get(5)?,
+            sort_code: row.get(6)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)

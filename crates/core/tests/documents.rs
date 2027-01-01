@@ -236,6 +236,9 @@ fn issuing_posts_a_balanced_entry() {
         account,
         side,
         amount,
+        value_date: None,
+        second_reference: None,
+        sort_code: None,
     };
     assert_eq!(
         entries[0].lines,

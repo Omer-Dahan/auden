@@ -41,6 +41,9 @@ fn entry(reference: &str) -> JournalEntry {
         side,
         amount: 100,
         project: None,
+        value_date: None,
+        second_reference: None,
+        sort_code: None,
     };
     JournalEntry {
         date: parse_date("2026-03-01").unwrap(),

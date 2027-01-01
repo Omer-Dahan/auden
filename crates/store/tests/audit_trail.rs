@@ -157,6 +157,9 @@ fn entry(number: u32, amount: i64) -> JournalEntry {
         account,
         side,
         amount,
+        value_date: None,
+        second_reference: None,
+        sort_code: None,
     };
     JournalEntry {
         date: date(2),

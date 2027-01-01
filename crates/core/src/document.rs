@@ -397,12 +397,18 @@ pub fn posting(
         account: receivable,
         side: Side::Debit,
         amount: totals.total,
+        value_date: None,
+        second_reference: None,
+        sort_code: None,
     }];
     let credit = |((account, project), amount)| JournalLine {
         account,
         project,
         side: Side::Credit,
         amount,
+        value_date: None,
+        second_reference: None,
+        sort_code: None,
     };
     lines.extend(credits.into_iter().filter(|&(_, a)| a > 0).map(credit));
     if totals.vat > 0 {

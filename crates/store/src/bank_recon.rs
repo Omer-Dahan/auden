@@ -211,6 +211,9 @@ impl BookDb {
             account,
             side,
             amount,
+            value_date: None,
+            second_reference: None,
+            sort_code: None,
         };
         let own = row.reference.trim();
         // A reference of the documents the system numbers may not be taken by hand.

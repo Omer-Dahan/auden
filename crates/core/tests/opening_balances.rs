@@ -66,6 +66,9 @@ fn sell(book: &BookDb, reference: &str, on: NaiveDate, amount: i64) {
         account,
         side,
         amount,
+        value_date: None,
+        second_reference: None,
+        sort_code: None,
     };
     book.post_entry(&JournalEntry {
         date: on,

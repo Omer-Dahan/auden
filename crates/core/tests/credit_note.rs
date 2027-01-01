@@ -141,6 +141,9 @@ fn partial_credit_reverses_only_its_part() {
         account,
         side,
         amount,
+        value_date: None,
+        second_reference: None,
+        sort_code: None,
     };
     assert_eq!(
         entries(&book)[1].lines,

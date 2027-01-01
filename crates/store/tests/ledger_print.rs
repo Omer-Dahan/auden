@@ -56,6 +56,9 @@ fn deposits(book: &BookDb, count: u32) {
             account,
             side,
             amount: 10_000,
+            value_date: None,
+            second_reference: None,
+            sort_code: None,
         };
         book.post_entry(&JournalEntry {
             number: index + 1,

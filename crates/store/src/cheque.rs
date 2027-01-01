@@ -278,6 +278,9 @@ impl BookDb {
             account,
             side,
             amount,
+            value_date: None,
+            second_reference: None,
+            sort_code: None,
         };
         let mut lines = vec![
             line(payable, Side::Debit, payment.amount),

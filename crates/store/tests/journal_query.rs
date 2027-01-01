@@ -115,6 +115,9 @@ fn entry(reference: &str, day: u32, debit: u32, amount: i64) -> JournalEntry {
         side,
         amount,
         project: None,
+        value_date: None,
+        second_reference: None,
+        sort_code: None,
     };
     JournalEntry {
         date: date(3, day),

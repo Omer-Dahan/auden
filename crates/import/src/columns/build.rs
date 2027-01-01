@@ -384,6 +384,9 @@ impl Builder {
             side,
             amount: amount.abs(),
             project,
+            value_date: None,
+            second_reference: None,
+            sort_code: None,
         };
         let mut reference = line.text(Field::Reference);
         let entry = |reference: String, number, lines| JournalEntry {

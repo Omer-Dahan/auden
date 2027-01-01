@@ -74,6 +74,9 @@ fn receive(book: &BookDb, number: u32, day: u32, amount: i64) -> i64 {
         account,
         side,
         amount,
+        value_date: None,
+        second_reference: None,
+        sort_code: None,
     };
     book.post_entry(&JournalEntry {
         date: date(day),
@@ -340,6 +343,9 @@ fn a_book_of_the_previous_version_upgrades_and_loses_its_orphan_matches() {
              ALTER TABLE bank_account DROP COLUMN opening_date; \
              ALTER TABLE bank_match_audit DROP COLUMN reason; \
              ALTER TABLE bank_match_audit DROP COLUMN window_days; \
+             ALTER TABLE journal_line DROP COLUMN value_date; \
+             ALTER TABLE journal_line DROP COLUMN second_reference; \
+             ALTER TABLE journal_line DROP COLUMN sort_code; \
              DELETE FROM schema_version WHERE version >= 53;"
         ))
         .unwrap();
@@ -349,7 +355,7 @@ fn a_book_of_the_previous_version_upgrades_and_loses_its_orphan_matches() {
     let db = BusinessDb::open(dir.path().join("auden.db")).unwrap();
     let book = db.open_book(&number()).unwrap();
 
-    assert_eq!(book.schema_version().unwrap(), 55);
+    assert_eq!(book.schema_version().unwrap(), 56);
     assert_eq!(book.bank_matches().unwrap().len(), 1);
     let cleanup = book.bank_match_audit_log().unwrap().pop().unwrap();
     assert_eq!(

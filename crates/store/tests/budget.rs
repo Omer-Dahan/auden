@@ -63,6 +63,9 @@ fn post(book: &BookDb, date: &str, number: u32, debit: u32, credit: u32, amount:
         side,
         amount,
         project: None,
+        value_date: None,
+        second_reference: None,
+        sort_code: None,
     };
     book.post_entry(&JournalEntry {
         date: date.parse().unwrap(),

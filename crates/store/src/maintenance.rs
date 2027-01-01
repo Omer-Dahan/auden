@@ -733,6 +733,9 @@ impl BookDb {
                     side: record.get(side).trim().parse()?,
                     amount: parse_agorot(record.get(amount))?,
                     project: parse_optional(table.optional(record, "project"))?,
+                    value_date: None,
+                    second_reference: None,
+                    sort_code: None,
                 };
                 let position = match positions.get(&key) {
                     Some(&position) => position,

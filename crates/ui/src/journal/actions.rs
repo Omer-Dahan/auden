@@ -528,6 +528,11 @@ impl Journal {
         for (line, stored) in form.lines.iter_mut().zip(&entry.lines) {
             line.account = Some(stored.account);
             line.project = stored.project;
+            line.imported = Imported {
+                value_date: stored.value_date,
+                second_reference: stored.second_reference.clone(),
+                sort_code: stored.sort_code,
+            };
             let field = match stored.side {
                 Side::Debit => &line.debit,
                 Side::Credit => &line.credit,

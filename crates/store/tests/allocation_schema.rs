@@ -113,7 +113,10 @@ fn a_book_of_the_previous_version_upgrades_and_an_old_document_prints_as_before(
          ALTER TABLE bank_account DROP COLUMN opening_date; \
          ALTER TABLE bank_match_audit DROP COLUMN reason; \
          ALTER TABLE bank_match_audit DROP COLUMN window_days; \
-         DELETE FROM schema_version WHERE version >= 52;",
+         ALTER TABLE journal_line DROP COLUMN value_date; \
+             ALTER TABLE journal_line DROP COLUMN second_reference; \
+             ALTER TABLE journal_line DROP COLUMN sort_code; \
+             DELETE FROM schema_version WHERE version >= 52;",
     )
     .unwrap();
     assert_eq!(book.schema_version().unwrap(), 51);
@@ -122,7 +125,7 @@ fn a_book_of_the_previous_version_upgrades_and_an_old_document_prints_as_before(
     let db = BusinessDb::open(dir.path().join("auden.db")).unwrap();
     let book = db.open_book(&number()).unwrap();
 
-    assert_eq!(book.schema_version().unwrap(), 55);
+    assert_eq!(book.schema_version().unwrap(), 56);
     assert_eq!(printed(&book, id), before);
     assert_eq!(issued_at(&book, id), None);
     assert_eq!(count(&book, "SELECT COUNT(*) FROM allocation"), 0);

@@ -417,8 +417,18 @@ fn entry_changes(old: &JournalEntry, new: &JournalEntry) -> Vec<Change> {
             let project = line
                 .project
                 .map_or_else(String::new, |code| format!(" פרויקט {code}"));
+            let mut imported = String::new();
+            if let Some(date) = line.value_date {
+                imported += &format!(" תאריך ערך {date}");
+            }
+            if let Some(reference) = &line.second_reference {
+                imported += &format!(" אסמכתא 2 {reference}");
+            }
+            if let Some(code) = line.sort_code {
+                imported += &format!(" קוד מיון {code}");
+            }
             format!(
-                "{side} {} {}{project}",
+                "{side} {} {}{project}{imported}",
                 line.account,
                 format_agorot(line.amount)
             )

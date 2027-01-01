@@ -37,6 +37,9 @@ fn entry(
         account,
         side,
         amount,
+        value_date: None,
+        second_reference: None,
+        sort_code: None,
     };
     JournalEntry {
         date: on,

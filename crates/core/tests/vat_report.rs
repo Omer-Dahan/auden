@@ -34,6 +34,9 @@ fn entry(reference: &str, on: NaiveDate, lines: &[(u32, Side, i64)]) -> JournalE
                 account,
                 side,
                 amount,
+                value_date: None,
+                second_reference: None,
+                sort_code: None,
             })
             .collect(),
     }

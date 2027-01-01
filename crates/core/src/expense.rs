@@ -193,6 +193,9 @@ pub fn posting(
         account,
         side: Side::Debit,
         amount,
+        value_date: None,
+        second_reference: None,
+        sort_code: None,
     };
     let mut lines: Vec<JournalLine> = expenses.into_iter().map(debit).collect();
     if let Some(account) = input_vat.filter(|_| totals.vat > 0) {
@@ -203,6 +206,9 @@ pub fn posting(
         account: payable,
         side: Side::Credit,
         amount: totals.total,
+        value_date: None,
+        second_reference: None,
+        sort_code: None,
     });
     Ok(lines)
 }
