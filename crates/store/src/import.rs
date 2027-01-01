@@ -401,8 +401,12 @@ impl Apply<'_> {
             book.add_project(row)?;
             Ok(Outcome::Created(None))
         })?;
-        self.section(Section::Customer, &batch.customers, |_, row| {
+        self.section(Section::Customer, &batch.customers, |apply, row| {
+            let own = apply.own_cards()?;
             let same = book.list_customers()?.into_iter().find(|card| {
+                if own.contains(&card.id) {
+                    return false;
+                }
                 let stored = &card.customer;
                 match (&stored.tax_id, &row.tax_id) {
                     (Some(a), Some(b)) => a == b && stored.kind == row.kind,
@@ -504,6 +508,27 @@ impl Apply<'_> {
             book.insert_receipt(conn, &content, &[], None, Some(row.number))?;
             Ok(Outcome::Created(None))
         })
+    }
+
+    /// Cards that came from other rows of this source, in this run or an earlier one.
+    /// Empty unless the source tells its cards apart.
+    fn own_cards(&self) -> Result<HashSet<i64>, StoreError> {
+        if !self.batch.distinct_cards {
+            return Ok(HashSet::new());
+        }
+        let mut own: HashSet<i64> = self
+            .conn
+            .prepare(
+                "SELECT target FROM import_key \
+                 WHERE system = ?1 AND section = ?2 AND target IS NOT NULL",
+            )?
+            .query_map(
+                params![self.batch.source.system.trim(), Section::Customer.code()],
+                |found| found.get(0),
+            )?
+            .collect::<Result<_, _>>()?;
+        own.extend(self.cards.values());
+        Ok(own)
     }
 
     fn section<'r, T: Content + 'r>(

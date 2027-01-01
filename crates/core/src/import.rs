@@ -113,6 +113,9 @@ pub struct ImportBatch {
     pub projects: Vec<Row<Project>>,
     /// Customer and supplier cards.
     pub customers: Vec<Row<Customer>>,
+    /// The source tells its cards apart by their keys, so two of them that look alike are
+    /// still two cards. A card the book got elsewhere is matched either way.
+    pub distinct_cards: bool,
     pub customer_accounts: Vec<Row<ImportCustomerAccount>>,
     pub items: Vec<Row<Item>>,
     pub bank_accounts: Vec<Row<ImportBankAccount>>,

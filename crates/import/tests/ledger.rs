@@ -1,10 +1,12 @@
 //! The ledger mapping over synthetic database files built here, byte by byte.
 
 use auden_core::account::{AccountType, Side};
-use auden_core::import::{Section, Severity};
+use auden_core::business::{Business, BusinessType, VatStatus};
+use auden_core::import::{Mapping, Section, Severity};
 use auden_core::vat::VatClass;
 use auden_import::ledger::{self, Reading};
 use auden_import::sa12;
+use auden_store::{BusinessDb, RowAction};
 use chrono::NaiveDate;
 
 const PAGE: usize = 4096;
@@ -236,6 +238,13 @@ fn cards() -> Vec<Vec<(&'static str, Cell)>> {
 }
 
 fn book(ledger: Vec<Vec<(&'static str, Cell)>>) -> sa12::Book {
+    book_with(cards(), ledger)
+}
+
+fn book_with(
+    cards: Vec<Vec<(&'static str, Cell)>>,
+    ledger: Vec<Vec<(&'static str, Cell)>>,
+) -> sa12::Book {
     build(&[
         Data {
             name: "t_acc",
@@ -243,7 +252,7 @@ fn book(ledger: Vec<Vec<(&'static str, Cell)>>) -> sa12::Book {
         },
         Data {
             name: "t_customers",
-            rows: cards(),
+            rows: cards,
         },
         Data {
             name: "t_sort_code",
@@ -484,4 +493,56 @@ fn an_unknown_vat_code_is_an_issue() {
     assert!(reading.batch.sort_codes.is_empty());
     assert_eq!(reading.issues[0].section, Section::SortCode);
     assert_eq!(reading.issues[0].severity, Severity::Blocking);
+}
+
+#[test]
+fn two_cards_with_the_same_name_both_land_with_accounts() {
+    let mut first = card(1001, "Twin", 1);
+    first.push(("id_number", Int(123_456_782)));
+    let second = card(1002, "Twin", 1);
+    let reading = ledger::map(&book_with(
+        vec![first, second, card(4000, "Sales", 40)],
+        vec![acc(1, 1, 1001, 100, 5), acc(2, 2, 4000, 100, 5)],
+    ));
+    assert_eq!(blocking(&reading), Vec::<String>::new());
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = BusinessDb::open(dir.path().join("auden.db")).unwrap();
+    let number = "514000009".parse().unwrap();
+    db.add_business(&Business {
+        name: "Twins".to_owned(),
+        number,
+        kind: BusinessType::Company,
+        address: String::new(),
+        phone: String::new(),
+        email: String::new(),
+        start_year: None,
+        active: true,
+        vat_status: VatStatus::Liable,
+    })
+    .unwrap();
+    let target = db.open_book(&"514000009".parse().unwrap()).unwrap();
+    let run = || {
+        let mapping = Mapping::default();
+        let plan = target.preview_import(&reading.batch, &mapping).unwrap();
+        target
+            .run_import(&reading.batch, &mapping, &plan.token)
+            .unwrap()
+            .plan
+    };
+
+    let first_run = run();
+    assert_eq!(first_run.count(RowAction::Duplicate), 0);
+    let mut accounts: Vec<_> = target
+        .list_customers()
+        .unwrap()
+        .iter()
+        .map(|card| target.customer_account(card.id).unwrap())
+        .collect();
+    accounts.sort_unstable();
+    assert_eq!(accounts, [Some(1001), Some(1002)]);
+
+    let second_run = run();
+    assert_eq!(second_run.count(RowAction::Create), 0);
+    assert_eq!(target.list_customers().unwrap().len(), 2);
 }

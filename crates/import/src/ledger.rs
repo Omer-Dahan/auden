@@ -111,6 +111,7 @@ pub fn map(book: &Book) -> Reading {
         book,
         batch: ImportBatch {
             source: source(book),
+            distinct_cards: true,
             ..ImportBatch::default()
         },
         issues: Vec::new(),
